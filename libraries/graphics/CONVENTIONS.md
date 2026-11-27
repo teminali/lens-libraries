@@ -1,0 +1,16 @@
+# lens-graphics: conventions every module follows
+
+Goal: Unreal-engine-grade real-time graphics and full game building blocks in the browser, so a small model composes proven parts instead of writing shaders from memory.
+
+- One ES module per file in `src/`, for three.js r160 and later (WebGL2). Import only `three` and `three/addons/...` (and other `lens-graphics/` modules by relative path `./x.js`). No other dependency, no network at run time, no build step.
+- The file starts with a doc comment: what it gives, a 5-10 line usage example, every option with its default, and what the call returns. This comment IS the documentation the model reads; keep it exact and short. `src/sky.js` is the model to copy.
+- A factory per feature: `createX({ renderer, scene, camera?, ...opts })` returning an object with `update(dt, camera)` when it animates, and `dispose()`. Sensible, beautiful defaults: a call with no options must already look high-end.
+- Quality first (PBR, physically based light, correct colour space, shadows, fog-aware shaders), then speed: instancing, LOD, culling, no per-frame allocations. Must hold 60 fps on a laptop GPU at 1280x720 in its demo.
+- Shaders: ShaderMaterial / onBeforeCompile with `#include <fog_fragment>`, `<tonemapping_fragment>`, `<colorspace_fragment>` where they draw to the screen.
+- One demo per module in `demos/<name>.html` (import map: three 0.170.0 from cdn.jsdelivr.net, `"lens-graphics/": "../src/"`), setting `window.__frames` each frame. Check it renders, with no console errors, and LOOK at the pictures:
+  `node tools/shots.mjs <graphics dir> demos/<name>.html <out prefix> "<query1>" "<query2>"`   (headless Chromium, software GL: slow but faithful)
+- Never edit another module's files; `src/sky.js` may be imported (createSky gives sunLight, sunDirection, fogColor, scene.environment).
+- Test hook: every game page calls `exposeGame({ game, seed: testSeed(n), input, state, actions })` (`src/testhook.js`), so `window.game.state()` returns plain JSON with the keys scene, player {x,y,z?}, health, maxHealth, score, wave, level, lives, enemies, coins, time, over, won where the game has them; `window.game.pause(); window.game.step(n)` advances time deterministically, `?seed=N` replays a run, `?paused=1` starts paused. All randomness that changes state comes from one `createRng(seed)`. Lens's playtest (the look tool's crawl) reads `window.game.state()` to judge what each key does.
+- Quality: a module with a render cost takes an optional `quality` (or uses `currentQuality()` from `src/settings.js`), reads `quality.tier` and `quality.params` when it builds, subscribes with `const off = quality.on((tier, params) => ...)` and calls `off()` in `dispose()`.
+- three.js version: pages Lens writes use three 0.186.1 (lenscode electron/design/import_map.js); a part must also run on it. Add-ons a part imports are vendored for local copies by `tools/vendor-addons.mjs` (run it again after adding an add-on import).
+- Recipes (`recipes/<name>.html`): whole working games made of the parts, started from by the model (the CLI tool `graphics`, name "recipe:<name>"). The first HTML comment says what it is in one line. A recipe counts only after it is seen running and passes Lens's playtest.

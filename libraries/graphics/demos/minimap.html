@@ -1,0 +1,35 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics minimap</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+import { createMinimap } from 'lens-graphics/minimap.js';
+const q = new URLSearchParams(location.search);
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.5, 30000);
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 15) });
+// the player flies a loop over the island; the minimap follows
+let s = Number(q.get('s') || 0.6); const R = 1050;
+const at = (s, out) => out.set(Math.cos(s) * R, 0, Math.sin(s) * R * 0.8);
+const terrain = createTerrain({ renderer, scene, preset: q.get('preset') || 'island', seed: q.get('seed') || 7, camera: { position: at(s, new THREE.Vector3()).setY(200) } });
+const map = createMinimap({ terrain, shape: q.get('shape') || 'round', corner: q.get('corner') || 'top-right', rotate: q.get('north') !== '1' });
+map.addMarker({ x: 900, z: -700, color: '#ffcc33', label: 'Tower', shape: 'diamond' });
+map.addMarker({ x: -400, z: 300, color: '#ff5a4a', label: 'Camp', shape: 'flag' });
+map.addMarker({ x: -3000, z: 2600, color: '#7fd3ff', label: 'Ship' });
+map.addPath([[-800, 600], [-400, 300], [0, 120], [500, -200], [900, -700]], { color: 'rgba(120,90,60,0.9)', width: 8 });  // a dirt road
+const p = new THREE.Vector3(), ahead = new THREE.Vector3();
+let last = performance.now(); window.__frames = 0; let ready = false; map.ready.then(() => { ready = true; });
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (q.get('fly') !== '0') s += dt * 0.02;
+  at(s, p); at(s + 0.05, ahead);
+  p.y = Math.max(terrain.heightAt(p.x, p.z), 0) + 70; ahead.y = Math.max(terrain.heightAt(ahead.x, ahead.z), 0) + 45;
+  camera.position.copy(p); camera.lookAt(ahead);
+  sky.update(dt, camera); terrain.update(dt, camera); map.update(camera.position, camera);
+  renderer.render(scene, camera); if (ready) window.__frames++;
+});
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+</script></body></html>

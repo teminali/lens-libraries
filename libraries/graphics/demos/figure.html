@@ -1,0 +1,124 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics figure</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}
+#hud{position:fixed;right:12px;bottom:10px;font:12px/1.5 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000;opacity:.9;pointer-events:none;white-space:pre;text-align:right}
+.lab{position:fixed;font:11px/1.2 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000,0 0 4px #000;transform:translate(-50%,-100%);pointer-events:none;white-space:nowrap}
+#say{position:fixed;left:212px;bottom:24px;max-width:420px;font:14px/1.4 Georgia,serif;color:#f3eee4;background:#141820cc;border:1px solid #fff3;border-radius:8px;padding:10px 14px;display:none}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="hud"></div><div id="labels"></div><div id="say"></div><script type="module">
+// default: a lineup of every kind and a few variations walking / shambling on uneven ground; one talks (portrait bottom-left), one is shot and dies, all look at you.
+// ?view=face&kind=elder&seed=3&mouth=0.8   face close-up (mouth 0..1 held, or talk=1) · ?view=body&kind=robot&heading=0.6   full body turntable
+// ?view=death&t=1.2   a figure shot from the front, t seconds after the hit · ?view=crowd&n=20&detail=high   frame-time test (HUD) · ?view=talk&t=0.3   portrait sequence
+// &t=<seconds> simulated with a fixed step before the first frame (screenshots) · &detail=high|medium|low · &gait=shamble|sneak|march|limp|crawl
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { createFigure, FIGURE_KINDS } from 'lens-graphics/figure.js';
+import { createPortrait } from 'lens-graphics/portrait.js';
+const q = new URLSearchParams(location.search), view = q.get('view') || 'lineup', T0 = Number(q.get('t') || 0), detail = q.get('detail') || (view === 'lineup' || view === 'crowd' ? 'medium' : 'high');
+const heightAt = (x, z) => 0.22 * Math.sin(x * 0.35) * Math.cos(z * 0.3) + 0.1 * Math.sin(x * 0.9 + z * 0.7) + 0.05 * Math.sin(x * 2.1 - z * 1.7);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.05, 400);
+scene.background = new THREE.Color('#9fb3c8'); scene.fog = new THREE.Fog('#9fb3c8', 30, 120);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.45;
+const sun = new THREE.DirectionalLight('#fff0dc', 2.6); sun.position.set(6, 10, 7); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -14, right: 14, top: 14, bottom: -14, near: 1, far: 40 }); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02; scene.add(sun, sun.target);
+scene.add(new THREE.HemisphereLight('#cfe0ff', '#5a4a38', 0.7));
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+{ const g = new THREE.PlaneGeometry(120, 120, 240, 240); g.rotateX(-Math.PI / 2); const p = g.attributes.position, col = new Float32Array(p.count * 3), c = new THREE.Color();
+  for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); p.setY(i, heightAt(x, z)); const n = Math.sin(x * 1.7) * Math.sin(z * 1.3) * 0.5 + Math.sin(x * 0.31 + z * 0.23) * 0.5; c.setHSL(0.22 + n * 0.03, 0.3, 0.27 + n * 0.05); col.set([c.r, c.g, c.b], i * 3); }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 })); m.receiveShadow = true; scene.add(m); }
+
+const figs = [], labels = [], hud = document.getElementById('hud');
+const label = (f, text) => { const d = document.createElement('div'); d.className = 'lab'; d.textContent = text; document.getElementById('labels').appendChild(d); labels.push({ f, d }); };
+const actors = [];   // { f, path(t) -> {x, z, heading} | null, talk, shoot }
+function add(o, path, extra = {}) { const f = createFigure({ scene, heightAt, detail, ...o }); figs.push(f); actors.push({ f, path, ...extra }); return f; }
+const loop = (cx, cz, r, speed, ph = 0, dir = 1) => t => { const a = ph + dir * t * speed / r; return { x: cx + Math.sin(a) * r, z: cz + Math.cos(a) * r, heading: a + dir * Math.PI / 2 }; };
+let portrait = null, talker = null, focus = new THREE.Vector3(0, 1, 0);
+
+if (view === 'lineup') {
+  const list = [
+    [{ kind: 'human', build: 'male', seed: 3 }, 'human male'], [{ kind: 'human', build: 'female', seed: 5 }, 'human female'], [{ kind: 'heavy', seed: 2 }, 'heavy'],
+    [{ kind: 'thin', seed: 4 }, 'thin'], [{ kind: 'child', seed: 6 }, 'child'], [{ kind: 'elder', seed: 7, outfit: { coat: true, held: 'lantern' } }, 'elder + lantern'],
+    [{ kind: 'creature', seed: 1 }, 'creature'], [{ kind: 'undead', seed: 3 }, 'undead'], [{ kind: 'drowned', seed: 2 }, 'drowned'],
+    [{ kind: 'robot', seed: 1 }, 'robot'], [{ kind: 'clockwork', seed: 2 }, 'clockwork'], [{ kind: 'quadruped', seed: 3 }, 'wolf'],
+    [{ kind: 'human', build: 'male', seed: 9, outfit: { armour: 'full', hat: 'helmet', held: 'sword', boots: true } }, 'knight'],
+    [{ kind: 'human', build: 'female', seed: 11, outfit: { hood: true, coat: 'long', boots: true }, gait: 'sneak' }, 'hooded (sneak)'],
+    [{ kind: 'human', build: 'neutral', seed: 12, outfit: { hat: 'brim', coat: true }, gait: 'march' }, 'brim hat (march)'],
+  ];
+  list.forEach(([o, name], i) => {
+    const col = i % 8, row = Math.floor(i / 8), x = (col - 3.5) * 2.1, z = -row * 3.6;
+    const talk = name === 'human female', shoot = name === 'undead', still = talk || shoot;
+    const f = add(o, still ? null : loop(x, z, 0.7, o.kind === 'quadruped' ? 1.6 : o.kind === 'undead' || o.kind === 'creature' || o.kind === 'drowned' ? 0.55 : o.gait ? 0.9 : 1.25, i), { talk, shoot });
+    f.object.position.set(x, 0, z + (still ? 0.7 : 0)); f.object.rotation.y = 0.15 * (3.5 - col) / 3.5; label(f, name);
+    if (talk) talker = f;
+  });
+  camera.position.set(0, 2.4, 12.5); focus.set(0, 0.8, -1.6);
+} else if (view === 'face' || view === 'body' || view === 'talk' || view === 'hand') {
+  const kind = q.get('kind') || 'human', f = add({ kind, seed: Number(q.get('seed') || 3), build: q.get('build') || undefined, gait: q.get('gait') || undefined, outfit: q.get('outfit') ? JSON.parse(q.get('outfit')) : undefined }, null, { talk: q.get('talk') === '1' || view === 'talk', hold: q.has('mouth') ? Number(q.get('mouth')) : null });
+  f.object.rotation.y = Number(q.get('heading') || 0); talker = f;
+  const H = f.height, quad = kind === 'quadruped';
+  if (view === 'hand') { const hp = new THREE.Vector3(); f.object.updateMatrixWorld(true); f.bones.handR.getWorldPosition(hp); focus.copy(hp).add(new THREE.Vector3(-0.03, -0.05, 0)); camera.position.copy(focus).add(new THREE.Vector3(-0.12, 0.05, 0.3)); camera.fov = 30; camera.updateProjectionMatrix(); }
+  else if (view === 'body') { camera.position.set(0, H * 0.55, H * 2.3 + 0.6); focus.set(0, H * 0.5, 0); }
+  else { const hp = new THREE.Vector3(); f.object.updateMatrixWorld(true); f.head().getWorldPosition(hp); focus.copy(hp).add(new THREE.Vector3(0, quad ? 0.0 : H * 0.045, quad ? H * 0.12 : 0)); camera.position.copy(focus).add(new THREE.Vector3(quad ? 0.35 : 0.08, 0.01, quad ? 0.55 : 0.42).multiplyScalar(H / 1.75 / Number(q.get('zoom') || 1))); camera.fov = 30; camera.updateProjectionMatrix(); }
+} else if (view === 'row') { // standing still, facing the camera: ?kinds=human,heavy,...&builds=male,female
+  const ks = (q.get('kinds') || 'human,heavy,thin,child,elder,creature').split(','), bs = (q.get('builds') || '').split(',');
+  ks.forEach((k, i) => { const f = add({ kind: k, seed: Number(q.get('seed') || 3) + i, build: bs[i] || undefined, outfit: q.get('outfit') ? JSON.parse(q.get('outfit')) : undefined }, null);
+    f.object.position.set((i - (ks.length - 1) / 2) * 1.1, 0, 0); f.object.rotation.y = Number(q.get('heading') || 0); label(f, k); });
+  camera.position.set(0, 1.1, ks.length * 0.95 + 1.2); focus.set(0, 0.85, 0); camera.fov = 34; camera.updateProjectionMatrix();
+} else if (view === 'death') {
+  const f = add({ kind: q.get('kind') || 'human', seed: 4, build: 'male' }, null, { dieAt: 0.0001, dir: new THREE.Vector3(0, 0, -1) });
+  camera.position.set(3.2, 1.4, 2.2); focus.set(0, 0.6, -0.4);
+} else if (view === 'crowd') {
+  const n = Number(q.get('n') || 20), kinds = FIGURE_KINDS;
+  for (let i = 0; i < n; i++) { const k = kinds[i % kinds.length], a = i / n * Math.PI * 2; add({ kind: k, seed: i, detail }, loop(Math.cos(a) * 4, Math.sin(a) * 4 - 2, 1.2, k === 'quadruped' ? 1.8 : 1.1, i)); }
+  camera.position.set(0, 4.5, 9); focus.set(0, 0.8, -2);
+}
+camera.lookAt(focus); sun.target.position.copy(focus); sun.position.copy(focus).add(new THREE.Vector3(6, 10, 7));
+if (talker && view !== 'face' && view !== 'body' && view !== 'hand') portrait = createPortrait({ renderer, scene, body: talker });
+const say = document.getElementById('say'); if (portrait) { say.style.display = 'block'; say.textContent = '"Keep the lantern low. They follow the light, and they never sleep."'; }
+
+let t = 0, frames = 0, msAvg = 0, upAvg = 0;
+const camPos = new THREE.Vector3();
+function step(dt) {
+  t += dt; const t0 = performance.now();
+  for (const a of actors) {
+    const f = a.f;
+    if (a.path) { const p = a.path(t); f.object.position.x = p.x; f.object.position.z = p.z; f.object.rotation.y = p.heading; }
+    let mouth = 0;
+    if (a.talk) { // syllable-like envelope
+      const s = t * 7.3; mouth = Math.max(0, Math.sin(s) * 0.6 + Math.sin(s * 2.7 + 1) * 0.4) * (0.6 + 0.4 * Math.sin(t * 1.3)) * (Math.sin(t * 0.7) > -0.6 ? 1 : 0);
+    }
+    if (a.hold !== null && a.hold !== undefined) mouth = a.hold;
+    if (q.has('blinkAt') && t >= Number(q.get('blinkAt')) && t - dt < Number(q.get('blinkAt'))) f.blink();
+    f.mouth(mouth);
+    if (a.shoot) { const c = t % 7; if (c < dt) f.revive(); if (Math.abs(c - 1.2) < dt / 2 + 1e-6 || Math.abs(c - 2.2) < dt / 2 + 1e-6) f.react('hit', new THREE.Vector3(0.3, 0, -1), 0.8); if (c >= 3.2 && c - dt < 3.2) f.die(new THREE.Vector3(0.2, 0, -1)); }
+    if (a.dieAt !== undefined && t >= a.dieAt && !f.dead) f.die(a.dir);
+    f.update(dt, { lookAt: view === 'death' ? null : camera.position });
+  }
+  upAvg = upAvg * 0.9 + (performance.now() - t0) * 0.1;
+}
+if (T0 > 0) for (let i = 0, n = Math.round(T0 * 60); i < n; i++) step(1 / 60);
+let last = performance.now();
+function frame() {
+  const now = performance.now(), dt = Math.min(0.05, (now - last) / 1000); window.__dt = (window.__dt || 16) * 0.95 + (now - last) * 0.05; last = now;
+  if (!q.has('t') || q.get('run') === '1') step(dt); else step(0);
+  if (view === 'body') { const a = Number(q.get('heading') || 0) + (q.has('t') ? 0 : t * 0.3); actors[0].f.object.rotation.y = a; }
+  if (view === 'face' || view === 'talk1') { const f = actors[0].f, hp = new THREE.Vector3(), fw = new THREE.Vector3(0, 0, 1).applyQuaternion(f.object.quaternion), H = f.height, quad = f.kind === 'quadruped', z = Number(q.get('zoom') || 1);
+    f.head().getWorldPosition(hp); hp.y += quad ? H * 0.04 : H * 0.047; hp.addScaledVector(fw, quad ? H * 0.12 : H * 0.03); focus.copy(hp);
+    const side = new THREE.Vector3(-fw.z, 0, fw.x), ang = Number(q.get('yaw') || 0.15) + (quad ? 0.9 : 0);
+    camera.position.copy(focus).addScaledVector(fw, Math.cos(ang) * (quad ? 0.65 : 0.42) * H / 1.75 / z).addScaledVector(side, Math.sin(ang) * (quad ? 0.65 : 0.42) * H / 1.75 / z); camera.position.y += 0.01; camera.lookAt(focus); }
+  if (view === 'hand') { const hp = new THREE.Vector3(); actors[0].f.bones[q.get('side') === 'left' ? 'handL' : 'handR'].getWorldPosition(hp); focus.copy(hp).add(new THREE.Vector3(0, -0.06, 0)); camera.position.copy(focus).add(new THREE.Vector3(q.get('side') === 'left' ? 0.3 : -0.3, 0.04, 0.16)); camera.lookAt(focus); }
+  for (let r = 0, R = Number(q.get('renders') || 1); r < R; r++) renderer.render(scene, camera);
+  if (portrait) portrait.draw({ x: 16, y: 16, size: 180 });
+  for (const { f, d } of labels) { const p = f.object.position.clone(); p.y += f.height + 0.25; p.project(camera); d.style.left = ((p.x + 1) / 2 * innerWidth) + 'px'; d.style.top = ((1 - p.y) / 2 * innerHeight) + 'px'; d.style.display = p.z < 1 ? 'block' : 'none'; }
+  const ms = performance.now() - now; msAvg = msAvg * 0.9 + ms * 0.1; frames++; window.__frames = frames; window.__ms = msAvg; window.__up = upAvg;
+  const tris = renderer.info.render.triangles;
+  hud.textContent = `${figs.length} figures · ${(figs.reduce((s, f) => s + f.mesh.geometry.index.count / 3, 0) / 1000).toFixed(0)}k triangles total · frame ${msAvg.toFixed(1)} ms (cpu) · animation ${upAvg.toFixed(2)} ms · ${renderer.info.render.calls} draw calls`;
+  requestAnimationFrame(frame);
+}
+window.__figs = figs; window.__ready = true;
+frame();
+</script></body></html>

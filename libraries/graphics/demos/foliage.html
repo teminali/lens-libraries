@@ -1,0 +1,63 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics foliage</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#s{position:fixed;left:8px;top:6px;color:#fff;font:12px monospace;opacity:.7}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="s"></div><script type="module">
+// ?t= time of day, ?view=beach|edge|jungle|high, ?d= density multiplier, ?wind= strength
+// ?species=koa or ti,taro: only those, scattered over a clearing in front of the camera (close-ups); &dist= metres to it (12), &eh= eye height (1.7), &box= clearing size (16), &sd= density per 100 m2 (3)
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createFoliage } from 'lens-graphics/foliage.js';
+const q = new URLSearchParams(location.search);
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.2, 5000);
+
+// a coast: sea to the east (+x), a beach, then jungle climbing into hills
+const h2 = (x, z) => { let h = Math.imul(x | 0, 374761393) + Math.imul(z | 0, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+const vn = (x, z) => { const i = Math.floor(x), j = Math.floor(z); let fx = x - i, fz = z - j; fx = fx * fx * (3 - 2 * fx); fz = fz * fz * (3 - 2 * fz); const a = h2(i, j), b = h2(i + 1, j), c = h2(i, j + 1), d = h2(i + 1, j + 1); return a + (b - a) * fx + (c - a) * fz + (a - b - c + d) * fx * fz; };
+const fbm = (x, z) => { let s = 0, a = 0.5, f = 1; for (let o = 0; o < 4; o++) { s += a * vn(x * f, z * f); a *= 0.5; f *= 2.03; } return s / 0.9375; };
+const coastX = (z) => 40 + 30 * Math.sin(z * 0.0045) + 10 * Math.sin(z * 0.013 + 1);
+function heightAt(x, z) {
+  const d = coastX(z) - x; if (d < 0) return d * 0.05;
+  const inland = Math.max(0, d - 38);
+  return Math.min(d, 38) * 0.068 + inland * 0.05 + Math.max(0, fbm(x * 0.006 + 3, z * 0.006) - 0.35) * 70 * Math.min(1, inland / 140) + (fbm(x * 0.05, z * 0.05) - 0.5) * 0.8 * Math.min(1, d / 12);
+}
+
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 10), clouds: 0.4 });
+scene.fog.density = 0.0017;
+renderer.toneMappingExposure = 0.6 + 0.4 * (1 - THREE.MathUtils.smoothstep(sky.sunDirection.y, 0.05, 0.5));   // a camera opens up as the sun gets low
+
+// ground: sand to jungle floor by height, a fine noise texture for grain
+const G = 1400, N = 260; const gg = new THREE.PlaneGeometry(G, G, N, N); gg.rotateX(-Math.PI / 2);
+const gp = gg.attributes.position, gc = new Float32Array(gp.count * 3);
+for (let i = 0; i < gp.count; i++) { const x = gp.getX(i), z = gp.getZ(i), h = heightAt(x, z); gp.setY(i, h);
+  const sand = [0.5, 0.4, 0.25], wet = [0.24, 0.19, 0.12], floor = [0.1, 0.075, 0.04], moss = [0.07, 0.1, 0.03]; const n = fbm(x * 0.08, z * 0.08);
+  const t = THREE.MathUtils.smoothstep(h, 2.2, 3.2), w = 1 - THREE.MathUtils.smoothstep(h, -0.2, 0.5); const f = floor.map((v, k) => v + (moss[k] - v) * n);
+  for (let k = 0; k < 3; k++) gc[i * 3 + k] = (sand[k] + (wet[k] - sand[k]) * w) * (1 - t) + f[k] * t; }
+gg.setAttribute('color', new THREE.BufferAttribute(gc, 3)); gg.computeVertexNormals();
+const cv = document.createElement('canvas'); cv.width = cv.height = 256; const cx = cv.getContext('2d'); const id = cx.createImageData(256, 256);
+for (let i = 0; i < 256 * 256; i++) { const v = 200 + Math.random() * 55; id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = v; id.data[i * 4 + 3] = 255; } cx.putImageData(id, 0, 0);
+const grain = new THREE.CanvasTexture(cv); grain.wrapS = grain.wrapT = THREE.RepeatWrapping; grain.repeat.set(500, 500); grain.colorSpace = THREE.SRGBColorSpace;
+const ground = new THREE.Mesh(gg, new THREE.MeshStandardMaterial({ vertexColors: true, map: grain, roughness: 1 })); ground.receiveShadow = true; scene.add(ground);
+const sea = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), new THREE.MeshStandardMaterial({ color: 0x15606e, roughness: 0.06, metalness: 0.1, transparent: true, opacity: 0.82 })); sea.rotation.x = -Math.PI / 2; sea.position.y = 0.02; scene.add(sea);
+
+const pick = q.get('species') ? q.get('species').split(',') : null, box = Number(q.get('box') || 16);
+const T0 = new THREE.Vector3(coastX(-20) - 75, 0, -20); T0.y = heightAt(T0.x, T0.z);
+const foliage = createFoliage({ renderer, scene, heightAt, area: pick ? { minX: T0.x - box / 2, maxX: T0.x + box / 2, minZ: T0.z - box / 2, maxZ: T0.z + box / 2 } : G, density: Number(q.get('d') || 1),
+  rules: pick ? pick.map((species) => ({ species, density: Number(q.get('sd') || 3), clump: 0, where: (x, z, h) => h > 1 })) : undefined });
+foliage.setWind(1, 0.35, Number(q.get('wind') ?? 1));
+
+const view = q.get('view') || 'beach';
+const z0 = 0, x0 = coastX(z0) - (view === 'jungle' ? 70 : 13);
+const eye = new THREE.Vector3(x0, heightAt(x0, z0) + (view === 'high' ? 30 : 1.7), z0);
+camera.position.copy(eye);
+camera.lookAt(view === 'jungle' ? eye.x - 40 : eye.x - 22, eye.y + (view === 'high' ? -12 : view === 'jungle' ? 4 : 2.2), z0 - 60);
+if (view === 'edge') camera.lookAt(eye.x - 60, eye.y + 5, z0 - 12);
+if (pick) { const dist = Number(q.get('dist') || 12), ex = T0.x + dist * 0.8, ez = T0.z + dist * 0.6; camera.position.set(ex, heightAt(ex, ez) + Number(q.get('eh') || 1.7), ez); camera.lookAt(T0.x, T0.y + Number(q.get('lh') || 1), T0.z); }
+sky.update(0, camera); foliage.update(Number(q.get('wt') || 0), camera);
+
+const stat = document.getElementById('s'); let last = performance.now(); window.__frames = 0;
+renderer.setAnimationLoop(() => { const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
+  sky.update(dt, camera); foliage.update(dt, camera); renderer.render(scene, camera); window.__frames++;
+  if (window.__frames % 30 === 1) { const s = foliage.stats(); stat.textContent = `${s.instances} plants drawn  ${renderer.info.render.calls} calls  ${(renderer.info.render.triangles / 1e6).toFixed(2)}M tris  ${(dt * 1000).toFixed(0)} ms`; } });
+</script></body></html>

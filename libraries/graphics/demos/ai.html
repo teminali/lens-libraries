@@ -1,0 +1,130 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics ai</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#ui{position:fixed;left:0;top:0;pointer-events:none}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><canvas id="ui"></canvas><script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createNavGrid, createAttackDirector } from 'lens-graphics/nav.js';
+import { patrolChaseAttack, useCover } from 'lens-graphics/ai.js';
+// A target dummy runs a loop by itself; three melee enemies (patrolChaseAttack, at most two attack at once) and three gunners (useCover) go after it.
+// ?t=9 simulates that many seconds before the first frame (headless shots).
+const q = new URLSearchParams(location.search);
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.62; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(46, innerWidth / innerHeight, 0.5, 9000);
+camera.position.set(0, 33, 25); camera.lookAt(0, 0, 1.5);
+const sky = createSky({ renderer, scene, time: 16, clouds: 0.3, shadowSize: 36 });
+
+// ---- arena: 44 x 30 cells, short walls to hide behind
+const W = 44, H = 30, O = { x: -22, y: -15 };
+const walls = [[8, 12, 8, 8], [30, 34, 21, 21], [20, 20, 11, 17], [12, 12, 19, 23], [31, 31, 5, 9], [16, 17, 3, 4], [26, 27, 24, 25], [36, 37, 14, 15], [5, 6, 14, 15]];
+const wallAt = (cx, cy) => walls.some(([x0, x1, y0, y1]) => cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1);
+const grid = createNavGrid({ width: W, height: H, origin: O, walkable: (x, y, cx, cy) => !wallAt(cx, cy) });
+const los = (a, b) => grid.lineOfSight(a, b);
+const covers = []; // every open cell beside a wall is a cover candidate
+for (let i = 0; i < W * H; i++) { if (!grid.cost[i]) continue; const cx = i % W, cy = (i / W) | 0; if ([[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => wallAt(cx + dx, cy + dy))) covers.push(grid.center(i)); }
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: 0x5a6d4c, roughness: 0.95 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, H), new THREE.MeshStandardMaterial({ color: 0x9b9384, roughness: 0.85 }));
+floor.rotation.x = -Math.PI / 2; floor.position.y = 0.01; floor.receiveShadow = true; scene.add(floor);
+const M = new THREE.Matrix4(), V = new THREE.Vector3(), C = new THREE.Color();
+const wallGeo = new THREE.BoxGeometry(1, 1.6, 1); wallGeo.translate(0, 0.8, 0);
+const wallMesh = new THREE.InstancedMesh(wallGeo, new THREE.MeshStandardMaterial({ color: 0x6f6b66, roughness: 0.7 }), W * H); let nw = 0;
+for (let i = 0; i < W * H; i++) if (!grid.cost[i]) { const c = grid.center(i); wallMesh.setMatrixAt(nw++, M.makeTranslation(c.x, 0, c.y)); }
+wallMesh.count = nw; wallMesh.castShadow = wallMesh.receiveShadow = true; scene.add(wallMesh);
+
+// ---- the dummy: loops a route through the arena on grid paths
+let seed = 11; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+const route = [{ x: -14, y: -9 }, { x: 0, y: -11 }, { x: 15, y: -9 }, { x: 16, y: 2 }, { x: 14, y: 11 }, { x: 0, y: 3 }, { x: -15, y: 10 }, { x: -16, y: 0 }];
+const dummy = { x: -14, y: -9, vx: 0, vy: 0, hp: 100, maxHp: 100, noise: 0.5, leg: 0, path: null, pi: 1, flash: 0 };
+const mkBody = (color, r = 0.32) => { const g = new THREE.Group(); const b = new THREE.Mesh(new THREE.CapsuleGeometry(r, 0.8, 4, 14), new THREE.MeshStandardMaterial({ color, roughness: 0.45 })); b.position.y = 0.72; b.castShadow = true; g.add(b);
+  const v = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.42), new THREE.MeshStandardMaterial({ color: 0x15171c, roughness: 0.3 })); v.position.set(r * 0.85, 1.05, 0); g.add(v); g.body = b; scene.add(g); return g; };
+const dummyMesh = mkBody(0xe8eef5, 0.36);
+const ring = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.06, 8, 32), new THREE.MeshStandardMaterial({ color: 0x3fa0ff, emissive: 0x2070ff, emissiveIntensity: 1.2 })); ring.rotation.x = Math.PI / 2; ring.position.y = 1.9; dummyMesh.add(ring);
+function stepDummy(dt) {
+  const goal = route[dummy.leg % route.length];
+  if (!dummy.path) { dummy.path = grid.findPath(dummy, goal); dummy.pi = 1; }
+  const p = dummy.path[Math.min(dummy.pi, dummy.path.length - 1)], dx = p.x - dummy.x, dy = p.y - dummy.y, l = Math.hypot(dx, dy);
+  if (l < 0.3) { if (++dummy.pi >= dummy.path.length) { dummy.leg++; dummy.path = null; } }
+  const s = 3.1; dummy.vx += ((l > 1e-3 ? dx / l * s : 0) - dummy.vx) * Math.min(1, 8 * dt); dummy.vy += ((l > 1e-3 ? dy / l * s : 0) - dummy.vy) * Math.min(1, 8 * dt);
+  dummy.x += dummy.vx * dt; dummy.y += dummy.vy * dt; dummy.hp = Math.min(100, dummy.hp + 6 * dt); dummy.flash -= dt;
+}
+
+// ---- enemies
+const director = createAttackDirector({ maxAttackers: 2, attackRange: 1.5, waitRadius: 4.5 });
+const enemies = [];
+const add = (kind, x, y, brain) => enemies.push({ id: enemies.length + 1, kind, x, y, vx: 0, vy: 0, facing: Math.atan2(-y, -x) + (rnd() - 0.5), hp: 100, maxHp: 100, brain, mesh: mkBody(kind === 'melee' ? 0xc8352e : 0xe8902a), speed: kind === 'melee' ? 4.4 : 3.6 });
+add('melee', -8, -4, patrolChaseAttack({ grid, director, patrol: [{ x: -8, y: -4 }, { x: -2, y: -6 }], attackRange: 1.5, random: rnd }));
+add('melee', 8, -2, patrolChaseAttack({ grid, director, patrol: [{ x: 8, y: -2 }, { x: 10, y: 6 }], attackRange: 1.5, random: rnd }));
+add('melee', -4, 8, patrolChaseAttack({ grid, director, patrol: [{ x: -4, y: 8 }, { x: 4, y: 9 }], attackRange: 1.5, random: rnd }));
+for (const [x, y] of [[-17, -3], [17, -12], [6, 12]]) add('gunner', x, y, useCover({ grid, covers, perception: { sightRange: 24 }, random: rnd }));
+const coneGeo = new THREE.CircleGeometry(5, 24, -1.05, 2.1); coneGeo.rotateX(-Math.PI / 2);
+for (const e of enemies) { e.cone = new THREE.Mesh(coneGeo, new THREE.MeshBasicMaterial({ color: 0x60ff90, transparent: true, opacity: 0.16, depthWrite: false })); e.cone.position.y = 0.03; e.mesh.add(e.cone); }
+
+// tracers: a small pool of glowing rods
+const tracers = Array.from({ length: 16 }, () => { const m = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 1), new THREE.MeshBasicMaterial({ color: 0xffe27a, transparent: true })); m.visible = false; scene.add(m); m.t = 0; return m; });
+let ti = 0, shots = 0, hits = 0, maxAtt = 0, simT = 0;
+function shoot(e) {
+  for (const o of enemies) o.brain.perception.noise(e, 2.5); // gunfire carries: others turn toward it
+  shots++; const hit = rnd() < 0.6, m = tracers[ti++ % tracers.length];
+  const tx = dummy.x + (hit ? 0 : (rnd() - 0.5) * 2.5), ty = dummy.y + (hit ? 0 : (rnd() - 0.5) * 2.5);
+  const a = new THREE.Vector3(e.x, 1.05, e.y), b = new THREE.Vector3(tx, 0.95, ty); m.position.copy(a).add(b).multiplyScalar(0.5); m.scale.z = a.distanceTo(b); m.lookAt(b); m.visible = true; m.t = 0.2;
+  if (hit) { hits++; dummy.hp -= 4; dummy.flash = 0.12; }
+}
+function stepEnemies(dt) {
+  director.update(dt);
+  const world = { target: dummy, lineOfSight: los };
+  for (const e of enemies) {
+    const it = e.brain.update(dt, e, world);
+    let dx = 0, dy = 0;
+    if (it.moveTo) { dx = it.moveTo.x - e.x; dy = it.moveTo.y - e.y; const l = Math.hypot(dx, dy), s = e.speed * it.speed * Math.min(1, l / 0.4); if (l > 1e-4) { dx = dx / l * s; dy = dy / l * s; } }
+    for (const o of enemies) if (o !== e) { const ox = e.x - o.x, oy = e.y - o.y, d = Math.hypot(ox, oy); if (d < 0.9 && d > 1e-4) { dx += ox / d * (0.9 - d) * 6; dy += oy / d * (0.9 - d) * 6; } }
+    e.vx += (dx - e.vx) * Math.min(1, 10 * dt); e.vy += (dy - e.vy) * Math.min(1, 10 * dt);
+    let nx = e.x + e.vx * dt, ny = e.y + e.vy * dt; const r = 0.3;
+    if (grid.isBlocked({ x: nx + Math.sign(e.vx) * r, y: e.y })) { nx = e.x; e.vx = 0; }
+    if (grid.isBlocked({ x: nx, y: ny + Math.sign(e.vy) * r })) { ny = e.y; e.vy = 0; }
+    e.x = nx; e.y = ny;
+    const f = it.face || (Math.hypot(e.vx, e.vy) > 0.2 ? { x: e.x + e.vx, y: e.y + e.vy } : null);
+    if (f) { const want = Math.atan2(f.y - e.y, f.x - e.x); let d = want - e.facing; d = Math.atan2(Math.sin(d), Math.cos(d)); e.facing += Math.sign(d) * Math.min(Math.abs(d), 9 * dt); }
+    if (it.fire) shoot(e);
+    if (it.attack && Math.hypot(dummy.x - e.x, dummy.y - e.y) < 1.8) { hits++; dummy.hp -= 6; dummy.flash = 0.15; for (const o of enemies) o.brain.perception.noise(dummy, 2.5); } // a fight is loud
+  }
+  maxAtt = Math.max(maxAtt, director.attackers(dummy));
+}
+function step(dt) { simT += dt; stepDummy(dt); stepEnemies(dt); for (const m of tracers) m.t -= dt; }
+const pre = Number(q.get('t') || 0); for (let t = 0; t < pre; t += 1 / 60) step(1 / 60);
+
+// ---- HUD: one line per enemy, a label over each head
+const ui = document.getElementById('ui'), g2 = ui.getContext('2d');
+const size = () => { const d = Math.min(2, devicePixelRatio); ui.width = innerWidth * d; ui.height = innerHeight * d; ui.style.width = innerWidth + 'px'; ui.style.height = innerHeight + 'px'; g2.setTransform(d, 0, 0, d, 0, 0); };
+size();
+const COL = { patrol: '#9fd8a8', investigate: '#ffe08a', chase: '#ff8a65', wait: '#b0bec5', attack: '#ff5252', search: '#ce93d8', idle: '#9fd8a8', toCover: '#ffcc80', hide: '#80cbc4', peek: '#ffd54f' };
+const pill = (t, x, y, col) => { g2.font = '700 12px system-ui,sans-serif'; const w = g2.measureText(t).width + 12; g2.fillStyle = '#000a'; g2.beginPath(); g2.roundRect(x - w / 2, y - 9, w, 18, 9); g2.fill(); g2.fillStyle = col; g2.textAlign = 'center'; g2.textBaseline = 'middle'; g2.fillText(t, x, y); };
+function drawHud() {
+  g2.clearRect(0, 0, innerWidth, innerHeight);
+  for (const e of enemies) { V.set(e.x, 2.1, e.y).project(camera); pill(`E${e.id} ${e.brain.state}`, (V.x + 1) / 2 * innerWidth, (1 - V.y) / 2 * innerHeight, COL[e.brain.state] || '#fff'); }
+  V.set(dummy.x, 3.2, dummy.y).project(camera); pill(`dummy ${Math.round(dummy.hp)} hp`, (V.x + 1) / 2 * innerWidth, (1 - V.y) / 2 * innerHeight, '#8ac4ff');
+  g2.textAlign = 'left'; g2.textBaseline = 'top'; g2.fillStyle = '#000a'; g2.beginPath(); g2.roundRect(10, 10, 262, 30 + enemies.length * 18, 8); g2.fill();
+  g2.font = '700 13px system-ui,sans-serif'; g2.fillStyle = '#fff'; g2.fillText(`attackers ${director.attackers(dummy)}/2   shots ${shots}   hits ${hits}`, 20, 18);
+  enemies.forEach((e, i) => {
+    const p = e.brain.perception; g2.font = '600 12px system-ui,sans-serif'; g2.fillStyle = COL[e.brain.state] || '#fff';
+    g2.fillText(`E${e.id} ${e.kind === 'melee' ? 'patrolChaseAttack' : 'useCover'}: ${e.brain.state}${e.brain.intent.fire ? ' (fire)' : ''}  · ${p.level}${p.sees ? ', sees' : ''}`, 20, 38 + i * 18);
+  });
+}
+window.game = { state: () => { const s = { time: +simT.toFixed(2), enemies: enemies.length, attackers: director.attackers(dummy), maxAttackers: maxAtt, shots, hits, dummyHp: Math.round(dummy.hp), alert: enemies.filter((e) => e.brain.perception.level === 'alert').length };
+  for (const e of enemies) s[e.brain.state] = (s[e.brain.state] || 0) + 1; return s; } };
+
+window.__frames = 0; let last = performance.now(), acc = 0;
+const LV = { calm: 0x60ff90, suspicious: 0xffd040, alert: 0xff4030 };
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
+  acc += dt; let n = 0; while (acc >= 1 / 60 && n++ < 4) { step(1 / 60); acc -= 1 / 60; } if (n >= 4) acc = 0;
+  for (const e of enemies) { e.mesh.position.set(e.x, 0, e.y); e.mesh.rotation.y = -e.facing; e.cone.material.color.setHex(LV[e.brain.perception.level]); }
+  dummyMesh.position.set(dummy.x, 0, dummy.y); if (Math.hypot(dummy.vx, dummy.vy) > 0.1) dummyMesh.rotation.y = -Math.atan2(dummy.vy, dummy.vx);
+  dummyMesh.body.material.emissive.setHex(dummy.flash > 0 ? 0xff2020 : 0x000000); ring.rotation.z += dt * 2;
+  for (const m of tracers) { m.visible = m.t > 0; m.material.opacity = Math.max(0, m.t / 0.2); }
+  sky.update(dt, camera); renderer.render(scene, camera); drawHud(); window.__frames++;
+});
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); size(); });
+</script></body></html>

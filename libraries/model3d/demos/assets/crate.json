@@ -1,0 +1,43 @@
+{
+ "name": "crate",
+ "kind": "prop",
+ "file": "crate.glb",
+ "size": [
+  0.517,
+  0.499,
+  0.488
+ ],
+ "triangles": 6000,
+ "colliders": [
+  {
+   "type": "box",
+   "size": [
+    0.493,
+    0.47,
+    0.446
+   ],
+   "position": [
+    0.0,
+    0.247,
+    0.0
+   ]
+  }
+ ],
+ "mass": 12.2,
+ "density": 120.0,
+ "orientation": {
+  "tilt": 20.0,
+  "score": 0.9,
+  "round": false,
+  "front": "auto"
+ },
+ "source": "/private/tmp/claude-501/-Users-teminali-Documents-lens/48321137-544e-4c4f-97a2-bbdbe59ae4b9/scratchpad/agent3d/pics/crate.png",
+ "seconds": 6.3,
+ "times": {
+  "reused": true,
+  "extract": 3.9,
+  "shape": 1.2,
+  "colliders": 0.1,
+  "texture": 1.1
+ }
+}

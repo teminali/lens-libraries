@@ -1,0 +1,65 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics character</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}
+#hud{position:fixed;left:12px;bottom:10px;font:12px/1.5 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000;opacity:.85;pointer-events:none}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="hud">WASD / arrows move &middot; Shift run &middot; Space jump &middot; E get in / out of the jeep &middot; drag to look, wheel to zoom</div><script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createCharacter } from 'lens-graphics/character.js';
+import { createVehicle } from 'lens-graphics/vehicle.js';
+import { createFollowCamera } from 'lens-graphics/camera.js';
+import { createAudio } from 'lens-graphics/audio.js';
+import { heightAt, createHills, WATER } from './hills.js';
+// ?auto=1 a scripted walk, run and jump; ?auto=2 walk to the jeep, get in and drive; &at=<seconds> simulated before the first frame; &t=<hour>
+const q = new URLSearchParams(location.search), auto = Number(q.get('auto') || 0);
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 10000);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+
+const hills = createHills({ scene });
+const crates = [];                                         // two crates to jump on: boxes the hero stands on
+for (const [x, z, s] of [[3, 8, 1.2], [5, 9.5, 2.2]]) {
+  const y = heightAt(x, z), m = new THREE.Mesh(new THREE.BoxGeometry(s, s, s), new THREE.MeshStandardMaterial({ color: 0x9a7448, roughness: 0.8 }));
+  m.position.set(x, y + s / 2 - 0.1, z); m.castShadow = m.receiveShadow = true; scene.add(m); crates.push(new THREE.Box3().setFromObject(m));
+}
+const audio = createAudio({ wind: 0.35, jungle: 0.4 });
+const colliders = [...hills.colliders, ...crates];
+const jeep = createVehicle({ scene, heightAt, kind: 'jeep', position: [-5, 0, 12], heading: 0.5, colliders, audio, waterLevel: WATER });
+const hero = createCharacter({ scene, heightAt, position: [0, 0, 0], colliders, waterLevel: WATER, audio });
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 16.2), shadowTarget: hero.object, shadowSize: 60 });
+const cam = createFollowCamera({ camera, target: hero, heightAt, dom: renderer.domElement, yaw: Math.PI + 0.7 });
+
+// the script for headless screenshots
+function script(t) {
+  if (auto === 1) {
+    if (t < 2.4) return { forward: 1 };
+    if (t < 3.0) return { forward: 1, right: 0.4, run: true };
+    if (t < 3.15) return { forward: 1, run: true, jump: true };
+    return { forward: 1, right: -0.3, run: t < 5 };
+  }
+  if (auto === 2) {                                        // walk to the jeep, get in, drive off
+    if (!hero.vehicle) { const dx = jeep.position.x - hero.position.x, dz = jeep.position.z - hero.position.z, d = Math.hypot(dx, dz);
+      if (d > 2.2) { const f = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();   // stick = the way to the jeep, in camera terms
+        return { forward: (dx * f.x + dz * f.z) / d, right: (dx * -f.z + dz * f.x) / d, run: true }; }
+      return { use: true }; }
+    return { forward: 1, right: 0.25 * Math.sin(t) };
+  }
+  return null;
+}
+let simT = 0;
+function step(dt) {
+  if (auto) hero.input.set(script(simT));
+  jeep.update(dt); hero.update(dt, camera); cam.update(dt); sky.update(dt, camera); audio.update(dt, camera);
+  simT += dt;
+}
+if (auto) { const pre = Number(q.get('at') || (auto === 2 ? 7 : 3.25)); for (let i = 0; i < pre * 60; i++) step(1 / 60); }
+if (q.get('zoom')) cam.distance = Number(q.get('zoom'));        // &zoom=0.5&yaw=2.5&pitch=0.2: a closer look
+if (q.get('yaw')) { cam.yaw = Number(q.get('yaw')); cam.recenter = false; }
+if (q.get('pitch')) cam.pitch = Number(q.get('pitch'));
+let last = performance.now(); window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = auto ? 1 / 60 : Math.min((now - last) / 1000, 0.1); last = now;
+  step(dt); renderer.render(scene, camera); window.__frames++;
+});
+</script></body></html>

@@ -1,0 +1,159 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics ui</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#0b1018}canvas{display:block;touch-action:none}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><script type="module">
+// The game UI kit over a small three.js island: title, real loading (forest chunks, shader compile, minimap paint), pause (Esc / P / pad Start), settings
+// (settings.js), controls, HUD slots with minimap / bars / speedometer / objective / toasts, key-hint chips that fade once used, a world prompt at the jeep, touch.
+// ?theme=glass|tactical|fantasy|arcade|minimal  ?touch=1 (force touch controls)  ?slow=1 (slower loading, to watch the bar)  ?crosshair=cross|dot|circle
+import * as THREE from 'three';
+import { createGameUI, UI_THEMES } from 'lens-graphics/ui.js';
+import { exposeGame } from 'lens-graphics/testhook.js';
+
+const q = new URLSearchParams(location.search);
+const slow = q.has('slow') ? 260 : 0;
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.shadowMap.enabled = true; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x9cc6e8); scene.fog = new THREE.Fog(0x9cc6e8, 40, 170);
+const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 400);
+scene.add(new THREE.HemisphereLight(0xdfefff, 0x4a5a3a, 1.1));
+const sun = new THREE.DirectionalLight(0xfff1d6, 2.2); sun.position.set(30, 50, 20); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40 }); scene.add(sun, sun.target);
+const ground = new THREE.Mesh(new THREE.CircleGeometry(150, 64), new THREE.MeshStandardMaterial({ color: 0x6f8f4a, roughness: 0.95 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const sea = new THREE.Mesh(new THREE.RingGeometry(150, 400, 64), new THREE.MeshStandardMaterial({ color: 0x2b6f93, roughness: 0.25, metalness: 0.1 })); sea.rotation.x = -Math.PI / 2; sea.position.y = -0.2; scene.add(sea);
+const hazard = new THREE.Mesh(new THREE.CircleGeometry(3, 40), new THREE.MeshBasicMaterial({ color: 0xd8372b, transparent: true, opacity: 0.55 })); hazard.rotation.x = -Math.PI / 2; hazard.position.set(-10, 0.03, 8); scene.add(hazard);
+// player, jeep, crystals
+const player = new THREE.Mesh(new THREE.CapsuleGeometry(0.45, 1, 6, 12), new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.5 })); player.position.set(0, 0.95, 6); player.castShadow = true; scene.add(player);
+const jeep = new THREE.Group(); const paint = new THREE.MeshStandardMaterial({ color: 0x5d6b3a, roughness: 0.7 }), tyre = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.9 });
+const body = new THREE.Mesh(new THREE.BoxGeometry(2, 0.9, 3.8), paint); body.position.y = 1; const cab = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.7, 1.6), paint); cab.position.set(0, 1.8, -0.2);
+jeep.add(body, cab); for (const [x, z] of [[-1, 1.3], [1, 1.3], [-1, -1.3], [1, -1.3]]) { const w = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.35, 16), tyre); w.rotation.z = Math.PI / 2; w.position.set(x, 0.45, z); jeep.add(w); }
+jeep.traverse((m) => (m.castShadow = true)); jeep.position.set(12, 0, -14); scene.add(jeep);
+const crystals = []; const cg = new THREE.OctahedronGeometry(0.5), cm = new THREE.MeshStandardMaterial({ color: 0x7fdcff, emissive: 0x1c6c99, roughness: 0.2 });
+for (let i = 0; i < 9; i++) { const c = new THREE.Mesh(cg, cm); const a = i * 2.4, r = 9 + i * 3.2; c.position.set(Math.cos(a) * r, 1.2, Math.sin(a) * r); c.castShadow = true; scene.add(c); crystals.push(c); }
+const prompt = new THREE.Vector3();
+
+// ---- the UI
+let yaw = 0, vy = 0, health = 100, stam = 100, mag = 12, reserve = 48, score = 0, driving = false, speed = 0, hurtCD = 0, frames = 0;
+const save = (() => { try { return JSON.parse(localStorage.getItem('lens-ui-demo') || 'null'); } catch (e) { return null; } })();
+const themeRow = document.createElement('div'); themeRow.className = 'lgu-seg'; themeRow.setAttribute('aria-label', 'Theme'); themeRow.style.maxWidth = '420px';
+const ui = window.ui = createGameUI({
+  theme: q.get('theme') || 'glass', title: 'Lens Island', subtitle: 'A demo of the lens-graphics game UI: menus, loading, HUD widgets, prompts and touch controls.',
+  continue: !!save, camera, crosshair: q.get('crosshair') || false, touch: q.has('touch') ? true : 'auto', start: q.has('slow') ? 'loading' : 'title', extra: themeRow,
+  tips: ['Hold Shift to run; stamina refills when you walk.', 'Walk up to the jeep and press E to drive it.', 'Esc or P pauses. Settings remaps every key.', 'Crystals add to your score.'],
+  controls: [
+    { action: 'move', label: 'Move', keys: 'WASD', pad: 'LS', touch: 'stick' },
+    { action: 'look', label: 'Look', keys: 'Mouse', pad: 'RS', touch: 'drag' },
+    { action: 'jump', label: 'Jump', keys: 'Space', pad: 'A', touch: 'button' },
+    { action: 'use', label: 'Interact', short: 'Use', keys: 'E', pad: 'X', touch: 'button' },
+    { action: 'fire', label: 'Fire', keys: ['Mouse0', 'F'], pad: 'RT', touch: 'button' },
+    { action: 'run', label: 'Run', keys: 'Shift', pad: 'LB', touch: 'button' },
+    { action: 'reload', label: 'Reload', keys: 'R', pad: 'Y', hint: false },
+  ],
+});
+for (const t of Object.keys(UI_THEMES)) {
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = t; b.setAttribute('aria-pressed', String(t === (q.get('theme') || 'glass')));
+  b.onclick = () => { ui.setTheme(t); q.set('theme', t); history.replaceState(null, '', '?' + q); for (const x of themeRow.children) x.setAttribute('aria-pressed', String(x === b)); };
+  themeRow.appendChild(b);
+}
+const hp = ui.bar({ label: 'Health', value: 100, color: 'good' });
+const stamina = ui.bar({ label: 'Stamina', value: 100, color: 'accent' });
+const ammo = ui.bar({ label: 'Ammo', value: 12, max: 12, color: 'warn', segments: 12, format: (v) => `${v} / ${reserve}` });
+const speedo = ui.gauge({ max: 120, unit: 'km/h', label: 'Speed' });
+const goal = ui.objective('Find the jeep', { detail: '' });
+const jeepPrompt = ui.prompt({ action: 'use', text: 'Enter jeep', at: () => prompt.copy(jeep.position).setY(2.9), from: player.position, range: 9 });
+
+// ---- real loading work: forest in chunks, the minimap paint, shader compile
+const trees = new THREE.InstancedMesh(new THREE.ConeGeometry(1.2, 4, 7), new THREE.MeshStandardMaterial({ color: 0x2f5a2c, roughness: 0.9 }), 1600); trees.count = 0; trees.castShadow = true; scene.add(trees);
+let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+const m4 = new THREE.Matrix4(), qu = new THREE.Quaternion(), v3 = new THREE.Vector3(), s3 = new THREE.Vector3();
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+ui.loading.track(async (report) => {
+  for (let chunk = 0; chunk < 16; chunk++) {
+    for (let i = 0; i < 100; i++) {
+      const a = rnd() * Math.PI * 2, r = 22 + rnd() * 120, k = 0.7 + rnd() * 0.8;
+      m4.compose(v3.set(Math.cos(a) * r, 2 * k, Math.sin(a) * r), qu, s3.set(k, k, k)); trees.setMatrixAt(trees.count++, m4);
+    }
+    trees.instanceMatrix.needsUpdate = true; report((chunk + 1) / 16); await wait(slow || 16);
+  }
+}, 'Planting forest', 2);
+ui.loading.track(import('lens-graphics/minimap.js').then(async ({ createMinimap }) => {
+  if (slow) await wait(slow * 6);
+  const map = createMinimap({ height: (x, z) => (Math.hypot(x, z) < 150 ? 3 + 2 * Math.sin(x * 0.05) * Math.cos(z * 0.04) : -4), size: 400, diameter: innerWidth < 640 ? 118 : 168, range: 120 });
+  ui.hud.add('top-right', map.element);
+  map.addMarker({ x: jeep.position.x, z: jeep.position.z, color: '#ffcc33', label: 'Jeep' });
+  window.__map = map; return map.ready;
+}).catch((e) => console.warn('minimap unavailable:', e.message)), 'Painting map');
+ui.loading.track(wait(slow * 4).then(() => (renderer.compileAsync ? renderer.compileAsync(scene, camera) : renderer.compile(scene, camera))), 'Compiling shaders');
+
+// ---- game state
+const keys = new Set();
+addEventListener('keydown', (e) => {
+  keys.add(e.code);
+  if (!ui.playing || e.repeat) return;
+  if (e.code === 'Space' && player.position.y <= 0.96 && !driving) vy = 6;
+  if (e.code === 'KeyE') toggleJeep();
+  if (e.code === 'KeyF') fire();
+  if (e.code === 'KeyR' && mag < 12 && reserve > 0) { const n = Math.min(12 - mag, reserve); mag += n; reserve -= n; ammo.set(mag); ui.toast('Reloaded', { time: 1.5 }); }
+  if (e.code === 'KeyT') { const names = Object.keys(UI_THEMES), next = names[(names.indexOf(document.querySelector('.lgu').dataset.theme) + 1) % names.length]; ui.setTheme(next); ui.toast(`Theme: ${next}`); }
+});
+addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('blur', () => keys.clear());
+const cv = renderer.domElement;
+cv.addEventListener('pointermove', (e) => { if (ui.playing && (e.buttons & 1) && e.pointerType !== 'touch') yaw -= (e.movementX || 0) * 0.005; });
+cv.addEventListener('mousedown', (e) => { if (ui.playing && e.button === 0) fire(); });
+function fire() { if (!ui.playing) return; if (mag <= 0) { ui.toast('Out of ammo: press R', { kind: 'warn', time: 1.5 }); return; } mag--; ammo.set(mag); ui.crosshair('cross').hit(); }
+function toggleJeep() {
+  if (driving) { driving = false; player.visible = true; player.position.set(jeep.position.x + 2.4, 0.95, jeep.position.z); jeepPrompt.show(); ui.toast('On foot'); return; }
+  if (player.position.distanceTo(v3.set(jeep.position.x, 0.95, jeep.position.z)) < 4.5) {
+    driving = true; player.visible = false; jeepPrompt.hide(); goal.set(null, '').done(); ui.toast('You found the jeep', { kind: 'good', icon: '★' });
+    later = ui.objective('Collect the crystals', { detail: `${score} / ${crystals.length}` });
+  }
+}
+let later = null;
+ui.on('play', ({ continued }) => { if (continued && save) player.position.set(save.x, 0.95, save.z); ui.toast(continued ? 'Welcome back' : 'Find the jeep', { icon: '➜' }); });
+ui.on('quit', () => { try { localStorage.setItem('lens-ui-demo', JSON.stringify({ x: player.position.x, z: player.position.z })); } catch (e) { /* storage blocked */ } });
+
+const dir = new THREE.Vector3(), fwd = new THREE.Vector3(), right = new THREE.Vector3(), mv = new THREE.Vector3(), look = new THREE.Vector3();
+let last = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (ui.playing) {
+    const tl = ui.touch.look(); yaw -= tl.x * 0.006;
+    fwd.set(-Math.sin(yaw), 0, -Math.cos(yaw)); right.set(Math.cos(yaw), 0, -Math.sin(yaw));
+    mv.set(0, 0, 0);
+    if (keys.has('KeyW') || keys.has('ArrowUp')) mv.add(fwd); if (keys.has('KeyS') || keys.has('ArrowDown')) mv.sub(fwd);
+    if (keys.has('KeyD') || keys.has('ArrowRight')) mv.add(right); if (keys.has('KeyA') || keys.has('ArrowLeft')) mv.sub(right);
+    const running = (keys.has('ShiftLeft') || keys.has('ShiftRight')) && stam > 1 && mv.lengthSq() > 0;
+    stam = Math.max(0, Math.min(100, stam + (running ? -28 : 16) * dt)); stamina.set(stam);
+    const target = mv.lengthSq() ? (driving ? 22 : running ? 7 : 3.2) : 0;
+    speed += (target - speed) * Math.min(1, dt * (driving ? 2 : 10));
+    const obj = driving ? jeep : player;
+    if (mv.lengthSq()) { mv.normalize(); dir.copy(mv); obj.rotation.y = Math.atan2(mv.x, mv.z); }
+    obj.position.addScaledVector(dir, speed * dt);
+    const rr = Math.hypot(obj.position.x, obj.position.z); if (rr > 145) obj.position.multiplyScalar(145 / rr);
+    if (driving) player.position.set(jeep.position.x, 0.95, jeep.position.z);
+    vy -= 18 * dt; player.position.y = Math.max(0.95, player.position.y + vy * dt); if (player.position.y <= 0.95) vy = 0;
+    speedo.set(speed * 3.6).gear(driving ? 'D' : running ? 'RUN' : speed > 0.3 ? 'WALK' : '');
+    // hazard + regen
+    if (!driving && player.position.distanceTo(v3.set(-10, 0.95, 8)) < 3) { health = Math.max(0, health - 22 * dt); if ((hurtCD -= dt) <= 0) { hurtCD = 0.45; ui.hurt(0.35); } }
+    else health = Math.min(100, health + 3 * dt);
+    if (health <= 0) { health = 100; player.position.set(0, 0.95, 6); ui.toast('You were knocked out', { kind: 'bad' }); }
+    hp.set(health); ui.vignette(health < 40 ? (40 - health) / 40 : 0);
+    for (const c of crystals) if (c.visible && player.position.distanceTo(c.position) < 1.6) { c.visible = false; score++; ui.toast(`Crystal ${score} / ${crystals.length}`, { kind: 'good', icon: '◆', time: 2 }); if (later) later.set(null, `${score} / ${crystals.length}`); }
+    if (!driving) goal.set(null, `${Math.round(player.position.distanceTo(jeep.position))} m away`);
+  }
+  for (const c of crystals) c.rotation.y += dt * 1.5;
+  const focus = driving ? jeep.position : player.position;
+  camera.position.set(focus.x + Math.sin(yaw) * (driving ? 10 : 7), (driving ? 5 : 3.6), focus.z + Math.cos(yaw) * (driving ? 10 : 7));
+  camera.lookAt(look.set(focus.x, focus.y + 1.2, focus.z));
+  sun.position.set(focus.x + 30, 50, focus.z + 20); sun.target.position.copy(focus);
+  renderer.render(scene, camera);
+  if (window.__map) window.__map.update(focus, camera);
+  window.__frames = ++frames;
+}
+requestAnimationFrame(frame);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+exposeGame({ seed: 7, state: () => ({ scene: ui.state, player: { x: player.position.x, y: player.position.y, z: player.position.z }, health, maxHealth: 100, score, ammo: mag, reserve, stamina: stam, driving, speed, yaw }),
+  actions: { teleport: (x, z) => { player.position.set(x, 0.95, z); speed = 0; }, face: (y) => { yaw = y; } } });
+</script></body></html>

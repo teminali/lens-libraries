@@ -1,0 +1,24 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics HUD: minimap in a slot, themed settings</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:linear-gradient(160deg,#35506b,#1d2b22 60%,#3a3424)}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><script type="module">
+// The minimap mounted in a ui.js HUD slot (normal flow), a marker right next to the player (its label clears the arrow), and the settings.js panel
+// wearing the game UI's theme. ?theme=glass|tactical|fantasy|arcade|minimal &settings=1 (open it) &float=1 (the map without a parent: fixed corner) &start=title &sfx=1
+import { createGameUI } from 'lens-graphics/ui.js';
+import { createMinimap } from 'lens-graphics/minimap.js';
+const q = new URLSearchParams(location.search);
+const sfx = q.has('sfx') ? { play: (n) => (window.__sfx ||= []).push(n) } : undefined;     // &sfx=1: a recording stand-in for lens sfx.js (UI sounds)
+const ui = createGameUI({ theme: q.get('theme') || 'glass', title: 'HUD', start: q.get('start') || 'play', sfx, controls: [{ action: 'move', label: 'Move', keys: 'WASD' }] });
+const height = (x, z) => 40 * Math.sin(x * 0.004) * Math.cos(z * 0.005) + 12 * Math.sin(x * 0.02 + z * 0.013) - 6;
+const map = createMinimap({ height, size: 3000, pixels: 256, parent: q.has('float') ? undefined : ui.hud.slot('top-right') });
+map.addMarker({ x: 4, z: -2, color: '#ffcc33', label: 'Camp' });           // a few metres from the player: right on the arrow
+map.addMarker({ x: 120, z: 60, color: '#5bd1ff', label: 'Tower', shape: 'diamond' });
+ui.bar({ label: 'Health', value: 72 });
+if (q.has('settings')) ui.openSettings();
+window.__frames = 0; window.__ui = ui;
+const loop = (t) => { map.update({ x: 0, z: 0 }, 0.4); window.__frames++; requestAnimationFrame(loop); };
+requestAnimationFrame(loop);
+window.__probe = () => { const r = map.element.getBoundingClientRect(), cs = getComputedStyle(map.element), s = ui.settings && ui.settings.element;
+  return { position: cs.position, zIndex: cs.zIndex, inSlot: map.element.parentNode === ui.hud.slot('top-right'), rect: [r.left, r.top, r.width, r.height].map(Math.round),
+    accent: s ? getComputedStyle(s).getPropertyValue('--lgs-a').trim() : null, panel: s ? getComputedStyle(s).getPropertyValue('--lgs-panel').trim() : null }; };
+</script></body></html>

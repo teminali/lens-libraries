@@ -1,0 +1,153 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics rig</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}
+#hud{position:fixed;left:12px;bottom:10px;font:12px/1.5 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000;opacity:.9;pointer-events:none;white-space:pre}
+.lab{position:fixed;font:11px/1.2 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000,0 0 4px #000;transform:translate(-50%,-100%);pointer-events:none;white-space:nowrap;text-align:center}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="hud"></div><div id="labels"></div><script type="module">
+// default: every kind x style with variants, and a front row cycling through every clip.
+// ?grid=1&kind=spider  one rig per clip at its key moment · ?clip=run&kind=giant  one kind (3 styles x 2 variants) in one clip (kind=all: one of each kind) · ?crowd=1  300 instanced walkers (HUD: frame time, draw calls)
+// &attack=<clip> while walking/running · &count=<crowd size> · &renders=<n renders a frame> · &follow=<rig index> · &heading=<radians> for every rig in clip mode · &t=<seconds> simulated with a fixed step before the first frame (screenshots) · &hitboxes=1 · &style=toon · &post=0 · &cam=x,y,z,tx,ty,tz · &time=<hour>
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createRig, createRigCrowd, RIG_KINDS, RIG_CLIPS } from 'lens-graphics/rig.js';
+let createPost = null; try { ({ createPost } = await import('lens-graphics/post.js')); } catch (e) { /* post.js is optional */ }
+const q = new URLSearchParams(location.search), clipQ = q.get('clip'), kindQ = q.get('kind') || 'humanoid', crowdOn = q.get('crowd') === '1', fixed = q.has('t');
+const STYLES = ['realistic', 'stylised', 'toon'];
+const heightAt = (x, z) => 0.25 * Math.sin(x * 0.21) * Math.cos(z * 0.17) + 0.12 * Math.sin(x * 0.07 + z * 0.05);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.62; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 5000);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+
+{ // ground: gentle hills so the foot IK has something to do
+  const g = new THREE.PlaneGeometry(300, 300, 240, 240); g.rotateX(-Math.PI / 2); const p = g.attributes.position, col = new Float32Array(p.count * 3), c = new THREE.Color();
+  for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); p.setY(i, heightAt(x, z)); const n = Math.sin(x * 1.7) * Math.sin(z * 1.3) * 0.5 + Math.sin(x * 0.31 + z * 0.23) * 0.5;
+    c.setHSL(0.24 + n * 0.03, 0.32, 0.26 + n * 0.05); col.set([c.r, c.g, c.b], i * 3); }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 })); m.receiveShadow = true; scene.add(m);
+}
+const focus = new THREE.Object3D(); scene.add(focus);
+const sky = createSky({ renderer, scene, time: Number(q.get('time') || 15.6), shadowTarget: focus, shadowSize: crowdOn ? 110 : 46, clouds: 0.35 });
+const usePost = createPost && q.get('post') !== '0' && !(crowdOn && q.get('post') !== '1');
+const post = usePost ? createPost({ renderer, scene, camera, sky, preset: 'clean', quality: 'high' }) : null;
+
+const rigs = [], labels = [], labelsEl = document.getElementById('labels');
+const label = (rig, text) => { const d = document.createElement('div'); d.className = 'lab'; d.textContent = text; labelsEl.appendChild(d); labels.push({ rig, d }); return d; };
+const LOCO = { walk: 'walk', run: 'run', strafe: 'walk' };
+// one actor: a rig plus a little script that keeps showing `clip`
+function actor(rig, clip, lane) {
+  const a = { rig, clip, t: 0, next: 0, home: rig.object.position.clone(), heading: rig.object.rotation.y, vy: 0, air: false, hitSide: 1, dead: false, lane };
+  rigs.push(a); return a;
+}
+function setClip(a, clip) { a.clip = clip; a.t = 0; a.next = 0; if (a.dead && clip !== 'death') { a.rig.revive(); a.dead = false; } a.rig.crouch(clip === 'crouch'); a.rig.setMove(0, 0); a.rig.aimAt(null);
+  a.rig.object.position.copy(a.home); a.rig.object.rotation.y = a.heading; a.air = false; a.rig.snap = true; }
+function stepActor(a, dt) {
+  const r = a.rig, c = a.clip;
+  if (a.delay > 0) { a.delay -= dt; r.update(dt); return; }
+  a.t += dt;
+  if (LOCO[c]) { // really travel so planted feet can be judged; wrap inside a 10 m lane
+    const sp = r.speeds[LOCO[c]], d = c === 'strafe' ? Math.PI / 2 : 0, h = a.heading + d; r.setMove(sp, d);
+    if (!a.treadmill) { r.object.position.x += Math.sin(h) * sp * dt; r.object.position.z += Math.cos(h) * sp * dt; }
+    const off = r.object.position.clone().sub(a.home), L = 5 * Math.max(1, r.size * 0.6); if (off.length() > L) r.object.position.copy(a.home).addScaledVector(off.normalize(), -L);
+    if (q.get('attack') && a.t >= (a.atk ??= 1.7)) { r.play(q.get('attack')); a.atk = a.t + 2; }   // &attack=swing: upper body over the legs
+  } else if (c === 'death') { if (!a.dead) { r.die(new THREE.Vector3(Math.sin(a.heading), 0, Math.cos(a.heading))); a.dead = true; } }
+  else if (c === 'hit') { if (a.t >= a.next) { a.hitSide = -a.hitSide; r.hit(new THREE.Vector3(a.hitSide, 0, 0.6), 0.55); a.next = a.t + 0.9; } }
+  else if (c === 'jump') {
+    if (a.t >= a.next && !a.air) { r.play('jump'); a.air = true; a.vy = 0; a.jt = 0; a.next = a.t + 2.2; }
+    if (a.air) { a.jt += dt; if (a.jt > 0.22) { if (a.vy === 0) { a.vy = 5.2 * Math.sqrt(r.size); r.snap = false; } a.vy -= 16 * dt; r.object.position.y += a.vy * dt;
+      const g = heightAt(r.object.position.x, r.object.position.z); if (r.object.position.y <= g && a.vy < 0) { r.object.position.y = g; r.snap = true; a.air = false; r.play('land'); } } }
+  } else if (c === 'fall') { if (a.t >= a.next) { r.play('fall', { loop: true }); a.next = 1e9; } }
+  else if (c === 'crouch' || c === 'idle') { /* setMove(0) + crouch flag */ }
+  else if (a.t >= a.next) { const dur = r.play(c, { loop: c === 'shoot' && false }); if (c === 'shoot' && r.kind === 'humanoid') r.aimAt(r.object.position.clone().add(new THREE.Vector3(Math.sin(a.heading) * 8, 1.4, Math.cos(a.heading) * 8))); a.next = a.t + dur + 0.5; }
+  r.update(dt);
+}
+
+let crowd = null, wander = null, view;
+if (crowdOn) {
+  const NC = Number(q.get('count') || 300);
+  crowd = createRigCrowd({ scene, count: NC, kind: q.get('kind') || 'humanoid', style: q.get('style') || 'realistic', heightAt, variants: 4, seed: 3 });
+  const R = (() => { let s = 7; return () => (s = (s * 16807) % 2147483647) / 2147483647; })();
+  wander = Array.from({ length: NC }, () => ({ x: (R() - 0.5) * 70, z: (R() - 0.5) * 70, h: R() * 6.28, tx: 0, tz: 0, mode: R() < 0.15 ? 'run' : R() < 0.12 ? 'idle' : 'walk', wait: 0 }));
+  for (const w of wander) { w.tx = (R() - 0.5) * 70; w.tz = (R() - 0.5) * 70; }
+  wander.R = R; view = { pos: [0, 24, 52], at: [0, 0, 2] };
+} else if (q.get('grid') === '1') {
+  // one rig per clip, each started so that at &t (default 3 s) it sits at the clip's telling moment
+  const T = Number(q.get('t') || 3), list = ['idle', 'walk', 'run', 'strafe', 'crouch', 'jump', 'fall', 'land', 'swing', 'punch', 'cast', 'shoot', 'hit', 'stagger', 'death', 'celebrate'];
+  const KEY = { swing: 0.34, punch: 0.2, cast: 0.5, shoot: 0.06, jump: 0.62, land: 0.07, stagger: 0.2, celebrate: 0.27, death: 2.7, hit: 0.07, fall: 0.3 };
+  const proto = createRig({ kind: kindQ, variant: 1 }), gap = Math.max(proto.height * 0.85, proto.kind === 'flyer' ? 3.2 : proto.kind === 'spider' ? 2.5 : 1.5), gz = Math.max(proto.height * 1.1, gap); proto.dispose();
+  list.forEach((c, i) => { const col = i % 8, row = Math.floor(i / 8);
+    const r = createRig({ kind: kindQ, style: q.get('style') || 'stylised', variant: Number(q.get('variant') || 4), scene, heightAt, position: [(col - 3.5) * gap, 0, -row * gz] });
+    r.object.rotation.y = Number(q.get('heading') || 0.5); const a = actor(r, c); a.treadmill = true; setClip(a, c); a.delay = KEY[c] !== undefined ? Math.max(0, T - KEY[c] / (r.kind === 'giant' ? 0.72 : 1)) : 0; label(r, c); });
+  const W = 7 * gap; view = { pos: [0, gz * 0.75 + gap * 0.9, W * 0.5 + gz * 0.4], at: [0, proto.height * 0.4, -gz * 0.55] };
+} else if (clipQ) {
+  const kinds = kindQ === 'all' ? RIG_KINDS : [kindQ], list = [];
+  if (kinds.length > 1) kinds.forEach((k, i) => list.push({ kind: k, style: q.get('style') || 'realistic', variant: 3 + i }));
+  else for (const st of q.get('style') ? [q.get('style')] : STYLES) for (const v of [1, 2]) list.push({ kind: kinds[0], style: st, variant: v * 5 + STYLES.indexOf(st) });
+  const made = list.map(p => createRig({ ...p, scene, heightAt }));
+  const gap = Math.max(...made.map(r => Math.max(r.height * 0.75, r.kind === 'flyer' ? 3.2 : r.kind === 'spider' ? 2.6 : 1.6))), W = gap * (made.length - 1);
+  const heading = q.has('heading') ? Number(q.get('heading')) : LOCO[clipQ] ? 0.9 : 0;
+  made.forEach((r, i) => { r.object.position.set(i * gap - W / 2, 0, LOCO[clipQ] ? -i * 0.6 * gap * 0 : 0); r.object.rotation.y = heading; const a = actor(r, clipQ); setClip(a, clipQ); label(r, `${r.style} ${r.kind} #${r.variant}`); });
+  const H = Math.max(...made.map(r => r.height)), dist = Math.max(W * 0.95, H * 3.2, 5);
+  view = { pos: [0, H * 0.55 + dist * 0.12, dist], at: [0, H * 0.42, 0] };
+} else {
+  // the lineup: kinds left to right, styles front to back; the front row cycles through every clip
+  const xs = [-10.5, -7, -2.5, 3, 7.5, 11.5];
+  RIG_KINDS.forEach((k, ki) => STYLES.forEach((st, si) => {
+    const r = createRig({ kind: k, style: st, variant: ki * 7 + si * 3 + 1, scene, heightAt, position: [xs[ki] + (si - 1) * 0.3, 0, -si * 4.2] });
+    r.object.rotation.y = (si - 1) * 0.15; const a = actor(r, 'idle'); setClip(a, 'idle'); r.lookAt(new THREE.Vector3(0, 2, 30)); if (si === 0) label(r, k);
+  }));
+  const cyc = RIG_CLIPS.filter(c => c !== 'fall');
+  RIG_KINDS.forEach((k, ki) => {
+    const r = createRig({ kind: k, style: 'stylised', variant: 40 + ki, scene, heightAt, position: [xs[ki], 0, 5.5] }); r.object.rotation.y = 0.35;
+    const a = actor(r, 'idle'); a.cycle = cyc; a.ci = 0; a.lab = label(r, ''); setClip(a, cyc[0]);
+  });
+  view = { pos: [0, 6.2, 22], at: [0, 1.5, -2] };
+}
+if (q.get('hitboxes') === '1') for (const a of rigs) for (const h of a.rig.hitboxes) {
+  const m = new THREE.Mesh(h.shape === 'sphere' ? new THREE.SphereGeometry(1, 10, 6) : new THREE.CylinderGeometry(1, 1, 1, 10, 1, true), new THREE.MeshBasicMaterial({ color: h.weakPoint ? 0xff3030 : 0x30ff60, wireframe: true, depthTest: false, transparent: true, opacity: 0.6 }));
+  m.renderOrder = 10; scene.add(m); (a.wires ||= []).push({ m, h });
+}
+if (q.get('cam')) { const c = q.get('cam').split(',').map(Number); view = { pos: c.slice(0, 3), at: c.slice(3, 6) }; }
+const follow = q.has('follow') ? rigs[Number(q.get('follow'))] : null;   // &follow=i: the camera rides along with rig i (cam = offsets from it)
+function aimCamera() { const o = follow ? follow.rig.object.position : { x: 0, y: 0, z: 0 };
+  camera.position.set(view.pos[0] + o.x, view.pos[1] + (follow ? o.y : 0), view.pos[2] + o.z); camera.lookAt(view.at[0] + o.x, view.at[1] + (follow ? o.y : 0), view.at[2] + o.z); focus.position.set(view.at[0] + o.x, 0, view.at[2] + o.z); }
+aimCamera();
+
+const hud = document.getElementById('hud'), up = new THREE.Vector3(0, 1, 0), tmp = new THREE.Vector3();
+let simT = 0, cpuMs = 0;
+function step(dt) {
+  const t0 = performance.now();
+  for (const a of rigs) {
+    if (a.cycle) { const dur = a.clip === 'death' ? 2.8 : 2.6; if (a.t > dur) { a.ci = (a.ci + 1) % a.cycle.length; setClip(a, a.cycle[a.ci]); } a.lab.textContent = `${a.rig.kind}: ${a.clip}`; }
+    stepActor(a, dt);
+    if (a.wires) for (const { m, h } of a.wires) { if (h.shape === 'sphere') { m.position.copy(h.center); m.scale.setScalar(h.radius); } else { tmp.subVectors(h.end, h.start); const len = tmp.length(); m.position.copy(h.center); m.quaternion.setFromUnitVectors(up, tmp.normalize()); m.scale.set(h.radius, len + h.radius, h.radius); } }
+  }
+  if (crowd) {
+    const R = wander.R;
+    for (let i = 0; i < wander.length; i++) { const w = wander[i];
+      if (w.mode === 'idle') { w.wait -= dt; if (w.wait < 0) { w.mode = R() < 0.2 ? 'run' : 'walk'; } crowd.set(i, { position: [w.x, 0, w.z], heading: w.h, clip: 'idle' }); continue; }
+      const dx = w.tx - w.x, dz = w.tz - w.z, d = Math.hypot(dx, dz); if (d < 1.5) { w.tx = (R() - 0.5) * 70; w.tz = (R() - 0.5) * 70; if (R() < 0.25) { w.mode = 'idle'; w.wait = 1 + R() * 3; } }
+      let dh = Math.atan2(dx, dz) - w.h; dh = Math.atan2(Math.sin(dh), Math.cos(dh)); w.h += Math.max(-1.5 * dt, Math.min(1.5 * dt, dh));
+      const sp = crowd.speeds[w.mode] * (0.9 + 0.2 * ((i * 37) % 10) / 10); w.x += Math.sin(w.h) * sp * dt; w.z += Math.cos(w.h) * sp * dt;
+      crowd.set(i, { position: [w.x, 0, w.z], heading: w.h, clip: w.mode, speed: sp }); }
+    crowd.update(dt);
+  }
+  if (follow) aimCamera();
+  sky.update(dt, camera); simT += dt; cpuMs = cpuMs * 0.9 + (performance.now() - t0) * 0.1;
+}
+if (fixed) { const pre = Number(q.get('t')); for (let i = 0; i < pre * 60; i++) step(1 / 60); }
+let last = performance.now(), ft = 16.7; const frames = []; window.__frames = 0; window.__stats = {};
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = fixed ? 1 / 60 : Math.min((now - last) / 1000, 0.1); ft = ft * 0.95 + (now - last) * 0.05; last = now;
+  step(dt);
+  renderer.info.autoReset = false; renderer.info.reset();
+  for (let k = Number(q.get('renders') || 1); k > 0; k--) { if (post) post.render(dt); else renderer.render(scene, camera); }   // &renders=n: stress test
+  for (const { rig, d } of labels) { tmp.copy(rig.object.position); tmp.y += rig.height * 1.08 + 0.15; tmp.project(camera); d.style.display = tmp.z < 1 ? '' : 'none'; d.style.left = ((tmp.x + 1) / 2 * innerWidth) + 'px'; d.style.top = ((1 - tmp.y) / 2 * innerHeight) + 'px'; }
+  const info = renderer.info.render; window.__stats = { frameMs: +ft.toFixed(2), cpuMs: +cpuMs.toFixed(3), calls: info.calls, triangles: info.triangles, rigs: rigs.length, crowd: crowd ? crowd.count : 0 };
+  hud.textContent = (crowd ? `${crowd.count} instanced walkers (${crowd.meshes.length} instanced meshes, baked vertex animation)\n` : clipQ ? `clip: ${clipQ}\n` : q.get('grid') ? `${kindQ}: every clip at its key moment\n` : 'every kind x style (rows: realistic, stylised, toon); front row cycles every clip\n')
+    + `frame ${ft.toFixed(1)} ms · update ${cpuMs.toFixed(2)} ms · ${info.calls} draw calls · ${(info.triangles / 1000).toFixed(0)}k triangles`;
+  window.__frames++;
+});
+</script></body></html>

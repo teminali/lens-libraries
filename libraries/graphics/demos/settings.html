@@ -1,0 +1,57 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics settings</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}
+#gov{position:fixed;left:10px;top:56px;z-index:60;width:150px;white-space:pre-wrap;color:#e8ecf2;font:12px/1.45 ui-monospace,Menlo,monospace;background:rgba(10,12,18,.8);padding:7px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.12);}
+#open{position:fixed;left:10px;top:10px;z-index:45;font:700 13px system-ui;padding:8px 12px;border-radius:8px;border:0;background:#ffd23f;cursor:pointer}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><button id="open">Settings (O)</button><div id="gov"></div><script type="module">
+// The settings screen over a three scene, the stats overlay (F3 or `), and the quality governor stepping tiers by itself.  ?closed=1 starts with the screen shut.
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createInput } from 'lens-graphics/game.js';
+import { createSettings, createQuality, createStats, registerKnob } from 'lens-graphics/settings.js';
+
+const q = new URLSearchParams(location.search);
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.5, 4000);
+const sky = createSky({ renderer, scene, time: 16.8, clouds: 0.35 });
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600), new THREE.MeshStandardMaterial({ color: 0x4a6b3a, roughness: 0.95 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+// a field of instanced pillars: its drawn count follows the tier (params.particles), so draw cost changes with quality
+const N = 2400, pill = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ roughness: 0.6 }), N); pill.castShadow = pill.receiveShadow = true;
+const m4 = new THREE.Matrix4(), col = new THREE.Color();
+for (let i = 0; i < N; i++) {
+  const a = i * 2.39996, r = 8 + Math.sqrt(i) * 1.6, h = 1 + ((i * 7919) % 97) / 97 * 5;
+  m4.compose(new THREE.Vector3(Math.cos(a) * r, h / 2, Math.sin(a) * r), new THREE.Quaternion(), new THREE.Vector3(0.9, h, 0.9)); pill.setMatrixAt(i, m4);
+  pill.setColorAt(i, col.setHSL(0.08 + ((i * 31) % 100) / 900, 0.45, 0.45 + ((i * 13) % 10) / 40));
+}
+scene.add(pill);
+const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(2.4, 0.7, 220, 32), new THREE.MeshStandardMaterial({ color: 0xd9a441, metalness: 1, roughness: 0.22 })); knot.position.y = 4; knot.castShadow = true; scene.add(knot);
+
+const quality = createQuality({ renderer, target: 60, scene });
+quality.on((tier, p) => { sky.sunLight.castShadow = p.shadows; pill.count = Math.round(N * Math.min(1, p.particles)); });
+// a knob of our own: the pillars are the scene's 'particles' (shed first); the sky registered 'shadows' itself, createQuality a fallback 'resolution'
+registerKnob({ name: 'pillars', order: 10, levels: [1, 0.7, 0.5, 0.3], apply: (v) => { pill.count = Math.round(N * v * Math.min(1, quality.params.particles)); } });
+const stats = createStats({ renderer, quality });
+const settings = createSettings({ key: 'lens-settings-demo', input: createInput(), quality, camera, stats, defaults: { showStats: true } });
+settings.on('change', (k, v) => { if (k === 'shadows') sky.sunLight.castShadow = v && quality.params.shadows; });
+document.getElementById('open').onclick = () => settings.open();
+addEventListener('keydown', (e) => { if (e.code === 'KeyO' && !settings.isOpen) settings.open(); });
+if (!q.has('closed')) settings.open(q.get('tab') || undefined);   // ?tab=Video opens on that tab
+
+const gov = document.getElementById('gov');
+let last = performance.now(), t = 0, frames = 0; window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now; t += dt;
+  quality.update();
+  camera.position.set(Math.cos(t * 0.08) * 34, 9, Math.sin(t * 0.08) * 34); camera.lookAt(0, 3, 0);
+  knot.rotation.y += dt * 0.6; sky.update(dt, camera);
+  renderer.render(scene, camera);
+  stats.update();
+  const h = quality.history.map((x) => `${x.from}\u2192${x.to} at ${x.t}s\n  ${x.fps} fps, ${x.why}`).join('\n');
+  const kn = quality.knobs.map((k) => `${k.name} ${k.level}/${k.levels - 1}`).join(', ');
+  gov.textContent = `governor: ${quality.tier}${quality.auto ? ' (auto)' : ''}\ntarget ${quality.target} fps\nknobs: ${kn}\n${h || 'measuring...'}`;
+  frames++; window.__frames = quality.history.length || performance.now() > 30000 ? frames : 0;   // a shot waits for the governor's first step
+});
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+</script></body></html>

@@ -1,0 +1,87 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics sequence</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#l{position:fixed;left:12px;bottom:10px;color:#fff;font:12px/1.4 system-ui;opacity:.7;text-shadow:0 1px 2px #000;z-index:60}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="l"></div><script type="module">
+// a 24 s launch cutscene: wide static shot (fade in), ignition, cut to a long-lens tracking shot from far away, cut to an orbit around the climbing rocket, fade out.
+// query: t (seconds into the sequence, captured exactly: the scene is re-simulated to t), tod (hour, 6.6), loop (1)
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createExhaust } from 'lens-graphics/exhaust.js';
+import { createSmoke } from 'lens-graphics/smoke.js';
+import { createSequence } from 'lens-graphics/sequence.js';
+const q = new URLSearchParams(location.search); const num = (k, d) => (q.has(k) ? Number(q.get(k)) : d);
+const renderer = new THREE.WebGLRenderer({ antialias: false }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.5, 12000);
+const sky = createSky({ renderer, scene, time: num('tod', 6.6), clouds: 0.35, shootingStars: false, fogDensity: 0.0006, shadowSize: 160 });
+
+// set: ground, pad, a lattice tower, a 9-engine rocket
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000), new THREE.MeshStandardMaterial({ color: 0x55603f, roughness: 0.95 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const pad = new THREE.Mesh(new THREE.BoxGeometry(70, 0.4, 70), new THREE.MeshStandardMaterial({ color: 0x8d8a84, roughness: 0.85 })); pad.position.y = 0.2; pad.receiveShadow = true; scene.add(pad);
+const steel = new THREE.MeshStandardMaterial({ color: 0x6b6e70, roughness: 0.55, metalness: 0.7 }); const members = [];
+for (const [x, z] of [[0, 0], [7, 0], [0, 7], [7, 7]]) members.push([-13 + x, 39, -3.5 + z, 0.5, 78, 0.5]);
+for (let y = 4; y < 78; y += 4) members.push([-9.5, y, -3.5, 7, 0.3, 0.3], [-9.5, y, 3.5, 7, 0.3, 0.3], [-13, y, 0, 0.3, 0.3, 7], [-6, y, 0, 0.3, 0.3, 7]);
+const tower = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), steel, members.length); tower.castShadow = true;
+members.forEach(([x, y, z, sx, sy, sz], i) => tower.setMatrixAt(i, new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion(), new THREE.Vector3(sx, sy, sz)))); scene.add(tower);
+const rocket = new THREE.Group(); scene.add(rocket);
+const white = new THREE.MeshStandardMaterial({ color: 0xe9e9e6, roughness: 0.42 }); const dark = new THREE.MeshStandardMaterial({ color: 0x1a1a1c, roughness: 0.5 });
+for (const [geo, mat, y] of [[new THREE.CylinderGeometry(1.85, 1.85, 40, 48), white, 22], [new THREE.CylinderGeometry(1.85, 1.85, 4, 48), dark, 44], [new THREE.CylinderGeometry(1.85, 1.85, 9, 48), white, 50.5], [new THREE.ConeGeometry(1.85, 6, 48), white, 58], [new THREE.CylinderGeometry(1.9, 1.95, 1.6, 48), dark, 2.4]]) {
+  const m = new THREE.Mesh(geo, mat); m.position.y = y; m.castShadow = true; rocket.add(m); }
+const R = 0.42, engines = [{ position: new THREE.Vector3(), radius: R }];
+for (let i = 0; i < 8; i++) engines.push({ position: new THREE.Vector3(Math.cos(i * Math.PI / 4) * 1.25, 0, Math.sin(i * Math.PI / 4) * 1.25), radius: R });
+const plume = createExhaust({ scene, parent: rocket, engines, ground: 0.4, length: 110, lights: 2, throttle: 0 });
+const smoke = createSmoke({ renderer, scene, sky, ground: 0.4, wind: new THREE.Vector3(2.5, 0, 1), seed: 11, max: 4000 });
+smoke.glows = [plume.glow]; const mid = new THREE.Vector3(); smoke.split = () => mid.set(0, Math.max(2, rocket.position.y - 18), 0);
+const flow = { dir: new THREE.Vector3(1, 0, 0.15), spread: 0.45, keep: 0.8 };
+const jet = smoke.emit({ kind: 'steam', position: new THREE.Vector3(0, 2.5, 0), radius: 2.5, velocity: new THREE.Vector3(0, -45, 0), spread: 0.15, rate: 0, life: 14, size: 2.2, growth: 5, drag: 0.5, buoyancy: 2.6, deflect: flow });
+const ring = smoke.emit({ kind: 'steam', position: new THREE.Vector3(0, 1.5, 0), radius: 5, velocity: new THREE.Vector3(0, -25, 0), spread: 0.2, rate: 0, life: 9, size: 1.8, growth: 4, opacity: 0.7, buoyancy: 0.8, deflect: { spread: 3.14, keep: 0.9 } });
+const trail = smoke.emit({ kind: 'steam', position: new THREE.Vector3(), radius: 1.5, velocity: new THREE.Vector3(0, -12, 0), spread: 0.25, rate: 0, life: 10, size: 2.2, growth: 4, opacity: 0.55, buoyancy: 0.4 });
+
+// the flight as a pure function of time: ignition at 2 s, liftoff at 5 s
+const T_IGN = 2, T_LIFT = 5, ACC = 6, PLUME = R * 110 * 0.8;
+const altitude = (t) => (t < T_LIFT ? 0 : 0.5 * ACC * (t - T_LIFT) ** 2);
+const rocketAt = (t) => new THREE.Vector3(0, 2.2 + altitude(t) + 30, 0); // the middle of the vehicle, for framing
+
+const seq = createSequence({
+  duration: 24, loop: q.get('loop') === '1', fadeIn: 1.5, fadeOut: 2, letterbox: 2.39,
+  shots: [
+    { name: 'wide', at: 0, type: 'static', position: [190, 9, 260], target: [0, 26, 0], focal: 32, to: { focal: 40 }, ease: 'linear' },
+    { name: 'track', at: 7, type: 'track', position: [-620, 6, 520], target: rocketAt, lag: 0.5, frame: 95, fill: 0.55, shake: (t) => 0.12 + 0.25 * Math.max(0, 1 - (t - 7) / 4) },
+    { name: 'orbit', at: 14.5, type: 'orbit', target: (t) => rocketAt(t).add(new THREE.Vector3(0, -14, 0)), radius: 120, height: -45, angle: 0.6, sweep: 1.1, focal: 24, shake: 0.08 },
+  ],
+  cues: [{ at: T_IGN, do: () => { plume.throttle = 1; } }],
+  phases: { ascent: [T_LIFT, 24] },
+});
+
+function scenario(t) {
+  const h = altitude(t); rocket.position.set(0, 2.2 + h, 0);
+  plume.speed = ACC * Math.max(0, t - T_LIFT); plume.ambientPressure = Math.exp(-h / 8000);
+  const reach = THREE.MathUtils.clamp(1 - h / PLUME, 0, 1), on = t > T_IGN + 0.4 ? 1 : 0;
+  jet.rate = on * 260 * reach; ring.rate = on * 45 * Math.max(0, 1 - h / 25); trail.rate = on * 45 * (1 - reach); trail.position.set(0, 2.2 + h - PLUME * 0.9, 0);
+}
+
+let render;
+try {
+  const { createPost } = await import('lens-graphics/post.js');
+  const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic', quality: q.get('q') || 'high', ao: 0 }); // AO off: post's AO would darken the smoke over the ground
+  smoke.depthTexture = post.depthTexture;
+  render = (dt) => post.render(dt);
+} catch (e) {
+  const { EffectComposer } = await import('three/addons/postprocessing/EffectComposer.js'); const { RenderPass } = await import('three/addons/postprocessing/RenderPass.js');
+  const { UnrealBloomPass } = await import('three/addons/postprocessing/UnrealBloomPass.js'); const { OutputPass } = await import('three/addons/postprocessing/OutputPass.js');
+  const c = new EffectComposer(renderer); c.addPass(new RenderPass(scene, camera)); c.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.6, 0.4, 2.5)); c.addPass(new OutputPass());
+  render = () => c.render();
+}
+
+// one step of everything; ?t= replays the steps from 0 so the capture equals a straight play
+const label = document.getElementById('l');
+const step = (dt) => { seq.update(dt, camera); scenario(seq.time); plume.update(dt, camera); smoke.update(dt, camera); sky.update(dt, camera); };
+const T = num('t', 0); while (seq.time < T - 1e-6) step(Math.min(1 / 30, T - seq.time));
+window.__frames = 0; window.__seq = seq; window.__cam = camera;
+let last = performance.now(); const fixed = q.has('t');
+renderer.setAnimationLoop(() => {
+  const now = performance.now(); const dt = fixed ? 1 / 60 : Math.min(0.05, (now - last) / 1000); last = now;
+  step(dt); render(dt); window.__frames++;
+  label.textContent = `${seq.time.toFixed(2)} s  ${seq.shot ? seq.shot.name : ''}  ascent ${seq.phase('ascent').toFixed(2)}`;
+});
+</script></body></html>

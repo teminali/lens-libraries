@@ -1,0 +1,77 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics materials</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#l{position:fixed;left:10px;top:8px;color:#fff;font:12px/1.4 system-ui;opacity:.75;text-shadow:0 1px 2px #000}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="l"></div><script type="module">
+// ?view=shelf|decals|close  ?wet=1 ?snow=1 ?frost=1  ?pixel=32  ?post=0  ?res=512
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { createSky } from 'lens-graphics/sky.js';
+import { createMaterials, createDecals } from 'lens-graphics/materials.js';
+const q = new URLSearchParams(location.search);
+const view = q.get('view') || 'shelf';
+const renderer = new THREE.WebGLRenderer({ antialias: q.get('post') === '0' }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.7; renderer.info.autoReset = false;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.05, 6000);
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 16.3), clouds: 0.35, shadowSize: 12 });
+const mats = createMaterials({ renderer, ...(q.get('res') ? { resolution: Number(q.get('res')) } : {}), ...(q.get('pixel') ? { pixel: Number(q.get('pixel')) } : {}) });
+const W = { wet: Number(q.get('wet') || 0), snow: Number(q.get('snow') || 0), frost: Number(q.get('frost') || 0) };
+mats.weather(null, W);
+const room = new THREE.Group(); room.rotation.y = -0.85; scene.add(room); // the shelf faces the low sun
+
+// room: a concrete floor and a brick wall behind the shelf, both triplanar (no UVs needed)
+const floor = new THREE.Mesh(new THREE.BoxGeometry(40, 0.2, 40), mats.get('concrete', { mapping: 'object', dirt: 0.3 })); floor.position.y = -0.1; floor.receiveShadow = true; room.add(floor);
+const wall = new THREE.Mesh(new THREE.BoxGeometry(16, 5, 0.4), mats.get('brick', { mapping: 'object', soot: 0.5, dirt: 0.5 })); wall.position.set(0, 2.5, -1.4); wall.castShadow = wall.receiveShadow = true; room.add(wall);
+const wall2 = new THREE.Mesh(new THREE.BoxGeometry(0.4, 5, 8), mats.get('plaster', { mapping: 'object', soot: 0.7, dirt: 0.6 })); wall2.position.set(-8, 2.5, 2.4); wall2.castShadow = wall2.receiveShadow = true; room.add(wall2);
+
+// the shelf: 4 boards of planks, every material as a rounded cube and a sphere
+const names = mats.names; const cols = 7; const pitch = 0.95; const rowH = 0.95;
+const shelfMat = mats.get('wood', { mapping: 'object', scale: 0.6 });
+const metalMat = mats.get('metal_painted', { mapping: 'object', color: 0x2a2c2e, wear: 0.5 });
+for (let r = 0; r < 4; r++) { const b = new THREE.Mesh(new THREE.BoxGeometry(cols * pitch + 0.4, 0.05, 0.9), shelfMat); b.position.set(0, 0.35 + r * rowH, -0.6); b.castShadow = b.receiveShadow = true; room.add(b); }
+for (const x of [-1, 1]) { const s = new THREE.Mesh(new THREE.BoxGeometry(0.06, 4.1, 0.9), metalMat); s.position.set(x * (cols * pitch / 2 + 0.23), 2.05, -0.6); s.castShadow = true; room.add(s); }
+const toMeters = (g, su, sv) => { const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv); return g; };
+const sphereGeo = toMeters(new THREE.SphereGeometry(0.2, 64, 32), 2 * Math.PI * 0.2, Math.PI * 0.2);
+const cubeGeo = toMeters(new RoundedBoxGeometry(0.34, 0.34, 0.34, 4, 0.025), 0.34, 0.34);
+const opts = { metal_painted: { color: 0x2f5d3a, wear: 0.55 }, plastic: { color: 0xd8b02a }, emissive_panel: { emissive: 4 }, corrugated: { wear: 0.5 }, metal_rusted: { wear: 0.7 } };
+const labels = document.createElement('canvas'); labels.width = 2048; labels.height = 256; const lg = labels.getContext('2d');
+names.forEach((n, i) => {
+  const r = 3 - Math.floor(i / cols), c = i % cols; const x = (c - (cols - 1) / 2) * pitch, y = 0.375 + r * rowH;
+  const m = mats.get(n, { mapping: 'meters', ...(opts[n] || {}) });
+  const cube = new THREE.Mesh(cubeGeo, m); cube.position.set(x - 0.2, y + 0.17, -0.75); cube.rotation.y = 0.5; cube.castShadow = cube.receiveShadow = true; room.add(cube);
+  const sph = new THREE.Mesh(sphereGeo, m); sph.position.set(x + 0.2, y + 0.2, -0.45); sph.rotation.y = i; sph.castShadow = sph.receiveShadow = true; room.add(sph);
+  lg.fillStyle = '#e8e2d4'; lg.font = '600 34px system-ui, sans-serif'; lg.textAlign = 'center'; lg.fillText(n.replace('_', ' '), (c + 0.5) * (2048 / cols), 52 + (3 - r) * 64);
+});
+const lt = new THREE.CanvasTexture(labels); lt.colorSpace = THREE.SRGBColorSpace; lt.anisotropy = 8;
+for (let r = 0; r < 4; r++) { const g = new THREE.PlaneGeometry(cols * pitch, 0.07); const uv = g.attributes.uv; for (let k = 0; k < uv.count; k++) uv.setY(k, 1 - (3 - r) * 0.25 - (1 - uv.getY(k)) * 0.25 + 0.0); const p = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ map: lt, transparent: true, toneMapped: false, color: 0x9a9488 })); p.position.set(0, 0.29 + r * rowH, -0.149); room.add(p); }
+
+// the decal wall: a plaster panel right of the shelf, shot at, scorched, splashed, cracked and postered
+const dwall = new THREE.Mesh(new THREE.BoxGeometry(3.4, 3.2, 0.3, 24, 24, 2), mats.get('plaster', { mapping: 'object', soot: 0.6, dirt: 0.6, color: 0xc9bfa9 })); dwall.position.set(6.2, 1.6, -0.6); dwall.castShadow = dwall.receiveShadow = true; room.add(dwall);
+const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.9, 32), mats.get('metal_painted', { color: 0x8a2a1a, wear: 0.6, mapping: 'object' })); barrel.position.set(5.4, 0.45, 0.4); barrel.castShadow = true; room.add(barrel);
+scene.updateMatrixWorld(true);
+const decals = createDecals({ scene });
+const dirZ = new THREE.Vector3(0, 0, -1).applyQuaternion(room.quaternion);
+const hit = (x, y, kind, size, extra) => { const ray = new THREE.Raycaster(room.localToWorld(new THREE.Vector3(6.2 + x, y, 2)), dirZ); return decals.addAt(ray.intersectObject(dwall)[0], kind, { size, ...extra }); };
+hit(-0.9, 2.2, 'poster', 0.9, { variant: 0, angle: 0.03 }); hit(0.15, 2.3, 'poster', 0.8, { variant: 2, angle: -0.05 });
+hit(0.9, 1.0, 'scorch', 1.6); hit(-0.7, 0.9, 'paint', 0.9, { variant: 1 }); hit(-0.2, 0.5, 'blood', 0.7); hit(1.1, 2.2, 'crack', 1.0); hit(-1.2, 0.4, 'crack', 0.8);
+for (let i = 0; i < 9; i++) hit(0.2 + Math.sin(i * 2.3) * 0.5, 1.4 + Math.cos(i * 1.7) * 0.35, 'bullet', 0.1 + (i % 3) * 0.02);
+{ const ray = new THREE.Raycaster(room.localToWorld(new THREE.Vector3(5.4, 0.5, 2)), dirZ); decals.addAt(ray.intersectObject(barrel)[0], 'bullet', { size: 0.1 }); }
+
+const views = { shelf: [[0.4, 2.1, 6.4], [0.4, 1.85, -0.6]], decals: [[5.2, 1.7, 3.6], [6.2, 1.5, -0.6]], close: [[-1.6, 3.15, 1.0], [-1.9, 3.0, -0.6]], room: [[2.5, 2.5, 9.5], [2, 1.6, -0.6]] };
+if (view === 'zoom') { const r = Number(q.get('r') || 0), c = Number(q.get('c') || 0); const x = (c - (cols - 1) / 2) * pitch + 0.5, y = 0.375 + r * rowH + 0.2; views.zoom = [[x, y + 0.25, 1.2], [x, y, -0.6]]; }
+const [cp, ct] = views[view] || views.shelf; camera.position.copy(room.localToWorld(new THREE.Vector3(...cp))); camera.lookAt(room.localToWorld(new THREE.Vector3(...ct)));
+sky.sunLight.shadow.camera.updateProjectionMatrix();
+let post = null;
+if (q.get('post') !== '0') { try { const { createPost } = await import('lens-graphics/post.js'); post = createPost({ renderer, scene, camera, sky, preset: 'cinematic', quality: q.get('q') || 'auto' }); } catch (e) { console.warn('post.js not available', e.message); } }
+const label = document.getElementById('l');
+let last = performance.now(); window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
+  renderer.info.reset();
+  sky.update(dt, { position: new THREE.Vector3(0, 2, 0) });
+  if (post) post.render(dt); else renderer.render(scene, camera);
+  window.__calls = renderer.info.render.calls;
+  label.textContent = `materials: ${names.length} names / draw calls ${renderer.info.render.calls} / ${view}${W.wet ? ' wet' : ''}${W.snow ? ' snow' : ''}${W.frost ? ' frost' : ''}`;
+  window.__frames++;
+});
+</script></body></html>

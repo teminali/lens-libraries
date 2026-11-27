@@ -1,0 +1,42 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics weather</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#l{position:fixed;left:10px;top:8px;color:#fff;font:12px/1.4 system-ui;opacity:.75;text-shadow:0 1px 2px #000}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="l"></div><script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createWeather } from 'lens-graphics/weather.js';
+const q = new URLSearchParams(location.search);
+const rain = q.has('rain'), rainbow = q.has('rainbow'), snow = q.has('snow');
+const renderer = new THREE.WebGLRenderer({ antialias: false }); renderer.setSize(innerWidth, innerHeight); renderer.toneMappingExposure = 0.6;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(rainbow ? 62 : 55, innerWidth / innerHeight, 0.2, 10000);
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || (rainbow ? 16.6 : 15)), clouds: 0.4 });
+// rolling ground: heightAt is the same function the weather uses for splashes
+const heightAt = (x, z) => Math.sin(x * 0.05) * 1.2 + Math.cos(z * 0.04) * 1.0 + Math.sin((x + z) * 0.11) * 0.3;
+const gg = new THREE.PlaneGeometry(600, 600, 200, 200); gg.rotateX(-Math.PI / 2);
+const gp = gg.attributes.position; for (let i = 0; i < gp.count; i++) gp.setY(i, heightAt(gp.getX(i), gp.getZ(i))); gg.computeVertexNormals();
+const ground = new THREE.Mesh(gg, new THREE.MeshStandardMaterial({ color: snow ? 0xdfe6ee : 0x3d5a2e, roughness: rain ? 0.45 : 0.9 })); ground.receiveShadow = true; scene.add(ground);
+const house = (x, z, s) => { const y = heightAt(x, z); const b = new THREE.Mesh(new THREE.BoxGeometry(4 * s, 3 * s, 5 * s), new THREE.MeshStandardMaterial({ color: 0xd8cbb4, roughness: 0.8 })); b.position.set(x, y + 1.5 * s, z);
+  const r = new THREE.Mesh(new THREE.ConeGeometry(3.6 * s, 2.2 * s, 4), new THREE.MeshStandardMaterial({ color: 0x7a2e22, roughness: 0.6 })); r.position.set(x, y + 4.1 * s, z); r.rotation.y = Math.PI / 4;
+  for (const m of [b, r]) { m.castShadow = m.receiveShadow = true; scene.add(m); } };
+const tree = (x, z, s) => { const y = heightAt(x, z); const t = new THREE.Mesh(new THREE.ConeGeometry(1.6 * s, 5 * s, 10), new THREE.MeshStandardMaterial({ color: snow ? 0x2f4a3a : 0x24452a, roughness: 0.9 })); t.position.set(x, y + 3 * s, z); t.castShadow = true; scene.add(t);
+  const k = new THREE.Mesh(new THREE.CylinderGeometry(0.2 * s, 0.25 * s, 1.2 * s), new THREE.MeshStandardMaterial({ color: 0x4a3426 })); k.position.set(x, y + 0.5 * s, z); scene.add(k); };
+house(-8, -14, 1); house(6, -22, 1.2); house(22, -10, 1);
+for (let i = 0; i < 40; i++) { const a = i * 2.4, r = 18 + (i * 37 % 60); tree(Math.cos(a) * r, Math.sin(a) * r - 10, 0.8 + (i % 5) * 0.15); }
+if (rainbow) { camera.position.set(0, heightAt(0, 0) + 2.2, 0); camera.lookAt(30, heightAt(0, 0) + 6.5, -12); }
+else { camera.position.set(-4, heightAt(-4, 6) + 2.2, 6); camera.lookAt(6, 3, -16); }
+const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic', quality: q.get('q') || 'auto' });
+const weather = createWeather({ scene, camera, sky, heightAt, type: snow ? 'snow' : 'rain', intensity: rain ? 0.9 : snow ? 0.7 : rainbow ? 0 : 0.4 });
+if (rainbow) weather.showRainbow(1);
+let last = performance.now(), t = 0; window.__frames = 0;
+const step = (dt) => { sky.update(dt, camera); weather.update(dt, camera); };
+for (let i = 0; i < 90; i++) step(1 / 30);   // let the overcast and the rainbow settle
+document.getElementById('l').textContent = rain ? 'storm' : rainbow ? 'after the rain' : snow ? 'snow' : 'light rain';
+renderer.setAnimationLoop(() => {
+  const now = performance.now(); let dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (q.has('flash')) { dt = 1 / 60; if (window.__frames === 2) weather.flash(); }
+  t += dt; step(dt); post.render(dt);
+  window.__frames++;
+});
+</script></body></html>

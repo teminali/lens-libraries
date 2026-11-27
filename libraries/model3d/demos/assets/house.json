@@ -1,0 +1,56 @@
+{
+ "name": "house",
+ "kind": "building",
+ "file": "house.glb",
+ "size": [
+  7.917,
+  8.007,
+  6.41
+ ],
+ "triangles": 6000,
+ "colliders": [
+  {
+   "type": "box",
+   "size": [
+    7.643,
+    5.824,
+    5.46
+   ],
+   "position": [
+    0.0,
+    3.094,
+    0.0
+   ]
+  },
+  {
+   "type": "box",
+   "size": [
+    7.643,
+    7.279,
+    4.004
+   ],
+   "position": [
+    0.0,
+    3.822,
+    -0.0
+   ]
+  }
+ ],
+ "mass": 105205.0,
+ "density": 400.0,
+ "orientation": {
+  "tilt": 21.0,
+  "score": 0.722,
+  "round": false,
+  "front": "auto"
+ },
+ "source": "/private/tmp/claude-501/-Users-teminali-Documents-lens/48321137-544e-4c4f-97a2-bbdbe59ae4b9/scratchpad/agent3d/pics/house.png",
+ "seconds": 6.2,
+ "times": {
+  "reused": true,
+  "extract": 3.8,
+  "shape": 1.2,
+  "colliders": 0.1,
+  "texture": 1.1
+ }
+}

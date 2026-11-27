@@ -1,0 +1,102 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics smoke</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><script type="module">
+// a rocket lifting off a pad: deluge steam and exhaust smoke driven down into a flame trench, turned sideways and rolling over the ground, lit by the plume.
+// query: t (seconds since ignition; liftoff at 3, 7), tod (hour: 6.3 dawn, 21 night, 10 day), view (wide | low | high | chase), post (0 = three's bloom only), vapor (0..1 shroud), soft (0 = no depth fade), ao (post AO, 0)
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createExhaust } from 'lens-graphics/exhaust.js';
+import { createSmoke } from 'lens-graphics/smoke.js';
+const q = new URLSearchParams(location.search); const num = (k, d) => (q.has(k) ? Number(q.get(k)) : d);
+const renderer = new THREE.WebGLRenderer({ antialias: false }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.5, 9000);
+const sky = createSky({ renderer, scene, time: num('tod', 6.3), clouds: 0.35, shootingStars: false, fogDensity: 0.0009, shadowSize: 160 });
+
+// ground and pad
+const tx = (base, n, rep) => { const c = document.createElement('canvas'); c.width = c.height = 512; const g = c.getContext('2d'); g.fillStyle = base; g.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < n; i++) { const v = Math.random(); g.fillStyle = `rgba(${v > 0.5 ? 255 : 0},${v > 0.5 ? 250 : 0},${v > 0.5 ? 240 : 0},${0.04 + Math.random() * 0.06})`; g.fillRect(Math.random() * 512, Math.random() * 512, 3 + Math.random() * 14, 3 + Math.random() * 14); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep, rep); t.anisotropy = 8; return t; };
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(20000, 20000), new THREE.MeshStandardMaterial({ map: tx('#5f6a4a', 6000, 1300), roughness: 0.95 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const pad = new THREE.Mesh(new THREE.BoxGeometry(70, 0.4, 70), new THREE.MeshStandardMaterial({ map: tx('#8d8a84', 3000, 6), roughness: 0.85 })); pad.position.y = 0.2; pad.receiveShadow = true; scene.add(pad);
+const trench = new THREE.Mesh(new THREE.BoxGeometry(60, 0.42, 9), new THREE.MeshStandardMaterial({ color: 0x1d1b19, roughness: 0.9 })); trench.position.set(30, 0.2, 0); scene.add(trench);
+// tower: a lattice of steel members
+const steel = new THREE.MeshStandardMaterial({ color: 0x6b6e70, roughness: 0.55, metalness: 0.7 });
+const members = []; const H = 78, Wt = 7, TX = -13;
+for (const [x, z] of [[0, 0], [Wt, 0], [0, Wt], [Wt, Wt]]) members.push([new THREE.Vector3(TX + x, H / 2, -Wt / 2 + z), new THREE.Vector3(0.5, H, 0.5)]);
+for (let y = 4; y < H; y += 4) { members.push([new THREE.Vector3(TX + Wt / 2, y, -Wt / 2), new THREE.Vector3(Wt, 0.3, 0.3)], [new THREE.Vector3(TX + Wt / 2, y, Wt / 2), new THREE.Vector3(Wt, 0.3, 0.3)], [new THREE.Vector3(TX, y, 0), new THREE.Vector3(0.3, 0.3, Wt)], [new THREE.Vector3(TX + Wt, y, 0), new THREE.Vector3(0.3, 0.3, Wt)]); }
+for (const y of [44, 62]) members.push([new THREE.Vector3(TX + Wt + 2.2, y, 0), new THREE.Vector3(4.4, 0.8, 1.2)]);
+const tower = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), steel, members.length); tower.castShadow = tower.receiveShadow = true;
+members.forEach(([p, s], i) => tower.setMatrixAt(i, new THREE.Matrix4().compose(p, new THREE.Quaternion(), s))); scene.add(tower);
+
+// the vehicle: origin at the nozzle exit plane, 9 engines (8 in a ring + centre)
+const rocket = new THREE.Group(); scene.add(rocket);
+const white = new THREE.MeshStandardMaterial({ color: 0xe9e9e6, roughness: 0.42 }); const dark = new THREE.MeshStandardMaterial({ color: 0x1a1a1c, roughness: 0.5 });
+const part = (geo, mat, y) => { const m = new THREE.Mesh(geo, mat); m.position.y = y; m.castShadow = m.receiveShadow = true; rocket.add(m); return m; };
+part(new THREE.CylinderGeometry(1.85, 1.85, 40, 48), white, 22); part(new THREE.CylinderGeometry(1.85, 1.85, 4, 48), dark, 44); part(new THREE.CylinderGeometry(1.85, 1.85, 9, 48), white, 50.5);
+part(new THREE.ConeGeometry(1.85, 6, 48), white, 58); part(new THREE.CylinderGeometry(1.9, 1.95, 1.6, 48), dark, 2.4);
+const R = 0.42, engines = [{ position: new THREE.Vector3(0, 0, 0), radius: R }];
+for (let i = 0; i < 8; i++) engines.push({ position: new THREE.Vector3(Math.cos(i * Math.PI / 4) * 1.25, 0, Math.sin(i * Math.PI / 4) * 1.25), radius: R });
+const bell = new THREE.LatheGeometry([...Array(10)].map((_, i) => new THREE.Vector2(R * (0.4 + 0.6 * Math.pow(i / 9, 1.5)), 1.6 - i / 9 * 1.6)), 32);
+const bellMat = new THREE.MeshStandardMaterial({ color: 0x2c2826, roughness: 0.35, metalness: 0.9, side: THREE.DoubleSide });
+for (const e of engines) { const b = new THREE.Mesh(bell, bellMat); b.position.copy(e.position); rocket.add(b); }
+
+const plume = createExhaust({ scene, parent: rocket, engines, fuel: q.get('fuel') || 'kerosene', ground: 0.4, length: 110, lights: 2 });
+const smoke = createSmoke({ renderer, scene, sky, ground: 0.4, wind: new THREE.Vector3(2.5, 0, 1), seed: 7, max: 3500 });
+smoke.glows = [plume.glow];
+const mid = new THREE.Vector3(); smoke.split = () => mid.set(0, Math.max(2, rocket.position.y - 18), 0); // the plume's middle: puffs behind it draw first
+// steam is born where the plume meets the deluge water on the pad (never inside the plume): driven down, turned along the trench (+x) and rolling out;
+// a ring of steam and dust blown radially off the pad; once the plume no longer reaches the ground, a trail forms behind its end
+const trenchFlow = { dir: new THREE.Vector3(1, 0, 0.15), spread: 0.45, keep: 0.8 };
+const jet = smoke.emit({ kind: 'steam', position: new THREE.Vector3(0, 2.5, 0), radius: 2.5, velocity: new THREE.Vector3(0, -45, 0), spread: 0.15, rate: 0, life: 14, size: 2.2, growth: 5, drag: 0.5, buoyancy: 2.6, deflect: trenchFlow });
+const soot = smoke.emit({ kind: 'smoke', position: new THREE.Vector3(0, 2.5, 0), radius: 2, velocity: new THREE.Vector3(0, -45, 0), spread: 0.2, rate: 0, life: 14, size: 2.2, growth: 6, color: 0x9a9088, opacity: 0.6, deflect: { ...trenchFlow, spread: 0.6 } });
+const blast = smoke.emit({ kind: 'steam', position: new THREE.Vector3(0, 1.5, 0), radius: 5, velocity: new THREE.Vector3(0, -25, 0), spread: 0.2, rate: 0, life: 9, size: 1.8, growth: 4, opacity: 0.7, buoyancy: 0.8, deflect: { spread: 3.14, keep: 0.9 } });
+const dust = smoke.emit({ kind: 'dust', position: new THREE.Vector3(0, 0.8, 0), radius: 14, velocity: new THREE.Vector3(0, -10, 0), spread: 0.4, rate: 0, life: 8, size: 1.5, growth: 4, deflect: { spread: 3.14, keep: 0.8 } });
+const trail = smoke.emit({ kind: 'steam', position: new THREE.Vector3(), radius: 1.5, velocity: new THREE.Vector3(0, -12, 0), spread: 0.25, rate: 0, life: 10, size: 2.2, growth: 4, opacity: 0.6, buoyancy: 0.4 });
+const PLUME = 0.42 * 110 * 0.8; // the plume's visible reach in m (engine radius x length)
+
+// ?vapor=0..1: a condensation shroud around the interstage (as at max-Q; shown here for the look, not the physics)
+if (q.has('vapor')) smoke.vaporCone({ object: rocket, strength: num('vapor', 1), radius: 4.2, length: 9, offset: new THREE.Vector3(0, 44, 0) });
+// the flight: ignition at 0, throttle up, hold-down release at 3, then a slow climb
+const T_LIFT = 3, ACC = 5;
+const altitude = (t) => (t < T_LIFT ? 0 : 0.5 * ACC * (t - T_LIFT) ** 2);
+function scenario(t) {
+  const h = altitude(t); rocket.position.set(0, 2.2 + h, 0);
+  plume.throttle = t < 0 ? 0 : 1; plume.speed = ACC * Math.max(0, t - T_LIFT); plume.ambientPressure = Math.exp(-h / 8000);
+  const reach = THREE.MathUtils.clamp(1 - h / PLUME, 0, 1), on = t > 0.4 ? 1 : 0;   // how hard the plume still hits the pad
+  jet.rate = on * 260 * reach; soot.rate = on * 14 * reach; blast.rate = on * 45 * Math.max(0, 1 - h / 25); dust.rate = on * 40 * Math.max(0, 1 - h / 45);
+  trail.rate = on * 45 * (1 - reach); trail.position.set(0, 2.2 + h - PLUME * 0.9, 0);
+}
+
+let render;
+try {
+  if (q.get('post') === '0') throw new Error('no post');
+  const { createPost } = await import('lens-graphics/post.js');
+  const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic', quality: q.get('q') || 'high', ao: num('ao', 0) }); // AO off by default: post's AO darkens smoke over the ground
+  if (q.get('soft') !== '0') smoke.depthTexture = post.depthTexture;
+  render = (dt) => post.render(dt);
+} catch (e) {
+  const { EffectComposer } = await import('three/addons/postprocessing/EffectComposer.js'); const { RenderPass } = await import('three/addons/postprocessing/RenderPass.js');
+  const { UnrealBloomPass } = await import('three/addons/postprocessing/UnrealBloomPass.js'); const { OutputPass } = await import('three/addons/postprocessing/OutputPass.js');
+  const c = new EffectComposer(renderer); c.addPass(new RenderPass(scene, camera)); c.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.6, 0.4, 2.5)); c.addPass(new OutputPass());
+  render = () => c.render();
+}
+
+const view = q.get('view') || 'wide';
+const views = { wide: [[150, 14, 230], [10, 32, 0], 30], low: [[60, 3, 95], [12, 18, 0], 40], high: [[260, 120, 160], [20, 10, 0], 32] };
+const [cp, ct, fov] = views[view] || views.wide; camera.position.fromArray(cp); camera.fov = fov; camera.updateProjectionMatrix();
+const look = new THREE.Vector3();
+function aim(t) {
+  if (view === 'chase') { camera.position.copy(rocket.position).add(look.set(45, 20, 70)); camera.lookAt(look.copy(rocket.position).setY(rocket.position.y + 34)); return; }
+  look.fromArray(ct); if (view !== 'high') look.y = Math.max(ct[1], rocket.position.y * 0.6 + 12); camera.lookAt(look);
+}
+
+// jump to ?t with fixed steps: the same seed gives the same clouds every time, so any moment can be captured
+let time = 0;
+const step = (dt) => { time += dt; scenario(time); aim(time); plume.update(dt, camera); smoke.update(dt, camera); sky.update(dt, camera); };
+const T = num('t', 7); while (time < T - 1e-6) step(1 / 30);
+window.__frames = 0; window.__smoke = smoke; window.__plume = plume;
+let last = performance.now(); const fixed = q.has('t');
+renderer.setAnimationLoop(() => { const now = performance.now(); const dt = fixed ? 1 / 60 : Math.min(0.05, (now - last) / 1000); last = now; step(dt); render(dt); window.__frames++; });
+</script></body></html>

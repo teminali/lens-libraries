@@ -1,0 +1,103 @@
+{
+ "name": "car",
+ "kind": "vehicle",
+ "file": "car.glb",
+ "size": [
+  2.395,
+  1.556,
+  4.402
+ ],
+ "triangles": 6000,
+ "colliders": [
+  {
+   "type": "box",
+   "size": [
+    2.201,
+    1.401,
+    2.601
+   ],
+   "position": [
+    0.0,
+    0.8,
+    -0.6
+   ]
+  },
+  {
+   "type": "box",
+   "size": [
+    2.201,
+    1.0,
+    4.002
+   ],
+   "position": [
+    0.0,
+    0.6,
+    -0.1
+   ]
+  }
+ ],
+ "mass": 1706.1,
+ "density": 180.0,
+ "orientation": {
+  "tilt": 19.8,
+  "score": 0.616,
+  "round": false,
+  "front": "auto"
+ },
+ "source": "/private/tmp/claude-501/-Users-teminali-Documents-lens/48321137-544e-4c4f-97a2-bbdbe59ae4b9/scratchpad/agent3d/pics/car.png",
+ "wheels": [
+  {
+   "position": [
+    -1.064,
+    0.378,
+    -1.221
+   ],
+   "radius": 0.378,
+   "side": "right",
+   "end": "rear"
+  },
+  {
+   "position": [
+    -1.033,
+    0.281,
+    1.313
+   ],
+   "radius": 0.281,
+   "side": "right",
+   "end": "front"
+  },
+  {
+   "position": [
+    1.062,
+    0.391,
+    -1.258
+   ],
+   "radius": 0.391,
+   "side": "left",
+   "end": "rear"
+  },
+  {
+   "position": [
+    0.965,
+    0.396,
+    1.424
+   ],
+   "radius": 0.396,
+   "side": "left",
+   "end": "front"
+  }
+ ],
+ "seat": [
+  0.527,
+  0.856,
+  0.22
+ ],
+ "seconds": 6.0,
+ "times": {
+  "reused": true,
+  "extract": 3.8,
+  "shape": 0.8,
+  "colliders": 0.0,
+  "texture": 1.3
+ }
+}

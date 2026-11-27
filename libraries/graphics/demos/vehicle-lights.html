@@ -1,0 +1,52 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics vehicle lights and dust</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}
+#hud{position:fixed;left:12px;bottom:10px;font:12px/1.5 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000;opacity:.85;pointer-events:none}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="hud">on sand: the player's jeep, with the beam &middot; on grass: traffic, lamps and no beam &middot; ?t=hour &amp;view=chase|high|front|rear|side &amp;park=1 &amp;brake=1 &amp;at=s</div><script type="module">
+// Lamps (dim housing + hot core, bloom gives a point and a halo), the one shared headlight beam ('player'), dust only on loose ground (surfaceAt).
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createVehicle } from 'lens-graphics/vehicle.js';
+const q = new URLSearchParams(location.search), view = q.get('view') || 'chase', park = q.has('park');
+const renderer = new THREE.WebGLRenderer({ antialias: false }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 8000);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+
+// the ground: sand for x < 0, grass for x > 0, gentle swells
+const heightAt = (x, z) => 0.25 * Math.sin(x * 0.07) * Math.cos(z * 0.05);
+const surfaceAt = (x) => (x < 0 ? 'sand' : 'grass');
+const geo = new THREE.PlaneGeometry(600, 600, 200, 200); geo.rotateX(-Math.PI / 2);
+const P = geo.attributes.position, col = new Float32Array(P.count * 3), sand = new THREE.Color(0xc9b38a), grass = new THREE.Color(0x46612a), c = new THREE.Color();
+for (let i = 0; i < P.count; i++) { const x = P.getX(i), z = P.getZ(i); P.setY(i, heightAt(x, z)); c.copy(x < 0 ? sand : grass).multiplyScalar(0.9 + 0.2 * Math.sin(x * 1.7 + z * 2.3)); c.toArray(col, i * 3); }
+geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo.computeVertexNormals();
+const ground = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 })); ground.receiveShadow = true; scene.add(ground);
+
+const jeep = createVehicle({ scene, heightAt, surfaceAt, position: [-7, 0, 0], occupied: park ? false : 'auto' });   // the player's (keyboard / code)
+const other = createVehicle({ scene, heightAt, surfaceAt, kind: 'buggy', position: [7, 0, 0], occupied: !park });     // traffic: no beam of its own
+if (park) { jeep.setLights(true); other.setLights(true); }
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 22), shadowTarget: jeep.object, shadowSize: 60 });   // the vehicles find it in the scene
+const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic' });
+
+const drive = (t) => (q.has('brake') ? { forward: t < 1.5 ? 1 : jeep.speed > 0.5 ? -1 : 0 } : { forward: 1, right: q.has('weave') ? 0.25 * Math.sin(t * 1.3) : 0 });   // straight down each lane
+const look = new THREE.Vector3(), off = new THREE.Vector3();
+let t = 0; window.__frames = 0; window.__jeep = jeep; window.__other = other; window.__scene = scene;
+function step(dt) {
+  if (!park) { jeep.input.set(drive(t)); other.input.set(drive(t)); }
+  jeep.update(dt); other.update(dt); t += dt;
+}
+for (let i = 0; i < Number(q.get('at') || (park ? 0.5 : 2.5)) * 60; i++) step(1 / 60);
+renderer.setAnimationLoop(() => {
+  step(1 / 60);
+  const h = jeep.heading, fx = Math.sin(h), fz = Math.cos(h);
+  if (view === 'front') { off.set(fx * 4.2 + fz * 1.2, 1.0, fz * 4.2 - fx * 1.2); look.set(0, 0.9, 0); }
+  else if (view === 'rear') { off.set(-fx * 4.2 - fz * 1.0, 1.1, -fz * 4.2 + fx * 1.0); look.set(0, 0.7, 0); }
+  else if (view === 'high') { off.set(-fx * 16 + fz * 7, 8, -fz * 16 - fx * 7); look.set(fz * 7 + fx * 2, 0, -fx * 7 + fz * 2); }  // above and behind: both dust trails
+  else if (view === 'side') { off.set(fz * 9 - fx * 6, 3.2, -fx * 9 - fz * 6); look.set(fz * 7, 0.5, -fx * 7); }   // both vehicles in frame, from the side
+  else { off.set(-fx * 10 + fz * 7, 4.2, -fz * 10 - fx * 7); look.set(fz * 7 + fx * 4, 0.6, -fx * 7 + fz * 4); }  // behind, between the two lanes
+  camera.position.copy(jeep.position).add(off); camera.lookAt(look.add(jeep.position));
+  sky.update(1 / 60, camera); post.render(1 / 60); window.__frames++;
+  window.__state = { cam: camera.position.toArray().map((v) => +v.toFixed(2)), pos: jeep.position.toArray().map((v) => +v.toFixed(2)), jeepSurface: jeep.surface, otherSurface: other.surface, jeepLights: jeep.lightsOn, isPlayer: [jeep.isPlayer, other.isPlayer], kmh: [jeep.kmh, other.kmh] };
+});
+</script></body></html>

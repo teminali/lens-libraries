@@ -1,0 +1,130 @@
+<!doctype html>
+<!-- An open-world tropical island to walk and drive: physical sky with day, night and stars, LOD terrain with beaches and a volcano, ocean, a jungle of 20+ species with wind, birds by day and bats at dusk, rain and rainbows, post effects, a hero and a jeep, follow camera, sound, minimap.
+     Keys: WASD / arrows move (relative to the camera), Shift runs (boost in the jeep), Space jumps (handbrake), E gets in and out of the jeep, T moves time on 3 hours, R starts or stops the rain, mouse drag orbits the camera, wheel zooms.
+     Wiring order that matters: create sky first (it sets scene.environment and fog), the terrain next (everything else asks it heightAt), then what stands on it.
+     Every frame: quality.update first, then (while playing) vehicles, then the hero, then the camera, then sky, then weather (after sky), then the rest, then post.render
+     instead of renderer.render. One collision world (collide.js) is shared by the hero, the jeep and the camera; the game UI (ui.js) owns the title, loading, pause
+     (Esc), settings and HUD; createQuality (settings.js) holds the frame rate by stepping the parts' quality knobs. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Island</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+  "lens-graphics/": "../src/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+import { createOcean } from 'lens-graphics/ocean.js';
+import { createFoliage } from 'lens-graphics/foliage.js';
+import { createFlock } from 'lens-graphics/flock.js';
+import { createWeather } from 'lens-graphics/weather.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createCharacter } from 'lens-graphics/character.js';
+import { createVehicle } from 'lens-graphics/vehicle.js';
+import { createFollowCamera } from 'lens-graphics/camera.js';
+import { createAudio } from 'lens-graphics/audio.js';
+import { createMinimap } from 'lens-graphics/minimap.js';
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+import { createCollisionWorld } from 'lens-graphics/collide.js';
+import { createGameUI } from 'lens-graphics/ui.js';
+import { createQuality } from 'lens-graphics/settings.js';
+
+const q = new URLSearchParams(location.search);
+const seed = testSeed(7);
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const quality = createQuality({ renderer, target: 60, setPixelRatio: false }); // post.js owns the pixel ratio; sky, weather and post register their knobs with it
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 9000);
+
+// 1. the sky lights everything (sun, sky light, environment map, fog)
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 10), dayLength: 900, autoTime: true });
+// 2. the ground: one height function every other part asks
+const terrain = createTerrain({ renderer, scene, camera, preset: 'island', seed, size: 3000, water: false });
+const heightAt = (x, z) => terrain.heightAt(x, z);
+const ocean = createOcean({ renderer, scene, sky, groundAt: heightAt, size: 6000 });
+// 3. what grows and lives on it
+// terrain names its biomes for any world (grass, forest...); the foliage's tropical rules plant a jungle where they read 'jungle': a tropical island maps its lowland green to it
+const tropical = (x, z) => { const b = terrain.biomeAt(x, z); return b === 'forest' || b === 'grass' ? 'jungle' : b; };
+const foliage = createFoliage({ renderer, scene, heightAt, biomeAt: tropical, seed, waterLevel: 0 }); // its slope comes from heightAt (terrain.slopeAt counts in other units)
+// start on dry sand above the surf, facing inland (the island, not the open sea, is the first thing seen)
+const start = terrain.randomPoint({ biome: 'beach', minHeight: 1.2, maxSlope: 0.12 }) || terrain.randomPoint({ biome: 'grass', maxSlope: 0.2 }) || new THREE.Vector3(0, heightAt(0, 0), 0);
+const inland = Math.atan2(-start.x, -start.z); // heading 0 faces +Z
+const side = new THREE.Vector3(Math.cos(inland), 0, -Math.sin(inland)).multiplyScalar(3); // the jeep parked at the hero's side, within the 4 m that E reaches
+const birds = createFlock({ scene, kind: 'birds', heightAt, bounds: { center: new THREE.Vector3(start.x, 60, start.z), size: new THREE.Vector3(400, 40, 400) } });
+const cave = terrain.randomPoint({ biome: 'rock', near: [start.x, start.z], radius: 400 }) || start.clone().add(new THREE.Vector3(80, 20, 80));
+const bats = createFlock({ scene, kind: 'bats', home: cave, sky, heightAt });
+const weather = createWeather({ scene, camera, sky, intensity: 0, heightAt });
+// trunks and rocks are solid for the hero, the jeep and the camera (asked only near whoever moves)
+const world = createCollisionWorld({ heightAt });
+world.add(foliage);
+// 4. the player and the jeep (the hero gets in with E; the jeep stays parked until then)
+const audio = createAudio({ wind: 0.35, jungle: 0.5, ocean: 0.4 });
+const hero = createCharacter({ scene, heightAt, position: [start.x, 0, start.z], heading: inland, waterLevel: 0, audio, world });
+const jeep = createVehicle({ scene, heightAt, kind: 'jeep', position: [start.x + side.x, 0, start.z + side.z], heading: inland, waterLevel: 0, audio, world });
+const cam = createFollowCamera({ camera, target: hero, heightAt, dom: renderer.domElement, world });
+const map = createMinimap({ terrain });
+// 5. the picture: post effects take the place of renderer.render
+const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic', focus: cam }); // the lens holds the player sharp
+
+// 6. the game's screens: title (with real loading progress), pause on Esc with settings and controls, HUD slots, key hints that fade once used
+const ui = createGameUI({ theme: 'glass', title: 'ISLAND', subtitle: 'Walk, drive and explore', camera, audio, quality, start: q.has('play') ? 'play' : 'title', // ?play=1 starts in the game (screenshots, tests)
+  controls: [{ action: 'move', label: 'Move', keys: 'WASD', pad: 'LS', touch: 'stick' }, { action: 'look', label: 'Look', keys: 'Mouse', pad: 'RS', touch: 'drag' },
+    { action: 'run', label: 'Run', keys: 'Shift', pad: 'LB', touch: 'button' }, { action: 'jump', label: 'Jump', keys: 'Space', pad: 'A', touch: 'button' },
+    { action: 'use', label: 'Jeep', keys: 'E', pad: 'X', touch: 'button' }, { action: 'time', label: 'Time', keys: 'T', hint: false }, { action: 'rain', label: 'Rain', keys: 'R', hint: false }] });
+ui.hud.add('top-right', map.element);
+ui.loading.track(map.ready, 'Map');
+ui.on('play', () => audio.start());
+const enter = ui.prompt({ action: 'use', text: 'Enter jeep', at: jeep.object, from: hero.object, range: 4 });
+let gauge = null;
+
+addEventListener('keydown', (e) => {
+  if (e.repeat || !ui.playing) return;
+  if (e.code === 'KeyT') sky.setTime((sky.time + 3) % 24);
+  if (e.code === 'KeyR') { const raining = weather.intensity > 0.2; weather.setIntensity(raining ? 0 : 0.85, raining ? 8 : 4); audio.set('rain', raining ? 0 : 0.7); }
+});
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+exposeGame({ seed, state: () => ({ scene: ui.state, player: hero.position, driving: Boolean(hero.vehicle), speed: jeep.speed, time: sky.time, rain: weather.intensity }) });
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  quality.update();
+  const dt = Math.min(clock.getDelta(), 1 / 20);
+  if (ui.paused) { post.render(0); return; } // the world holds still behind the pause menu
+  if (ui.playing) { jeep.update(dt); hero.update(dt, camera); }
+  cam.update(dt);
+  if (hero.vehicle && !gauge) { gauge = ui.gauge({ max: 160, unit: 'km/h' }); enter.hide(); }
+  if (!hero.vehicle && gauge) { gauge.remove(); gauge = null; enter.show(); }
+  if (gauge) gauge.set(Math.abs(jeep.speed) * 3.6);
+  sky.update(dt, camera);
+  weather.update(dt, camera);
+  terrain.update(dt, camera);
+  ocean.update(dt, camera);
+  foliage.update(dt, camera);
+  birds.update(dt, camera); bats.update(dt, camera);
+  audio.update(dt, camera);
+  map.update(hero.vehicle ? jeep.position : hero.position, camera);
+  post.render(dt);
+  window.__frames = (window.__frames || 0) + 1;
+});
+</script>
+</body>
+</html>

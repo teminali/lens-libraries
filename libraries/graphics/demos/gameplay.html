@@ -1,0 +1,196 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics gameplay</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#0d0b16}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><script type="module">
+// Arena-lite: WASD / stick to move, you strike the nearest enemy by yourself. Coins feed the combo; clear a wave, pick 1 of 3 upgrades (1 2 3 or click).
+// ?demo=1 plays itself; &draft=1 jumps to the upgrade draft. window.game is the test hook (lens-graphics/testhook.js).
+import * as THREE from 'three';
+import { createGame, createInput, createScenes, createHud, createRng, createSave, clamp } from 'lens-graphics/game.js';
+import { createDraft, createScore, createQuests, createPickups, createAchievements, persist, RARITIES } from 'lens-graphics/gameplay.js';
+import { createJuice } from 'lens-graphics/juice.js';
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+
+const q = new URLSearchParams(location.search), DEMO = q.has('demo'), DRAFT = q.has('draft');
+const seed = testSeed(7), rng = createRng(seed);
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.domElement.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;touch-action:none'; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#151226'); scene.fog = new THREE.Fog('#151226', 26, 60);
+const camera = new THREE.PerspectiveCamera(48, 1, 0.1, 200);
+scene.add(new THREE.HemisphereLight('#b9c6ff', '#3a2a40', 1.4));
+const sun = new THREE.DirectionalLight('#fff2dd', 2.6); sun.position.set(8, 16, 6); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20 }); scene.add(sun);
+
+// arena floor: tiles drawn once into a canvas texture
+const R = 13, cv = document.createElement('canvas'); cv.width = cv.height = 512; const g = cv.getContext('2d');
+for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) { g.fillStyle = (x + y) % 2 ? '#3b3460' : '#342d55'; g.fillRect(x * 64, y * 64, 64, 64); g.strokeStyle = '#4a4278'; g.strokeRect(x * 64 + 1, y * 64 + 1, 62, 62); }
+const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(4, 4);
+const floor = new THREE.Mesh(new THREE.CircleGeometry(R + 1, 64), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85 })); floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+const rim = new THREE.Mesh(new THREE.TorusGeometry(R + 1, 0.35, 12, 96), new THREE.MeshStandardMaterial({ color: '#6c5ce7', emissive: '#4b3bd1', emissiveIntensity: 0.8 })); rim.rotation.x = Math.PI / 2; rim.position.y = 0.2; scene.add(rim);
+for (let i = 0; i < 10; i++) { const a = (i / 10) * Math.PI * 2, p = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.6, 2.4, 10), new THREE.MeshStandardMaterial({ color: '#2b2547', roughness: 0.7 })); p.position.set(Math.cos(a) * (R + 2.4), 1.2, Math.sin(a) * (R + 2.4)); p.castShadow = true; scene.add(p); }
+
+const capsule = (color, r = 0.42, h = 0.7) => { const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, h, 6, 14), new THREE.MeshStandardMaterial({ color, roughness: 0.45 })); m.castShadow = true; m.position.y = r + h / 2; const o = new THREE.Group(); o.add(m); return o; };
+const hero = capsule('#4fb4ff'); const visor = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.16, 0.2), new THREE.MeshStandardMaterial({ color: '#fff', emissive: '#9fe3ff', emissiveIntensity: 1.5 })); visor.position.set(0, 1.05, 0.36); hero.add(visor); scene.add(hero);
+const swing = new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 48), new THREE.MeshBasicMaterial({ color: '#bfe8ff', transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false })); swing.rotation.x = -Math.PI / 2; swing.position.y = 0.08; scene.add(swing);
+const coinGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.08, 20), coinMat = new THREE.MeshStandardMaterial({ color: '#ffcf3f', metalness: 0.8, roughness: 0.25, emissive: '#7a4a00', emissiveIntensity: 0.6 });
+
+// systems
+const input = createInput({ touchButtons: [] });
+['pick1', 'pick2', 'pick3'].forEach((a, i) => input.bind(a, ['Digit' + (i + 1)]));
+const game = createGame({ canvas: renderer.domElement, context: null, input, update: (dt) => scenes.update(dt), render: (a) => scenes.render(a) });
+const hud = createHud(game);
+const juice = createJuice({ game, camera, flash: { time: DEMO ? 0.3 : 0.12 } });   // demo: a longer flash so a still shot catches one
+const score = createScore({ window: 2.2 });
+const pickups = createPickups({ radius: 0.7, magnet: 1.6 });
+const ach = createAchievements({ list: { first: { name: 'First blood', stat: 'kills', goal: 1 }, combo10: { name: 'Combo x10', test: (s) => s.combo >= 10 }, rich: { name: 'Pockets full', stat: 'coins', goal: 30 } } });
+const save = createSave('lens-arena', { defaults: { best: 0 } }); persist(save, { ach }).load();
+const quests = createQuests({ quests: {
+  hunt: { title: 'Hunter', steps: [{ text: 'Defeat enemies', key: 'kill', need: 8 }, { text: 'Defeat enemies', key: 'kill', need: 25 }] },
+  rich: { title: 'Treasure', steps: [{ text: 'Collect coins', key: 'coin', need: 15 }, { text: 'Reach a x3 multiplier', key: 'x3' }] },
+  survive: { title: 'Survivor', steps: [{ text: 'Clear wave {n} of {need}', key: 'wave', need: 3 }] },
+} });
+const P = { speed: 5, dmg: 12, rate: 0.42, reach: 2.6, crit: 0.12, nova: false };
+const draft = createDraft({ rng, pool: [
+  { id: 'dmg', name: 'Sharpened', desc: '+25% damage', rarity: 'common', max: 5, apply: () => { P.dmg *= 1.25; } },
+  { id: 'speed', name: 'Light feet', desc: '+12% move speed', rarity: 'common', max: 4, apply: () => { P.speed *= 1.12; } },
+  { id: 'magnet', name: 'Lodestone', desc: 'Coins fly to you from further', rarity: 'common', max: 3, apply: () => { pickups.magnet += 1.8; } },
+  { id: 'heal', name: 'Second wind', desc: 'Heal 2 hearts', rarity: 'common', max: Infinity, apply: () => { hp = Math.min(maxHp, hp + 2); } },
+  { id: 'rate', name: 'Flurry', desc: '+18% attack speed', rarity: 'uncommon', max: 4, apply: () => { P.rate /= 1.18; } },
+  { id: 'reach', name: 'Long arm', desc: '+20% reach', rarity: 'uncommon', max: 3, apply: () => { P.reach *= 1.2; } },
+  { id: 'crit', name: 'Keen eye', desc: '+10% critical hits', rarity: 'rare', max: 3, apply: () => { P.crit += 0.1; } },
+  { id: 'nova', name: 'Nova', desc: 'Every strike hits all enemies in reach', rarity: 'legendary', max: 1, apply: () => { P.nova = true; } },
+] });
+const RC = { common: '#c8ccd4', uncommon: '#5be38a', rare: '#4fb4ff', legendary: '#ffb020' };
+score.on('multiplier', (m) => { if (m > 1) hud.message(`x${m} COMBO`, { color: '#ffd23f', size: 26, time: 1 }); if (m >= 3) quests.progress('x3'); });
+ach.on('unlock', (a) => hud.message('Achievement: ' + a.name, { color: '#9fe3ff', size: 22 }));
+quests.on('complete', (id) => hud.message('Quest done: ' + quests.quests[id].title, { color: '#5be38a', size: 22 }));
+
+let enemies = [], coins = 0, hp = 5, maxHp = 5, wave = 0, toSpawn = 0, spawnT = 0, atkT = 0, inv = 0, heroVel = new THREE.Vector3(), prev = new THREE.Vector3(), draftAt = 0;
+function spawnEnemy() {
+  const a = rng.float(0, Math.PI * 2), o = capsule(rng.chance(0.3) ? '#ff8a3d' : '#ff4d6d', 0.38, 0.5);
+  o.position.set(Math.cos(a) * (R - 0.5), 0, Math.sin(a) * (R - 0.5)); scene.add(o);
+  enemies.push({ o, hp: 26 + wave * 9, maxHp: 26 + wave * 9, speed: 1.7 + wave * 0.18 + rng.float(0, 0.5), hurt: 0 });
+}
+function hitEnemy(e, base) {
+  const crit = rng.chance(P.crit), dmg = Math.round(base * (crit ? 2 : 1) * rng.float(0.9, 1.1));
+  e.hp -= dmg; e.hurt = 0.18;
+  const away = e.o.position.clone().sub(hero.position).setY(0).normalize(); e.o.position.addScaledVector(away, crit ? 0.7 : 0.35);
+  juice.hit({ flash: e.o, squash: e.o.children[0], squashAmount: crit ? 0.45 : 0.3, shake: crit ? 0.32 : 0.16, number: [crit ? dmg + '!' : String(dmg), { x: e.o.position.x, y: 1.7, z: e.o.position.z }], numberOpts: { crit }, hitStop: crit ? 0.05 : 0.02, rumble: crit ? 0.4 : 0.15 });
+  if (e.hp <= 0) {
+    scene.remove(e.o); e.o.traverse((m) => { if (m.isMesh) { m.geometry.dispose(); m.material.dispose(); } }); enemies = enemies.filter((x) => x !== e);
+    const pts = score.add(100); juice.numbers.spawn('+' + pts, { x: e.o.position.x, y: 2.3, z: e.o.position.z }, { color: '#ffd23f', size: 18 });
+    ach.stat('kills'); ach.max('combo', score.combo); quests.progress('kill');
+    for (let i = 0, n = rng.int(1, 3); i < n; i++) { const m = new THREE.Mesh(coinGeo, coinMat); m.castShadow = true; scene.add(m); pickups.add({ x: e.o.position.x + rng.float(-0.8, 0.8), y: e.o.position.z + rng.float(-0.8, 0.8), mesh: m, ttl: 14 }); }
+  }
+}
+function nextWave() { wave++; toSpawn = 4 + wave * 2; spawnT = 0.3; hud.message('WAVE ' + wave, { size: 40, color: '#ffd23f' }); }
+function demoMove() {             // ?demo=1: grab near coins, else close in on the nearest enemy, back off when crowded
+  const h = hero.position; let tx = 0, tz = 0, best = 6, stop = 0;
+  const near = enemies.reduce((b, e) => (!b || e.o.position.distanceTo(h) < b.o.position.distanceTo(h) ? e : b), null);
+  if (near) { tx = near.o.position.x; tz = near.o.position.z; stop = 1.5; }
+  for (const c of pickups.items) { const d = Math.hypot(c.x - h.x, c.y - h.z); if (d < best) { best = d; tx = c.x; tz = c.y; stop = 0; } }
+  if (enemies.filter((e) => e.o.position.distanceTo(h) < 1.2).length > 1) { tx = -h.x; tz = -h.z; stop = 0; }
+  const dx = tx - h.x, dz = tz - h.z, m = Math.hypot(dx, dz) || 1, k = clamp(m - stop, 0, 1); return { x: dx / m * k, y: dz / m * k };
+}
+const scenes = createScenes({
+  play: {
+    enter() { nextWave(); },
+    update(dt) {
+      if (input.pressed('pause') && !DEMO) return scenes.push('pause');
+      prev.copy(hero.position);
+      const mv = DEMO ? demoMove() : input.vector();
+      heroVel.x += (mv.x * P.speed - heroVel.x) * Math.min(1, dt * 12); heroVel.z += (mv.y * P.speed - heroVel.z) * Math.min(1, dt * 12);
+      hero.position.addScaledVector(heroVel, dt); const hl = Math.hypot(hero.position.x, hero.position.z); if (hl > R - 0.4) hero.position.multiplyScalar((R - 0.4) / hl);
+      if (heroVel.lengthSq() > 0.2) hero.rotation.y = Math.atan2(heroVel.x, heroVel.z);
+      if (toSpawn > 0 && (spawnT -= dt) <= 0) { spawnEnemy(); toSpawn--; spawnT = Math.max(0.25, 1 - wave * 0.08); }
+      for (const e of enemies) {
+        const d = hero.position.clone().sub(e.o.position).setY(0), L = d.length(); e.hurt -= dt;
+        if (e.hurt <= 0 && L > 0.75) e.o.position.addScaledVector(d, (e.speed * dt) / L);
+        e.o.lookAt(hero.position.x, 0, hero.position.z);
+        if (L < 0.85 && inv <= 0) { hp = DEMO ? Math.max(1, hp - 1) : hp - 1; inv = 1; score.break(); juice.hit({ shake: 0.6, flash: hero, rumble: 0.8, hitStop: 0.08 }); juice.screen.vignette('#ff1030'); if (hp <= 0) { juice.slowmo.trigger(0.2, 0.9); scenes.go('over'); return; } }
+      }
+      inv -= dt;
+      if ((atkT -= dt) <= 0) {
+        const near = enemies.map((e) => [e, e.o.position.distanceTo(hero.position)]).filter(([, d]) => d < P.reach).sort((a, b) => a[1] - b[1]);
+        if (near.length) { atkT = P.rate; swing.material.opacity = 0.9; swing.scale.setScalar(0.3); for (const [e] of P.nova ? near : near.slice(0, 1)) hitEnemy(e, P.dmg); }
+      }
+      for (const c of pickups.update(dt, { x: hero.position.x, y: hero.position.z })) {
+        scene.remove(c.mesh); coins++; const pts = score.add(10); ach.stat('coins'); ach.max('combo', score.combo); quests.progress('coin');
+        juice.numbers.spawn('+' + pts, { x: c.x, y: 1.4, z: c.y }, { color: '#ffe066', size: 16 }); juice.squash.kick(hero.children[0], -0.18);
+      }
+      score.update(dt);
+      if (!toSpawn && !enemies.length) { quests.progress('wave'); juice.screen.flash('#fff6c8', 0.25, 0.35); draftAt = game.time; draft.offer(); scenes.push('draft'); }
+      if (DRAFT && game.time > 2.5 && wave === 1 && enemies.length) for (const e of [...enemies]) hitEnemy(e, 999), toSpawn = 0;
+    },
+    render() { draw3d(); hudPlay(); },
+  },
+  draft: {
+    update() {
+      const W = game.width, cw = Math.min(210, (W - 64) / 3), x0 = W / 2 - cw * 1.5 - 12;
+      let pick = ['pick1', 'pick2', 'pick3'].findIndex((a) => input.pressed(a));
+      if (input.mouse.pressed) draft.current.forEach((_, i) => { const x = x0 + i * (cw + 12); if (input.mouse.x > x && input.mouse.x < x + cw) pick = i; });
+      if (DEMO && !DRAFT && game.time - draftAt > 1.2) pick = 0;
+      if (pick >= 0 && draft.current[pick]) { const c = draft.pick(pick); hud.message(c.name, { color: RC[c.rarity] }); scenes.pop(); nextWave(); }
+    },
+    render() {
+      const W = game.width, H = game.height, cw = Math.min(210, (W - 64) / 3), ch = 230, x0 = W / 2 - cw * 1.5 - 12, y = H / 2 - ch / 2 + 20, k = clamp((game.time - draftAt) / 0.35, 0, 1);
+      const c = hud.ctx; c.save(); c.fillStyle = 'rgba(8,4,20,0.55)'; c.fillRect(0, 0, W, H); c.restore();
+      hud.text('CHOOSE AN UPGRADE', W / 2, y - 46, { size: 30, align: 'center', color: '#ffd23f' });
+      hud.text(`wave ${wave} cleared  -  press 1, 2, 3 or click`, W / 2, y - 12, { size: 14, align: 'center', alpha: 0.7, weight: 600 });
+      draft.current.forEach((card, i) => {
+        const x = x0 + i * (cw + 12), yy = y + (1 - k) * (40 + i * 30), col = RC[card.rarity];
+        c.save(); c.globalAlpha = k; hud.panel(x, yy, cw, ch, { border: col, color: 'rgba(24,18,44,0.94)', radius: 14 });
+        c.fillStyle = col; c.globalAlpha = 0.18 * k; c.beginPath(); c.roundRect(x, yy, cw, 54, [14, 14, 0, 0]); c.fill(); c.restore();
+        hud.text(card.rarity.toUpperCase(), x + cw / 2, yy + 14, { size: 11, align: 'center', color: col, alpha: k });
+        hud.icon(card.rarity === 'legendary' ? 'star' : card.rarity === 'rare' ? 'gem' : 'coin', x + cw / 2 - 22, yy + 66, 44);
+        hud.text(card.name, x + cw / 2, yy + 128, { size: 20, align: 'center', alpha: k });
+        wrap(card.desc, cw - 24).forEach((l, j) => hud.text(l, x + cw / 2, yy + 158 + j * 18, { size: 14, align: 'center', weight: 600, alpha: 0.8 * k, outline: false }));
+        if (draft.stacks(card.id)) hud.text(`owned x${draft.stacks(card.id)}`, x + cw / 2, yy + ch - 26, { size: 12, align: 'center', alpha: 0.6 * k, outline: false });
+        hud.text(String(i + 1), x + 14, yy + 12, { size: 14, alpha: 0.6 * k });
+      });
+    },
+  },
+  pause: { update() { if (input.pressed('pause')) scenes.pop(); }, render() { const c = hud.menu('Paused', ['Resume', 'Restart'], input); if (c === 'Resume') scenes.pop(); if (c === 'Restart') location.reload(); } },
+  over: {
+    enter() { save.best('best', score.score); },
+    update() { if (input.pressed('confirm')) location.reload(); },
+    render() { draw3d(); hudPlay(); hud.title('GAME OVER', `score ${score.score}  -  best ${save.get('best')}  -  press enter`); },
+  },
+}, 'play');
+const wrap = (s, w) => { const c = hud.ctx, out = ['']; c.font = '600 14px system-ui'; for (const word of s.split(' ')) { const t = (out[out.length - 1] + ' ' + word).trim(); if (c.measureText(t).width > w) out.push(word); else out[out.length - 1] = t; } return out; };
+
+function draw3d() {
+  const W = innerWidth, H = innerHeight; if (renderer.domElement.width !== Math.round(W * renderer.getPixelRatio())) { renderer.setSize(W, H, false); camera.aspect = W / H; camera.updateProjectionMatrix(); }
+  const a = game.alpha, hx = prev.x + (hero.position.x - prev.x) * a, hz = prev.z + (hero.position.z - prev.z) * a;
+  camera.position.set(hx * 0.85, 15.5, hz * 0.85 + 11.5); camera.lookAt(hx * 0.85, 0, hz * 0.85 - 0.5);
+  swing.position.x = hero.position.x; swing.position.z = hero.position.z; swing.scale.multiplyScalar(1.12); swing.scale.setScalar(Math.min(P.reach, swing.scale.x)); swing.material.opacity *= 0.86;
+  for (const c of pickups.items) { c.mesh.position.set(c.x, 0.45 + Math.sin(c.age * 4) * 0.12, c.y); c.mesh.rotation.set(Math.PI / 2, 0, c.age * 3); }
+  juice.update();                      // after the camera is placed: shake, flashes, squash, numbers, slow-mo
+  renderer.render(scene, camera);
+}
+function hudPlay() {
+  const W = game.width, H = game.height;
+  hud.hearts(16, 14, hp, maxHp, { size: 24 });
+  hud.counter('coin', coins, 16, 48);
+  hud.score(score.score);
+  if (score.combo > 1) {
+    hud.text(`x${score.multiplier}  COMBO ${score.combo}`, W - 16, 60, { size: 18, align: 'right', color: score.multiplier > 2 ? '#ffb020' : '#ffd23f' });
+    hud.bar(W - 166, 86, 150, 8, score.meter, 1, { color: score.multiplier > 2 ? '#ffb020' : '#ffd23f', id: 'combo' });
+  }
+  quests.draw(hud, 16, 92);
+  hud.text(`WAVE ${wave}`, W / 2, H - 46, { size: 22, align: 'center', color: '#ffd23f' });
+  hud.text(`${enemies.length + toSpawn} ${enemies.length + toSpawn === 1 ? 'enemy' : 'enemies'} left`, W / 2, H - 22, { size: 13, align: 'center', alpha: 0.75, weight: 600 });
+  juice.draw(hud.ctx);                 // floating numbers
+}
+
+exposeGame({ game, seed, input,
+  state: () => ({ scene: scenes.current, player: { x: hero.position.x, y: hero.position.z }, health: hp, maxHealth: maxHp, score: score.score, combo: score.combo,
+    multiplier: score.multiplier, wave, enemies: enemies.length + toSpawn, coins, time: game.time, over: scenes.is('over'), draft: draft.current.map((c) => c.id) }),
+  actions: { pick: (i) => { if (scenes.is('draft')) { draft.pick(i); scenes.pop(); nextWave(); } }, killAll: () => { for (const e of [...enemies]) hitEnemy(e, 9999); toSpawn = 0; } } });
+
+// frames for tools/shots.mjs: in demo mode only once the fight (or the draft) is under way, so a shot shows the effects
+let frames = 0; const tick = () => { requestAnimationFrame(tick); frames++;
+  window.__frames = !DEMO ? frames : DRAFT ? (scenes.is('draft') && game.time - draftAt > 0.5 ? frames : 0) : (score.score >= 400 && score.combo > 2 && scenes.is('play') && juice.numbers.count > 1 && enemies.some((e) => juice.flash.value(e.o) > 0.6) ? frames : 0); };
+tick();
+</script></body></html>

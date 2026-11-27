@@ -1,0 +1,68 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics model</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}
+#hud{position:fixed;right:12px;bottom:10px;font:12px/1.5 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000;opacity:.9;pointer-events:none;white-space:pre;text-align:right}
+.lab{position:fixed;font:11px/1.2 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000,0 0 4px #000;transform:translate(-50%,-100%);pointer-events:none;white-space:nowrap}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="hud"></div><div id="labels"></div><script type="module">
+// rigged glTF characters through model.js: each walks a loop on uneven ground (idle -> walk -> run by speed, the file's clips), looks at you, talks (jaw or
+// morphs), is hit, dies (its Death clip, or the procedural fall) and stands again; the first one talks in a portrait.
+// ?urls=a.glb,b.glb (default: three.js's Soldier, Xbot and RobotExpressive from threejs.org) · ?view=face&i=0 close-up · ?state=swim|crawl|sit (procedural fallback)
+// ?mouthMorph=Surprised (RobotExpressive has no mouth-open morph) · &t=<seconds> simulated before the first frame · ?speed=<m/s> fixed speed
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { loadModel } from 'lens-graphics/model.js';
+import { createPortrait } from 'lens-graphics/portrait.js';
+const q = new URLSearchParams(location.search), view = q.get('view') || 'walk', T0 = Number(q.get('t') || 0);
+const BASE = 'https://threejs.org/examples/models/gltf/';
+const urls = (q.get('urls') || `${BASE}Soldier.glb,${BASE}Xbot.glb,${BASE}RobotExpressive/RobotExpressive.glb`).split(',');
+const heightAt = (x, z) => 0.22 * Math.sin(x * 0.35) * Math.cos(z * 0.3) + 0.1 * Math.sin(x * 0.9 + z * 0.7);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.05, 300);
+scene.background = new THREE.Color('#9fb3c8'); scene.fog = new THREE.Fog('#9fb3c8', 30, 120);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.45;
+const sun = new THREE.DirectionalLight('#fff0dc', 2.6); sun.position.set(6, 10, 7); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -10, right: 10, top: 10, bottom: -10, near: 1, far: 40 }); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02; scene.add(sun, new THREE.HemisphereLight('#cfe0ff', '#5a4a38', 0.7));
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+{ const g = new THREE.PlaneGeometry(100, 100, 200, 200); g.rotateX(-Math.PI / 2); const p = g.attributes.position; for (let i = 0; i < p.count; i++) p.setY(i, heightAt(p.getX(i), p.getZ(i))); g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: '#7d8f5a', roughness: 0.95 })); m.receiveShadow = true; scene.add(m); }
+
+const hud = document.getElementById('hud'), bodies = [], labels = [];
+const loaded = await Promise.all(urls.map((u, i) => loadModel(u, { scene, heightAt, height: 1.75, mouthMorph: /Robot/.test(u) ? (q.get('mouthMorph') || 'Surprised') : q.get('mouthMorph') || undefined }).catch(e => { console.error('could not load', u, e.message); return null; })));
+loaded.forEach((b, i) => { if (!b) return; b.object.position.set((i - (urls.length - 1) / 2) * 3, 0, 0); bodies.push({ b, i, cx: (i - (urls.length - 1) / 2) * 3 });
+  const d = document.createElement('div'); d.className = 'lab'; d.textContent = urls[i].split('/').pop() + ' · clips: ' + b.clips.join(', '); document.getElementById('labels').appendChild(d); labels.push({ b, d }); });
+const focus = new THREE.Vector3(0, 0.9, 0);
+if (view === 'face' && bodies[0]) { const b = bodies[Number(q.get('i') || 0)].b, hp = new THREE.Vector3(); b.object.updateMatrixWorld(true); b.head().getWorldPosition(hp); focus.copy(hp).add(new THREE.Vector3(0, b.height * 0.07, 0)); camera.position.copy(focus).add(new THREE.Vector3(0.1, 0.02, 0.9)); }
+else if (q.has('cam')) camera.position.fromArray(q.get('cam').split(',').map(Number)); else camera.position.set(0, 2.4, 9);
+camera.lookAt(focus);
+const portrait = bodies[0] && view !== 'face' ? createPortrait({ renderer, scene, body: bodies[0].b }) : null;
+
+let t = 0, frames = 0, msAvg = 0;
+function step(dt) {
+  t += dt;
+  for (const { b, i, cx } of bodies) {
+    const cyc = (t + i * 2.3) % 14;                            // 0-9 s walk / run loop, hit at 9.5, die at 10.5, stand at 13.5
+    const speed = q.has('speed') ? Number(q.get('speed')) : cyc < 2 ? 0 : cyc < 6 ? 1.3 : cyc < 9 ? 3.6 : 0;
+    if (view !== 'face' && !b.dead) { b.ang = (b.ang || 0) + speed * dt / 1.6; b.object.position.x = cx + Math.sin(b.ang) * 1.6; b.object.position.z = Math.cos(b.ang) * 1.6 - 1.6; b.object.rotation.y = b.ang + Math.PI / 2; }
+    if (Math.abs(cyc - 9.5) < dt / 2 + 1e-6) b.react('hit', new THREE.Vector3(0, 0, -1).applyQuaternion(b.object.quaternion), 0.7);
+    if (cyc >= 10.5 && cyc - dt < 10.5) b.die(new THREE.Vector3(0, 0, -1).applyQuaternion(b.object.quaternion));
+    if (cyc >= 13.5 && cyc - dt < 13.5) b.revive();
+    const s = t * 7.1 + i; b.mouth(i === 0 || view === 'face' ? Math.max(0, Math.sin(s) * 0.6 + Math.sin(s * 2.7 + 1) * 0.4) : 0);
+    b.update(dt, { speed, lookAt: camera.position, state: q.get('state') || undefined });
+  }
+}
+if (T0 > 0) for (let i = 0, n = Math.round(T0 * 60); i < n; i++) step(1 / 60);
+let last = performance.now();
+function frame() {
+  const now = performance.now(), dt = Math.min(0.05, (now - last) / 1000); last = now;
+  step(q.has('t') ? 0 : dt);
+  renderer.render(scene, camera); if (portrait) portrait.draw({ x: 16, y: 16, size: 180 });
+  for (const { b, d } of labels) { const p = b.object.position.clone(); p.y += b.height + 0.3; p.project(camera); d.style.left = ((p.x + 1) / 2 * innerWidth) + 'px'; d.style.top = ((1 - p.y) / 2 * innerHeight) + 'px'; }
+  msAvg = msAvg * 0.9 + (performance.now() - now) * 0.1; frames++; window.__frames = frames; window.__ms = msAvg;
+  window.__info = bodies.map(({ b }) => ({ state: b.state, dead: b.dead, bones: Object.keys(b.bones).length, clips: b.clips }));
+  hud.textContent = bodies.map(({ b, i }) => `${urls[i].split('/').pop()}: ${b.state}${b.dead ? ' (dead)' : ''} · ${Object.keys(b.bones).length} bones mapped`).join('\n') + `\nframe ${msAvg.toFixed(1)} ms`;
+  requestAnimationFrame(frame);
+}
+window.__bodies = bodies; frame();
+</script></body></html>

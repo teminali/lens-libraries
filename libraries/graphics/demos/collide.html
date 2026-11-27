@@ -1,0 +1,88 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics collide</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}
+#hud{position:fixed;left:12px;bottom:10px;font:12px/1.5 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000;opacity:.9;pointer-events:none}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="hud">WASD / arrows walk (drive) &middot; Shift run &middot; Space jump &middot; E jeep in / out &middot; drag to look, wheel to zoom &middot; <span id="info"></span></div><script type="module">
+// One collision world fed by foliage (a source: only trunks near a mover are asked for), kit collider hints (a house, a wall, crates), a plain mesh
+// (a post) and a Sphere (a boulder); the hero, the jeep and the follow camera all use it. ?debug=1 draws the shapes near the hero.
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createFoliage } from 'lens-graphics/foliage.js';
+import { createKit } from 'lens-graphics/kit.js';
+import { createCharacter } from 'lens-graphics/character.js';
+import { createVehicle } from 'lens-graphics/vehicle.js';
+import { createFollowCamera } from 'lens-graphics/camera.js';
+import { createCollisionWorld } from 'lens-graphics/collide.js';
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+
+const q = new URLSearchParams(location.search), seed = testSeed(3);
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6; renderer.shadowMap.enabled = true; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 3000);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+
+// gentle hills, a clearing in the middle where the house, the wall and the jeep stand
+const heightAt = (x, z) => 1.4 * Math.sin(x * 0.035) * Math.cos(z * 0.03) + 0.6 * Math.sin((x + z) * 0.08);
+const groundGeo = new THREE.PlaneGeometry(400, 400, 200, 200).rotateX(-Math.PI / 2);
+{ const p = groundGeo.attributes.position; for (let i = 0; i < p.count; i++) p.setY(i, heightAt(p.getX(i), p.getZ(i))); groundGeo.computeVertexNormals(); }
+const ground = new THREE.Mesh(groundGeo, new THREE.MeshStandardMaterial({ color: 0x4f6b32, roughness: 0.95 })); ground.receiveShadow = true; scene.add(ground);
+
+const world = createCollisionWorld({ heightAt });
+const clearing = (x, z) => Math.hypot(x, z) < 26;
+const foliage = createFoliage({ renderer, scene, heightAt, seed, area: 180, rules: [
+  { species: 'coconutPalm', density: 0.35, where: (x, z) => !clearing(x, z) }, { species: 'oak', density: 0.12, where: (x, z) => !clearing(x, z) },
+  { species: 'rock', density: 0.15, where: (x, z) => !clearing(x, z) }, { species: 'grass', density: 4, where: (x, z) => !clearing(x, z) },
+] });
+world.add(foliage);                                                          // a source: trunks and rocks, fetched only around whoever asks
+
+const kit = createKit({ renderer, scene });
+const house = kit.building({ width: 10, depth: 8, floors: 2, style: 'brick', seed: 4 });
+house.object.position.set(16, heightAt(16, -8) - 0.3, -8); house.object.rotation.y = 0.5; scene.add(house.object); world.add(house);
+const wall = kit.wall([[-14, -10], [-14, 10]], { height: 4, thickness: 1, crenellations: false });
+scene.add(wall.object); world.add(wall);
+const crates = kit.props('crate', [[-4, 9], [-2.6, 9.2], [-3.3, 10.6]].map(([x, z], i) => ({ position: [x, heightAt(x, z), z], rotation: i * 0.4, scale: 1.1 })));
+scene.add(crates.object); world.add(crates);
+const post = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 3, 16), new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 0.8 }));
+post.position.set(0, heightAt(0, -12) + 1.5, -12); post.castShadow = true; scene.add(post); world.add(post);   // a plain mesh: its cylinder
+const boulder = new THREE.Mesh(new THREE.IcosahedronGeometry(1.4, 2), new THREE.MeshStandardMaterial({ color: 0x7d7a73, roughness: 0.9 }));
+boulder.position.set(-6, heightAt(-6, -4) + 0.5, -4); boulder.castShadow = true; scene.add(boulder); world.add(new THREE.Sphere(boulder.position, 1.4));
+
+const hero = createCharacter({ scene, heightAt, world, position: [0, 0, 0], heading: 0 });
+const jeep = createVehicle({ scene, heightAt, world, kind: 'jeep', position: [5, 0, 2], heading: 0 });
+const cam = createFollowCamera({ camera, target: hero, heightAt, world, dom: renderer.domElement });
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 15.5), shadowTarget: hero.object, shadowSize: 50 });
+
+// ?debug=1: wireframes of the shapes near the hero
+const dbg = new THREE.Group(); scene.add(dbg); const dbgMat = new THREE.MeshBasicMaterial({ color: 0xff3040, wireframe: true });
+function drawDebug() {
+  dbg.clear(); const p = hero.vehicle ? jeep.position : hero.position;
+  for (const s of world.near(p.x, p.z, 12)) {
+    let m;
+    if (s.type === 'cylinder') { const y0 = Math.max(s.y0, p.y - 2), y1 = Math.min(s.y1, p.y + 4); m = new THREE.Mesh(new THREE.CylinderGeometry(s.r, s.r, y1 - y0, 12), dbgMat); m.position.set(s.x, (y0 + y1) / 2, s.z); }
+    else if (s.type === 'box') { m = new THREE.Mesh(new THREE.BoxGeometry(s.hx * 2, s.hy * 2, s.hz * 2), dbgMat); m.position.set(s.x, s.y, s.z); m.rotation.y = s.rot; }
+    else { m = new THREE.Mesh(new THREE.SphereGeometry(s.r, 12, 8), dbgMat); m.position.set(s.ax, s.ay, s.az); }
+    dbg.add(m);
+  }
+}
+
+const info = document.getElementById('info');
+let simT = 0;
+function step(dt) {
+  jeep.update(dt); hero.update(dt, camera); cam.update(dt);
+  sky.update(dt, camera); foliage.update(dt, camera); kit.update(dt);
+  simT += dt;
+}
+function render() {
+  if (q.get('debug')) drawDebug();
+  renderer.render(scene, camera); window.__frames = (window.__frames || 0) + 1;
+  info.textContent = `${hero.vehicle ? Math.round(Math.abs(jeep.kmh)) + ' km/h' : hero.state} · camera ${cam.focusDistance.toFixed(1)} m${cam.blocked ? ' (blocked)' : ''}`;
+}
+// window.demo drives the checks: demo.manual = true stops the clock, demo.run(seconds) simulates at 60 Hz and draws once
+window.demo = { THREE, world, hero, jeep, cam, camera, foliage, heightAt, house, wall, post, manual: false,
+  run(seconds, each) { for (let i = 0, n = Math.round(seconds * 60); i < n; i++) { if (each) each(i / 60); step(1 / 60); } render(); } };
+exposeGame({ seed, state: () => ({ scene: 'play', player: hero.position, driving: Boolean(hero.vehicle), speed: jeep.speed, camera: cam.focusDistance, time: simT }),
+  step: (n) => { for (let i = 0; i < n; i++) step(1 / 60); render(); } });
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => { const dt = Math.min(clock.getDelta(), 1 / 20); if (!window.demo.manual) { step(dt); render(); } });
+</script></body></html>

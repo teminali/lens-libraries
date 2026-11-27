@@ -1,0 +1,109 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics music</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#07080c;color:#e8ebf2;font:12px/1.4 system-ui,sans-serif}canvas{display:block}
+#ui{position:fixed;left:10px;top:10px;width:300px;max-height:calc(100% - 20px);overflow:auto;background:rgba(14,16,24,.82);border:1px solid #262a38;border-radius:8px;padding:10px 12px;box-sizing:border-box}
+h1{font-size:13px;margin:0 0 6px;font-weight:600}h2{font-size:11px;margin:10px 0 4px;color:#8f97ad;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+button{background:#1c2030;color:#e8ebf2;border:1px solid #30364a;border-radius:5px;padding:4px 7px;margin:0 3px 4px 0;font:inherit;cursor:pointer}button.on{background:#ffd23f;color:#111;border-color:#ffd23f}
+input[type=range]{width:150px;vertical-align:middle}label{display:block;margin:2px 0}label span{display:inline-block;width:84px;color:#aab1c4}input[type=number],select{background:#1c2030;color:#e8ebf2;border:1px solid #30364a;border-radius:4px}
+#info{color:#cfd5e4;margin-top:2px;font-size:11px}#hint{color:#ffd23f}#meters{position:fixed;right:10px;bottom:10px;border-radius:8px;background:rgba(14,16,24,.82);border:1px solid #262a38}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body>
+<div id="ui"><h1>lens music + mixer</h1><div id="hint">Click a style to start the sound.</div><div id="info"></div>
+<h2>Style</h2><div id="styles"></div><label><span>seed</span><input id="seed" type="number" value="7" style="width:60px"> <button id="reseed">new seed</button></label>
+<h2>Adaptive</h2><label><span>intensity</span><input id="int" type="range" min="0" max="1" step="0.01" value="0.38"> <b id="intv">0.38</b></label>
+<div id="states"></div><div id="stingers"></div>
+<h2>Spatial source</h2><label><span>orbit speed</span><input id="spd" type="range" min="0" max="3" step="0.05" value="1.4"></label>
+<label><span>reverb</span><select id="rev"><option>outdoors</option><option>room</option><option>hall</option><option>cave</option></select></label>
+<label><span>wall occludes</span><input id="occ" type="checkbox" checked></label>
+<h2>Mixer volumes</h2><div id="vols"></div></div>
+<canvas id="meters" width="560" height="168"></canvas>
+<script type="module">
+import * as THREE from 'three';
+import { createMixer } from 'lens-graphics/mixer.js';
+import { createMusic, createSynth, MUSIC_STYLES, STEMS } from 'lens-graphics/music.js';
+const q = new URLSearchParams(location.search), $ = id => document.getElementById(id);
+
+// ---- a small scene: the camera is the listener; a glowing source orbits on a circle that passes close by, behind a wall half the time ----------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight); document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x07080c); scene.fog = new THREE.Fog(0x07080c, 30, 70);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 200); camera.position.set(0, 6, 5); camera.lookAt(0, 0, -13);
+scene.add(new THREE.HemisphereLight(0x8090ff, 0x101018, 0.6)); const key = new THREE.DirectionalLight(0xffffff, 1.2); key.position.set(5, 10, 4); scene.add(key);
+const grid = new THREE.GridHelper(80, 40, 0x3a4466, 0x1d2234); scene.add(grid);
+const C = new THREE.Vector3(0, 1.2, -14), R = 11.5;
+const ring = new THREE.Mesh(new THREE.TorusGeometry(R, 0.04, 6, 128), new THREE.MeshBasicMaterial({ color: 0x3a4466 })); ring.rotation.x = Math.PI / 2; ring.position.copy(C); scene.add(ring);
+const wall = new THREE.Mesh(new THREE.BoxGeometry(10, 4, 0.5), new THREE.MeshStandardMaterial({ color: 0x39405a, roughness: 0.8 })); wall.position.set(0, 2, -21); scene.add(wall);
+const orb = new THREE.Mesh(new THREE.SphereGeometry(0.55, 32, 16), new THREE.MeshBasicMaterial({ color: 0xffd23f })); scene.add(orb);
+const glow = new THREE.PointLight(0xffd23f, 30, 14); orb.add(glow);
+const ear = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.6, 16), new THREE.MeshStandardMaterial({ color: 0x7fd3ff })); ear.position.set(0, 0.35, 2); ear.rotation.x = -Math.PI / 2;   // marks where the listener (the camera) stands scene.add(ear);
+
+// ---- sound -----------------------------------------------------------------------------------------------------------------------------------------------
+const mixer = createMixer({ reverb: 'outdoors' });
+for (const b of ['master', 'music', 'sfx']) mixer.analyser(b);
+const ray = new THREE.Raycaster(), tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3();
+const src = mixer.spatial(orb, { bus: 'sfx', refDistance: 3, rolloff: 1.2, occlusion: (s, l) => {   // the occlusion hook: a ray from the listener to the source, blocked by the wall?
+  if (!$('occ').checked) return 0; tmpA.set(l.x, l.y, l.z); tmpB.set(s.x, s.y, s.z).sub(tmpA); const d = tmpB.length(); ray.set(tmpA, tmpB.normalize()); ray.far = d; return ray.intersectObject(wall).length ? 1 : 0; } });
+let drone = null;
+function startDrone() {   // a buzzing engine tone (hear the doppler) and a bell ping each second (hear the reverb)
+  if (drone) return; const ctx = mixer.context, g = ctx.createGain(); g.gain.value = 0.16; const lp = ctx.createBiquadFilter(); lp.frequency.value = 1400; lp.connect(g); g.connect(src.input);
+  drone = [196, 196 * 1.007, 98].map((f, i) => { const o = ctx.createOscillator(); o.type = i === 2 ? 'square' : 'sawtooth'; o.frequency.value = f; o.connect(lp); o.start(); return o; });
+  const bell = createSynth(ctx, src.input, 'bell'); let n = 0; setInterval(() => { if (ctx.state === 'running') bell.note([76, 79, 83, 86][n++ % 4], ctx.currentTime + 0.02, 0.8, 0.7); }, 1000);
+}
+let music = null, style = q.get('style') || null;
+const btn = (parent, label, fn, cls) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => fn(b); if (cls) b.dataset.group = cls; $(parent).appendChild(b); return b; };
+const mark = (group, b) => { for (const x of document.querySelectorAll(`[data-group=${group}]`)) x.classList.toggle('on', x === b); };
+function pickStyle(s, b) {
+  style = s; mixer.start(); startDrone(); $('hint').textContent = '';
+  if (!music) music = createMusic({ mixer, style: s, seed: +$('seed').value, intensity: +$('int').value });
+  else music.setStyle(s, +$('seed').value);
+  if (b) mark('style', b);
+}
+for (const s of MUSIC_STYLES) { const b = btn('styles', s, b => pickStyle(s, b), 'style'); b.id = 'style-' + s; }
+$('reseed').onclick = () => { $('seed').value = 1 + Math.floor(Math.random() * 9999); if (music) music.setStyle(style, +$('seed').value); };
+$('int').oninput = e => { $('intv').textContent = (+e.target.value).toFixed(2); music && music.setIntensity(+e.target.value, 1.5); };
+for (const s of ['explore', 'combat', 'boss', 'victory', 'defeat', 'calm']) btn('states', s, b => { if (!music) return; music.setState(s); mark('state', b); }, 'state');
+for (const s of ['hit', 'discover', 'danger', 'levelup']) btn('stingers', '♪ ' + s, () => music && music.stinger(s));
+$('rev').onchange = e => mixer.setReverb(e.target.value, 1);
+for (const n of ['master', 'music', 'sfx', 'ambience']) {   // bound straight to mixer.volumes: the same plain object a settings screen saves
+  const l = document.createElement('label'); l.innerHTML = `<span>${n}</span><input type="range" min="0" max="1" step="0.01" value="${mixer.volumes[n]}">`; l.querySelector('input').oninput = e => (mixer.volumes[n] = +e.target.value); $('vols').appendChild(l);
+}
+if (style) pickStyle(style, $('style-' + style));
+
+// ---- meters: bus levels (rms bar + peak tick), stem gains, and the music spectrum ---------------------------------------------------------------------------
+const mc = $('meters'), g2 = mc.getContext('2d'), bins = new Uint8Array(1024), W = mc.width, H = mc.height, peakHold = {};
+const dbX = (v, w) => Math.max(0, Math.min(1, (20 * Math.log10(v + 1e-9) + 48) / 48)) * w;
+function drawMeters() {
+  g2.clearRect(0, 0, W, H); g2.font = '11px system-ui'; g2.textBaseline = 'middle';
+  const lv = mixer.levels(); let y = 16;
+  for (const n of ['master', 'music', 'sfx']) {
+    const L = lv[n] || { rms: 0, peak: 0 }; peakHold[n] = Math.max(L.peak, (peakHold[n] || 0) * 0.97);
+    g2.fillStyle = '#8f97ad'; g2.fillText(n, 10, y); g2.fillStyle = '#1c2030'; g2.fillRect(64, y - 6, 170, 12);
+    const grad = g2.createLinearGradient(64, 0, 234, 0); grad.addColorStop(0, '#3fd98a'); grad.addColorStop(0.75, '#ffd23f'); grad.addColorStop(1, '#ff5a4f');
+    g2.fillStyle = grad; g2.fillRect(64, y - 6, dbX(L.rms, 170), 12); g2.fillStyle = '#fff'; g2.fillRect(64 + dbX(peakHold[n], 170) - 1, y - 7, 2, 14);
+    g2.fillStyle = '#cfd5e4'; g2.fillText((20 * Math.log10(L.rms + 1e-9)).toFixed(0) + ' dB', 240, y); y += 20;
+  }
+  g2.fillStyle = '#8f97ad'; g2.fillText('stems', 10, 78);
+  const st = music ? music.stemLevels() : {};
+  STEMS.forEach((s, i) => { const x = 64 + i * 36, v = Math.min(1, st[s] || 0); g2.fillStyle = '#1c2030'; g2.fillRect(x, 70, 28, 70); g2.fillStyle = s === 'danger' ? '#ff5a4f' : '#7fd3ff'; g2.fillRect(x, 140 - 70 * v, 28, 70 * v); g2.fillStyle = '#aab1c4'; g2.fillText(s, x, 154); });
+  if (music && music.analyser) {
+    music.analyser.getByteFrequencyData(bins); const x0 = 300, w = W - x0 - 10, nb = 56, sr = mixer.context.sampleRate;
+    g2.fillStyle = '#8f97ad'; g2.fillText('music spectrum', x0, 12);
+    for (let i = 0; i < nb; i++) { const f0 = 40 * Math.pow(16000 / 40, i / nb), f1 = 40 * Math.pow(16000 / 40, (i + 1) / nb); let m = 0; for (let k = Math.floor(f0 / sr * 2048); k <= Math.ceil(f1 / sr * 2048) && k < 1024; k++) m = Math.max(m, bins[k]);
+      const h = m / 255 * (H - 34); g2.fillStyle = `hsl(${210 - i * 3},80%,${45 + m / 12}%)`; g2.fillRect(x0 + i * (w / nb), H - 12 - h, w / nb - 1.5, h); }
+  }
+}
+
+// ---- loop -----------------------------------------------------------------------------------------------------------------------------------------------
+let last = performance.now(), ang = 0; window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
+  ang += dt * +$('spd').value; orb.position.set(C.x + Math.sin(ang) * R, C.y, C.z + Math.cos(ang) * R);
+  orb.material.color.setHex(src.occlusion > 0.5 ? 0x8a7a3a : 0xffd23f);
+  camera.updateMatrixWorld(); mixer.update(dt, camera);
+  renderer.render(scene, camera); drawMeters();
+  if (window.__frames % 10 === 0) $('info').innerHTML = music ? `<b>${music.style}</b> &middot; ${music.key} &middot; ${Math.round(music.tempo)} bpm &middot; bar ${music.position.bar} (${music.position.section}) &middot; ${music.state}<br>${music.chords.join(' ')}<br>source: ${src.position.z.toFixed(1)} m z, doppler x${src.dopplerRatio.toFixed(3)}${src.occlusion > 0.5 ? ', behind the wall' : ''}` : `source doppler x${src.dopplerRatio.toFixed(3)}`;
+  window.__frames++;
+});
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+window.__music = () => music; window.__mixer = mixer;
+</script></body></html>

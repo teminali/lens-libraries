@@ -1,0 +1,88 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics sfx</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#07080c;color:#e8ebf2;font:12px/1.4 system-ui,sans-serif}canvas{display:block}
+#ui{position:fixed;left:10px;top:10px;width:330px;max-height:calc(100% - 20px);overflow:auto;background:rgba(14,16,24,.85);border:1px solid #262a38;border-radius:8px;padding:10px 12px;box-sizing:border-box}
+h1{font-size:13px;margin:0 0 6px;font-weight:600}h2{font-size:11px;margin:10px 0 4px;color:#8f97ad;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+button{background:#1c2030;color:#e8ebf2;border:1px solid #30364a;border-radius:5px;padding:3px 6px;margin:0 3px 4px 0;font:inherit;cursor:pointer}button.on{background:#ffd23f;color:#111;border-color:#ffd23f}
+input[type=range]{width:150px;vertical-align:middle}label{display:block;margin:2px 0}label span{display:inline-block;width:92px;color:#aab1c4}#hint{color:#ffd23f}#info{color:#cfd5e4;font-size:11px}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body>
+<div id="ui"><h1>lens sfx + audio + mixer</h1><div id="hint">Click anything to start the sound. Effects marked 3D play from the orb.</div><div id="info"></div>
+<label><span>play at the orb</span><input id="at3d" type="checkbox"></label>
+<div id="presets"></div>
+<h2>Engines</h2><div id="engines"></div>
+<label><span>throttle</span><input id="thr" type="range" min="0" max="1" step="0.01" value="0.3"></label>
+<label><span>speed m/s</span><input id="spd" type="range" min="0" max="60" step="0.5" value="0"> <b id="spdv">0</b></label>
+<label><span>auto drive</span><input id="auto" type="checkbox"></label>
+<h2>World beds</h2><label><span>time of day</span><input id="tod" type="range" min="0" max="24" step="0.1" value="7"> <b id="todv">07:00</b></label><div id="beds"></div>
+<h2>3D test</h2><label><span>orbit source</span><select id="orbit"><option value="">off</option><option value="engine">car engine</option><option value="frog">frog pond</option><option value="steps">footsteps</option></select></label>
+<label><span>orbit speed</span><input id="osp" type="range" min="0" max="3" step="0.05" value="0.8"></label>
+<h2>Mixer volumes (one settings screen)</h2><div id="vols"></div></div>
+<script type="module">
+import * as THREE from 'three';
+import { createMixer } from 'lens-graphics/mixer.js';
+import { BEDS, ENGINE_KINDS } from 'lens-graphics/audio.js';
+const $ = id => document.getElementById(id), q = new URLSearchParams(location.search);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight); document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x07080c); scene.fog = new THREE.Fog(0x07080c, 30, 80);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 200); camera.position.set(0, 1.7, 0); camera.lookAt(0, 1.2, -10); camera.updateMatrixWorld();
+const view = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 300); view.position.set(10, 22, 26); view.lookAt(0, 0, -4);
+scene.add(new THREE.HemisphereLight(0x8090ff, 0x101018, 0.7)); const key = new THREE.DirectionalLight(0xffffff, 1.2); key.position.set(5, 10, 4); scene.add(key);
+scene.add(new THREE.GridHelper(80, 40, 0x3a4466, 0x1d2234));
+const ear = new THREE.Mesh(new THREE.ConeGeometry(0.4, 1, 16), new THREE.MeshStandardMaterial({ color: 0x7fd3ff })); ear.position.set(0, 1.7, 0); ear.rotation.x = -Math.PI / 2; scene.add(ear);   // the listener, facing -z
+const orb = new THREE.Mesh(new THREE.SphereGeometry(0.6, 32, 16), new THREE.MeshBasicMaterial({ color: 0xffd23f })); orb.position.set(0, 1.2, -12); scene.add(orb);
+orb.add(new THREE.PointLight(0xffd23f, 30, 14));
+const ring = new THREE.Mesh(new THREE.TorusGeometry(12, 0.04, 6, 128), new THREE.MeshBasicMaterial({ color: 0x3a4466 })); ring.rotation.x = Math.PI / 2; ring.position.y = 1.2; scene.add(ring);
+
+// ---- sound: one mixer; effects, world beds and engines all on its buses -----------------------------------------------------------------------------
+const mixer = createMixer();
+const sfx = mixer.sfx();
+const world = mixer.audio({ wind: 0, jungle: 0, time: 7 });
+window.audioDemo = { mixer, sfx, world };
+
+const GROUPS = { Impacts: /^impact/, Footsteps: /^step-/, Explosions: /^explosion/, Weapons: /^(gun|reload|click)/, Blades: /^(swoosh|sword|whoosh)/, Magic: /^(magic|zap)/,
+  Pickups: /^(coin|gem|powerup|jump|land|hurt|death)$/, UI: /^ui-/, 'Doors, water, glass': /^(door|splash|drip|glass)/, Wildlife: /./ };
+const seen = new Set();
+for (const [g, re] of Object.entries(GROUPS)) {
+  const names = sfx.names.filter(n => re.test(n) && !seen.has(n)); if (!names.length) continue; names.forEach(n => seen.add(n));
+  const h = document.createElement('h2'); h.textContent = g; $('presets').appendChild(h);
+  for (const n of names) { const b = document.createElement('button'); b.textContent = n.replace(/^(step|impact|explosion|gun|magic|ui|door|bird)-/, ''); b.title = n;
+    b.onclick = () => { mixer.start(); sfx.play(n, $('at3d').checked ? { at: orb } : {}); $('info').textContent = 'played ' + n; }; $('presets').appendChild(b); }
+}
+let engKind = null;
+for (const k of ENGINE_KINDS) { const b = document.createElement('button'); b.textContent = k; b.onclick = () => {
+  mixer.start(); engKind = engKind === k ? null : k; for (const x of $('engines').children) x.classList.toggle('on', x.textContent === engKind); if (!engKind) world.engine(null); }; $('engines').appendChild(b); }
+for (const n of BEDS) { const l = document.createElement('label'); l.innerHTML = `<span>${n}</span><input type="range" min="0" max="1" step="0.01" value="0">`;
+  l.querySelector('input').oninput = e => { mixer.start(); world.set(n, +e.target.value); }; $('beds').appendChild(l); }
+const fmt = h => String(Math.floor(h)).padStart(2, '0') + ':' + String(Math.floor((h % 1) * 60)).padStart(2, '0');
+$('tod').oninput = e => { world.setTime(+e.target.value); $('todv').textContent = fmt(+e.target.value); };
+for (const n of ['master', 'music', 'sfx', 'ambience', 'ui', 'voice']) { const l = document.createElement('label'); l.innerHTML = `<span>${n}</span><input type="range" min="0" max="1" step="0.01" value="${mixer.volumes[n]}">`;
+  l.querySelector('input').oninput = e => { mixer.volumes[n] = +e.target.value; }; $('vols').appendChild(l); }
+
+// the orbiting 3D source
+let orbitVoice = null, orbitPond = null, stepT = 0, ang = -Math.PI / 2;
+$('orbit').onchange = e => { mixer.start(); if (orbitVoice) { orbitVoice.stop(); orbitVoice = null; } if (orbitPond) { orbitPond.stop(); orbitPond = null; }
+  if (e.target.value === 'engine') orbitVoice = world.engineVoice('car', { position: orb });
+  if (e.target.value === 'frog') { world.setTime(22); $('tod').value = 22; $('todv').textContent = '22:00'; orbitPond = world.source('forest', orb.position, 1); } };
+
+const clock = new THREE.Clock(); let t = 0; window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05); t += dt;
+  ang += dt * +$('osp').value * 0.5; orb.position.set(Math.cos(ang) * 12, 1.2, Math.sin(ang) * 12);
+  if (orbitVoice) orbitVoice.set(Math.abs(+$('osp').value) * 6, 0.5);
+  if (orbitPond) orbitPond.setPosition(orb.position.x, orb.position.y, orb.position.z);
+  if ($('orbit').value === 'steps' && (stepT -= dt) <= 0) { world.step('gravel', 1.6, orb.position); stepT = 0.55; }
+  if (engKind) {
+    let thr = +$('thr').value, spd = +$('spd').value;
+    if ($('auto').checked) { const c = (t % 12) / 12; thr = c < 0.6 ? 1 : 0.05; spd = c < 0.6 ? c / 0.6 * 45 : 45 * (1 - (c - 0.6) / 0.4); $('spd').value = spd; $('thr').value = thr; }
+    $('spdv').textContent = spd.toFixed(1);
+    world.engine({ kind: engKind, speed: spd * (engKind === 'jet' ? 4 : 1), throttle: thr });
+  }
+  mixer.update(dt, camera);
+  renderer.render(scene, view); window.__frames++;
+});
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); view.aspect = camera.aspect = innerWidth / innerHeight; view.updateProjectionMatrix(); camera.updateProjectionMatrix(); });
+if (q.has('auto')) { $('auto').checked = true; engKind = q.get('auto') || 'car'; }
+</script></body></html>

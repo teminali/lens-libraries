@@ -1,0 +1,175 @@
+<!doctype html>
+<!-- A 2D top-down dungeon crawler: generated rooms and corridors, torch-lit with soft shadows, a hero who moves, dashes and slashes, slimes, ghosts and bats, chests and gems, a minimap and floors to descend, title, pause and game-over screens.
+     Keys: arrows / WASD move, Space or J attacks, K or Shift dashes, Esc pauses, Enter starts. Everything is drawn by code. Change the generator, the enemies and the rules into the game asked for. -->
+<html><head><meta charset="utf-8"><title>lens-graphics dungeon</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#07050d}</style>
+<script type="importmap">{"imports":{"lens-graphics/":"../src/"}}</script>
+</head><body><script type="module">
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+import { createGame, createInput, createScenes, createHud, createRng } from 'lens-graphics/game.js';
+import { generateLevel, createCamera, createTopdown, createParticles, createLighting, createSquash, makeSprite, drawSprite, drawGlow, drawShadow, vignette, overlaps, moveBody, raycast, makeCanvas } from 'lens-graphics/game2d.js';
+
+const q = new URLSearchParams(location.search), AUTO = q.has('auto');
+const input = createInput({ touchButtons: ['action', 'alt'] });
+const S = { hero: makeSprite('hero', { colors: { main: '#c8483a', accent: '#ffd23f', legs: '#3a2a4a' } }), slime: makeSprite('slime', { palette: 'toxic' }), ghost: makeSprite('ghost'),
+  bat: makeSprite('bat', { palette: 'blood' }), chest: makeSprite('chest'), torch: makeSprite('torch'), flame: makeSprite('flame'), rock: makeSprite('rock'), mushroom: makeSprite('mushroom', { palette: 'ocean' }) };
+const GEMC = ['ocean', 'toxic', 'candy', 'gold', 'royal'].map((p) => makeSprite('gem', { palette: p }));
+let L, map, P, sq, cam, light, pLight, fx, foes, gems, chests, hp, gemN, floor = 1, seed = Number(q.get('seed') || 11), inv, slash, emberT = 0, moteT = 0, mini, rng, auto;
+
+const game = createGame({ input, background: '#07050d', update: (dt) => scenes.update(dt), render: (a) => { scenes.render(a); window.__frames = game.frame; } });
+window.__game = game;
+const hud = createHud(game);
+
+function build() {
+  L = generateLevel('dungeon', { seed, cols: 56, rows: 40, rooms: 9 }); map = L.map; rng = createRng(seed);
+  fx = createParticles(); sq = createSquash();
+  P = createTopdown(map, { x: L.spawn.x, y: L.spawn.y, size: 10, speed: 5.2 });
+  foes = L.enemies.map((e) => ({ ...e, w: 11, h: 9, vx: 0, vy: 0, px: e.x, py: e.y, hp: e.type === 'ghost' ? 3 : 2, alive: true, flash: 0, t: rng.next() * 9, wx: 0, wy: 0, kx: 0, ky: 0 }));
+  gems = L.gems.map((g, i) => ({ ...g, w: 10, h: 10, alive: true, s: GEMC[i % GEMC.length], vz: 0, z: 0 }));
+  chests = L.chests.map((c) => ({ ...c, w: 16, h: 10, open: false }));
+  cam = createCamera(game, { follow: P, fitHeight: 190, bounds: map.bounds, deadzone: { w: 18, h: 14 }, smooth: 7 });
+  light = createLighting(game, { map, ambient: '#17132a', glow: 0.5, softness: 3 });
+  L.lights.forEach((l) => light.add({ x: l.x, y: l.y, radius: 104, color: '#ff8a36', flicker: 0.3, intensity: 1.45 }));
+  light.add({ x: L.goal.x, y: L.goal.y, radius: 80, color: '#5aa8ff', intensity: 1.2, flicker: 0.08 });
+  pLight = light.add({ radius: 62, color: '#9fb4ff', intensity: 0.5, glow: 0 });
+  hp = 5; gemN = gemN || 0; inv = 0; slash = 0; auto = { room: 1, path: [], tgt: null, atk: 0, dash: 1.5 };
+  mini = makeCanvas(map.cols * 2, map.rows * 2); const m = mini.getContext('2d');
+  for (let y = 0; y < map.rows; y++) for (let x = 0; x < map.cols; x++) if (!map.isSolid(x, y)) { m.fillStyle = '#c8b8e8'; m.fillRect(x * 2, y * 2, 2, 2); }
+}
+
+function attack() {
+  slash = 0.16; sq.punch(-0.2);
+  const ax = P.x + P.facing.x * 14, ay = P.y + P.facing.y * 14;
+  fx.emit('sparks', ax, ay, { n: 5, speed: [40, 110], angle: Math.atan2(P.facing.y, P.facing.x), spread: 1.4, color: ['#ffffff', '#9fd0ff'] });
+  for (const f of foes) {
+    if (!f.alive || Math.hypot(f.x - ax, f.y - ay) > 17) continue;
+    f.hp--; f.flash = 0.12; f.kx = P.facing.x * 220; f.ky = P.facing.y * 220; game.hitStop(0.05); cam.shake(0.22); fx.emit('hit', f.x, f.y);
+    if (f.hp <= 0) {
+      f.alive = false; cam.shake(0.35); game.hitStop(0.08);
+      fx.emit(f.type === 'ghost' ? 'magic' : 'goo', f.x, f.y, f.type === 'slime' ? { color: ['#d8ff6a', '#5a9a1a'] } : f.type === 'bat' ? { color: ['#ff7a8a', '#8a1a2a'] } : {});
+      fx.emit('smoke', f.x, f.y, { n: 6 });
+      if (rng.chance(0.6)) gems.push({ x: f.x, y: f.y, w: 10, h: 10, alive: true, s: rng.pick(GEMC), z: 0, vz: 120 });
+    }
+  }
+}
+function hurt(from) {
+  if (inv > 0) return;
+  hp--; inv = 1.1; const d = Math.hypot(P.x - from.x, P.y - from.y) || 1; P.vx = ((P.x - from.x) / d) * 260; P.vy = ((P.y - from.y) / d) * 260;
+  cam.shake(0.5); cam.flash('#ff2a4a', 0.18); game.hitStop(0.08); fx.emit('hit', P.x, P.y);
+  if (hp <= 0) scenes.go('over');
+}
+
+// ?auto=1: walk room to room along a BFS path, swing at anything close, dash now and then
+function bfs(sx, sy, tx, ty) {
+  const W = map.cols, prev = new Int32Array(W * map.rows).fill(-1), qu = [sy * W + sx]; prev[sy * W + sx] = sy * W + sx;
+  while (qu.length) { const i = qu.shift(); if (i === ty * W + tx) break; const x = i % W, y = (i / W) | 0; for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const j = (y + dy) * W + x + dx; if (!map.isSolid(x + dx, y + dy) && prev[j] < 0) { prev[j] = i; qu.push(j); } } }
+  const out = []; let i = ty * W + tx; if (prev[i] < 0) return out; while (i !== sy * W + sx) { out.unshift([i % W, (i / W) | 0]); i = prev[i]; } return out;
+}
+function autopilot(dt) {
+  const T = map.tile;
+  if (!auto.path.length) { const r = L.rooms[auto.room % L.rooms.length]; auto.room++; auto.path = bfs(Math.floor(P.x / T), Math.floor(P.y / T), r.cx, r.cy); }
+  const wp = auto.path[0]; let dx = 0, dy = 0;
+  if (wp) { dx = (wp[0] + 0.5) * T - P.x; dy = (wp[1] + 0.5) * T - P.y; if (Math.hypot(dx, dy) < 3) auto.path.shift(); }
+  input.hold('right', dx > 2); input.hold('left', dx < -2); input.hold('down', dy > 2); input.hold('up', dy < -2);
+  const near = foes.find((f) => f.alive && Math.hypot(f.x - P.x, f.y - P.y) < 26);
+  auto.atk -= dt; auto.dash -= dt;
+  input.hold('action', !!near && auto.atk <= 0); if (near && auto.atk <= 0) auto.atk = 0.3;
+  input.hold('alt', auto.dash <= 0 && !near); if (auto.dash <= 0) auto.dash = 2.2;
+}
+
+function play(dt) {
+  if (AUTO) autopilot(dt);
+  inv -= dt; slash -= dt;
+  P.update(dt, input); sq.update(dt);
+  if (P.justDashed) { fx.emit('dust', P.x, P.y + 5, { n: 8 }); sq.punch(0.25); }
+  if (P.state === 'dash') fx.emit('trail', P.x, P.y, { color: ['#ffffff', '#ff6a4a'] });
+  if (input.pressed('action')) attack();
+  pLight.x = P.x; pLight.y = P.y;
+  for (const f of foes) {
+    if (!f.alive) continue;
+    f.px = f.x; f.py = f.y; f.t += dt; f.flash -= dt;
+    const dx = P.x - f.x, dy = P.y - f.y, d = Math.hypot(dx, dy) || 1, sees = d < 110 && (f.type === 'ghost' || !raycast(map, f.x, f.y, P.x, P.y));
+    const sp = f.type === 'ghost' ? 26 : f.type === 'bat' ? 46 : 30;
+    if (sees) { f.wx = (dx / d) * sp; f.wy = (dy / d) * sp; } else if (f.t % 2 < dt * 1.5) { const a = rng.float(0, 6.28); f.wx = Math.cos(a) * sp * 0.5; f.wy = Math.sin(a) * sp * 0.5; }
+    const bob = f.type === 'bat' ? Math.sin(f.t * 9) * 40 : 0, k = Math.exp(-8 * dt);
+    f.kx *= k; f.ky *= k;
+    if (f.type === 'ghost') { f.x += (f.wx + f.kx) * dt; f.y += (f.wy + f.ky) * dt; } else { const h = moveBody(f, map, (f.wx + f.kx + bob * (f.wy / sp)) * dt, (f.wy + f.ky - bob * (f.wx / sp)) * dt); if (h.x) f.wx *= -1; if (h.y) f.wy *= -1; }
+    if (overlaps(P, f) && P.state !== 'dash') hurt(f);
+  }
+  for (const g of gems) {
+    if (!g.alive) continue;
+    if (g.vz || g.z > 0) { g.vz -= 500 * dt; g.z = Math.max(0, g.z + g.vz * dt); if (g.z === 0) g.vz = Math.abs(g.vz) > 60 ? -g.vz * 0.4 : 0; }
+    if (Math.hypot(g.x - P.x, g.y - P.y) < 40) { g.x += (P.x - g.x) * dt * 6; g.y += (P.y - g.y) * dt * 6; }
+    if (overlaps(P, g)) { g.alive = false; gemN++; fx.emit('coin', g.x, g.y - 4, { color: ['#ffffff', '#8ad8ff'] }); }
+  }
+  for (const c of chests) if (!c.open && Math.hypot(c.x - P.x, c.y - 6 - P.y) < 22 && (input.pressed('action') || AUTO)) {
+    c.open = true; fx.emit('coin', c.x, c.y - 10, { n: 24 }); fx.emit('magic', c.x, c.y - 10); cam.shake(0.2); hud.message('TREASURE!', { time: 1.2, size: 26, color: '#ffd23f' });
+    for (let i = 0; i < 4; i++) gems.push({ x: c.x + rng.float(-14, 14), y: c.y + rng.float(4, 14), w: 10, h: 10, alive: true, s: rng.pick(GEMC), z: 6, vz: rng.float(120, 200) });
+  }
+  if ((emberT -= dt) < 0) { emberT = 0.06; const l = rng.pick(L.lights); if (Math.abs(l.x - cam.x) < 220 && Math.abs(l.y - cam.y) < 160) fx.emit('embers', l.x + rng.float(-2, 2), l.y - 12); }
+  if ((moteT -= dt) < 0 && cam.view.w) { moteT = 0.18; const v = cam.view; fx.emit('firefly', v.l + rng.next() * v.w, v.t + rng.next() * v.h, { color: ['#ffe8c0', '#ffb070'], size: [0.8, 1.4] }); }
+  if (Math.hypot(P.x - L.goal.x, P.y - L.goal.y) < 12) { floor++; seed++; build(); hud.message(`FLOOR ${floor}`, { time: 2, size: 40, color: '#8ac8ff' }); }
+  cam.update(dt); fx.update(dt, map);
+  if (input.pressed('pause')) scenes.push('pause');
+}
+
+function drawWorld(a) {
+  const c = game.ctx, t = game.time;
+  light.render(c, cam, (w) => {
+    map.draw(w, cam);
+    const gx = L.goal.x, gy = L.goal.y;
+    for (let i = 0; i < 5; i++) { w.fillStyle = `rgb(${70 - i * 13},${60 - i * 11},${96 - i * 16})`; w.fillRect(gx - 12, gy - 12 + i * 4.8, 24, 4); w.fillStyle = '#100b19'; w.fillRect(gx - 12, gy - 9 + i * 4.8, 24, 1); }
+    for (const d of L.decor) if (d.kind !== 'torch') drawSprite(w, S[d.kind], d.x, d.y);
+    for (const d of L.decor) if (d.kind === 'torch') drawSprite(w, S.torch, d.x, d.y);
+    const list = [];
+    for (const ch of chests) list.push([ch.y, () => { drawShadow(w, ch.x, ch.y, 18, 0.4); drawSprite(w, S.chest, ch.x, ch.y, { frame: ch.open ? 1 : 0 }); }]);
+    for (const f of foes) if (f.alive && f.type !== 'ghost') { const x = f.px + (f.x - f.px) * a, y = f.py + (f.y - f.py) * a; list.push([y, () => { drawShadow(w, x, y + 5, f.type === 'bat' ? 10 : 15); drawSprite(w, S[f.type], x, f.type === 'bat' ? y - 8 : y + 5, { anim: 'idle', time: t + f.t, flip: f.wx > 0, flash: f.flash > 0 ? 1 : 0 }); }]); }
+    const p = P.lerp(a), blink = inv > 0 && Math.floor(inv * 16) % 2 === 0;
+    list.push([p.y, () => { drawShadow(w, p.x, p.y + 5, 14); if (!blink) drawSprite(w, S.hero, p.x, p.y + 6, { anim: P.state === 'idle' ? 'idle' : 'run', time: P.stateTime, flip: P.facing.x < -0.1, sx: sq.sx, sy: sq.sy, flash: inv > 0.9 ? 1 : 0 }); }]);
+    list.sort((u, v) => u[0] - v[0]).forEach((e) => e[1]());
+    fx.draw(w, 'normal');
+  });
+  cam.begin(c);
+  for (const d of L.decor) if (d.kind === 'torch') { drawSprite(c, S.flame, d.x, d.y - 9, { anim: 'idle', time: t + d.x * 0.013 }); drawGlow(c, d.x, d.y - 14, 18, '#ff9a3a', 0.6); }
+  for (const g of gems) if (g.alive) { const y = g.y - g.z - 3 + Math.sin(t * 3 + g.x) * 1.5; drawShadow(c, g.x, g.y + 3, 8, 0.3); drawGlow(c, g.x, y, 12, '#8ad8ff', 0.5); drawSprite(c, g.s, g.x, y); }
+  for (const f of foes) if (f.alive && f.type === 'ghost') { const x = f.px + (f.x - f.px) * a, y = f.py + (f.y - f.py) * a + Math.sin(t * 2 + f.t) * 2; drawGlow(c, x, y, 18, '#9ab0ff', 0.35); drawSprite(c, S.ghost, x, y + 6, { anim: 'idle', time: t + f.t, alpha: 0.85, flip: f.wx > 0, flash: f.flash > 0 ? 1 : 0 }); }
+  if (slash > 0) {
+    const p = P.lerp(a), ang = Math.atan2(P.facing.y, P.facing.x), k = 1 - slash / 0.16;
+    c.save(); c.globalCompositeOperation = 'lighter'; c.strokeStyle = `rgba(200,230,255,${0.9 * (1 - k)})`; c.lineWidth = 3 - k * 2; c.lineCap = 'round';
+    c.beginPath(); c.arc(p.x, p.y, 15, ang - 1.3 + k * 0.6, ang + 1.3 * (k * 2 - 1)); c.stroke(); c.restore();
+  }
+  fx.draw(c, 'add');
+  cam.end(c);
+  vignette(c, game, 0.6, '#05030a');
+}
+function drawHud() {
+  hud.hearts(16, 14, hp, 5); hud.counter('gem', gemN, 16, 46);
+  const mw = mini.width, mh = mini.height, x = game.width - mw - 16, y = 14;
+  hud.panel(x - 6, y - 6, mw + 12, mh + 30, { radius: 10 });
+  const c = game.ctx; c.save(); c.globalAlpha = 0.55; c.drawImage(mini, x, y); c.globalAlpha = 1;
+  c.fillStyle = '#5aa8ff'; c.fillRect(x + (L.goal.x / map.tile) * 2 - 2, y + (L.goal.y / map.tile) * 2 - 2, 4, 4);
+  c.fillStyle = '#ff5a6a'; for (const f of foes) if (f.alive) c.fillRect(x + (f.x / map.tile) * 2 - 1, y + (f.y / map.tile) * 2 - 1, 2, 2);
+  c.fillStyle = '#fff'; c.fillRect(x + (P.x / map.tile) * 2 - 2, y + (P.y / map.tile) * 2 - 2, 4, 4); c.restore();
+  hud.text(`FLOOR ${floor}`, x + mw / 2, y + mh + 6, { size: 13, align: 'center', color: 'rgba(255,255,255,0.85)' });
+}
+
+const scenes = createScenes({
+  title: {
+    enter() { build(); },
+    update(dt) { fx.update(dt, map); if ((emberT -= dt) < 0) { emberT = 0.05; const l = rng.pick(L.lights); fx.emit('embers', l.x, l.y - 12); } if (input.pressed('confirm') || input.pressed('action') || input.mouse.pressed) scenes.go('play', true); },
+    render(a) { drawWorld(a); hud.title('THE UNDERCROFT', 'press enter or tap to descend', { color: '#ffb05a' }); hud.text('move: arrows / WASD  ·  attack: X or J  ·  dash: C or shift  ·  esc pause', game.width / 2, game.height - 34, { size: 13, align: 'center', alpha: 0.7 }); },
+  },
+  play: { enter(fresh) { if (fresh !== true) { floor = 1; gemN = 0; build(); } hud.message('THE UNDERCROFT', { time: 2, size: 38, color: '#ffb05a' }); }, update: play, render(a) { drawWorld(a); drawHud(); } },
+  pause: {
+    update() { if (input.pressed('pause')) scenes.pop(); },
+    render() { const c = hud.menu('Paused', ['Resume', 'Restart', 'Quit to title'], input); if (c === 'Resume') scenes.pop(); if (c === 'Restart') scenes.go('play'); if (c === 'Quit to title') scenes.go('title'); },
+  },
+  over: {
+    update(dt) { fx.update(dt, map); if (input.pressed('confirm') || input.mouse.pressed) scenes.go('play'); },
+    render(a) { drawWorld(a); hud.title('YOU FELL', `floor ${floor}  ·  ${gemN} gems  ·  press enter`, { color: '#ff5a6a' }); },
+  },
+}, AUTO ? 'play' : 'title');
+exposeGame({ game, input, seed, state: () => ({ scene: typeof scenes.current === 'function' ? scenes.current() : scenes.current, player: P ? { x: P.x, y: P.y } : null, health: hp, coins: gemN, level: floor, enemies: foes ? foes.filter((e) => e.alive !== false).length : 0 }) });
+if (AUTO) game.advance(Number(q.get('t') || 5));
+</script></body></html>

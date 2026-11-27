@@ -1,0 +1,268 @@
+<!doctype html>
+<!-- A first-person arena shooter: a walled yard of containers, crates and red explosive barrels that chain; waves of rushers (patrolChaseAttack) and gunners (keepDistanceAndShoot) walk a nav grid, take turns to attack and shoot back; hitscan rifle, score with combo, hit juice, sky and post effects.
+     Keys: WASD move (relative to the view), Shift sprint, Space jump, C crouch, mouse looks (click to lock the pointer), click fires, R reloads (inspects the rifle when the magazine is full), Enter restarts the run (any time, and after game over).
+     Wiring order that matters: physics first (await: Rapier loads), then the sky (lights, environment, fog), materials and kit; the arena's collider hints feed BOTH physics (kit.colliderMeshes) and the nav grid, so walls stop bullets, the player and the enemies alike; combat after physics (its rays hit the world colliders).
+     Every frame: input.update, then the gun trigger, then physics.step (it places the camera at the eyes), then the attack directors, waves and enemies (they read the player's new place), then combat.update, then juice.update (shake after the camera is placed), sky, post.render instead of renderer.render. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arena</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, -apple-system, Segoe UI, sans-serif; color: #fff; }
+  canvas { display: block; }
+  .hud { position: fixed; pointer-events: none; text-shadow: 0 1px 3px #000a; }
+  #hp { left: 18px; bottom: 16px; font: 800 26px system-ui; } #hp small { display: block; font: 600 11px system-ui; letter-spacing: .14em; opacity: .75; }
+  #hpbar { width: 220px; height: 7px; background: #0008; border-radius: 4px; overflow: hidden; margin-top: 4px; } #hpbar i { display: block; height: 100%; background: linear-gradient(90deg, #ff5a4a, #7cf08f); }
+  #ammo { right: 18px; bottom: 16px; font: 800 34px system-ui; text-align: right; } #ammo small { display: block; font: 600 11px system-ui; letter-spacing: .14em; opacity: .8; }
+  #top { left: 50%; top: 14px; transform: translateX(-50%); font: 700 14px system-ui; letter-spacing: .12em; text-align: center; }
+  #score { right: 18px; top: 14px; font: 800 24px system-ui; text-align: right; } #score small { font: 700 14px system-ui; color: #ffd23f; margin-left: 6px; }
+  #meter { width: 140px; height: 4px; margin: 5px 0 0 auto; background: #0008; } #meter i { display: block; height: 100%; background: #ffd23f; }
+  #cross { left: 50%; top: 50%; width: 20px; height: 20px; margin: -10px; }
+  #cross:before, #cross:after { content: ''; position: absolute; background: #fff; box-shadow: 0 0 2px #000; } #cross:before { left: 9px; top: 0; width: 2px; height: 20px; } #cross:after { top: 9px; left: 0; height: 2px; width: 20px; }
+  #mark { left: 50%; top: 50%; width: 28px; height: 28px; margin: -14px; border: 2px solid #fff; transform: rotate(45deg) scale(.6); opacity: 0; transition: opacity .12s; }
+  #banner { left: 50%; top: 30%; transform: translateX(-50%); font: 900 44px system-ui; letter-spacing: .3em; opacity: 0; transition: opacity .4s; }
+  .screen { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(#0007, #000d); z-index: 50; text-align: center; }
+  .screen h1 { font-weight: 900; letter-spacing: .25em; margin: 0 0 10px; font-size: 46px; } .screen p { opacity: .8; margin: 0 0 22px; line-height: 1.6; }
+  .screen button { font: 700 18px system-ui; padding: 14px 38px; border: 0; border-radius: 999px; background: #ffd166; color: #222; cursor: pointer; }
+  #over { display: none; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+  "lens-graphics/": "../src/",
+  "@dimforge/rapier3d-compat": "https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js"
+} }
+</script>
+</head>
+<body>
+<div id="start" class="screen"><div><h1>ARENA</h1><p>WASD move · Shift sprint · Space jump · C crouch · mouse aim · click fire · R reload · Enter restart</p><button id="play">Play</button></div></div>
+<div id="over" class="screen"><div><h1>GAME OVER</h1><p id="overText"></p><p>Press Enter to fight again</p></div></div>
+<div id="hp" class="hud"><small>HEALTH</small><span id="hpn">100</span><div id="hpbar"><i id="hpi"></i></div></div>
+<div id="ammo" class="hud"></div><div id="top" class="hud"></div><div id="score" class="hud"></div>
+<div id="cross" class="hud"></div><div id="mark" class="hud"></div><div id="banner" class="hud"></div>
+<script type="module">
+import * as THREE from 'three';
+import { createPhysics } from 'lens-graphics/physics.js';
+import { createSky } from 'lens-graphics/sky.js';
+import { createMaterials } from 'lens-graphics/materials.js';
+import { createKit } from 'lens-graphics/kit.js';
+import { createCombat, WEAPONS } from 'lens-graphics/combat.js';
+import { createNavGrid, createAttackDirector } from 'lens-graphics/nav.js';
+import { patrolChaseAttack, keepDistanceAndShoot, createWaveDirector } from 'lens-graphics/ai.js';
+import { createScore } from 'lens-graphics/gameplay.js';
+import { createJuice } from 'lens-graphics/juice.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createInput, createRng } from 'lens-graphics/game.js';
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+
+const q = new URLSearchParams(location.search);
+const seed = testSeed(11), rng = createRng(seed), random = () => rng.next();
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.toneMappingExposure = 0.82;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.03, 5000); scene.add(camera); // in the scene: the rifle hangs from it
+
+// 1. physics (Rapier loads here), then the sky lights everything, then the materials and the kit that use its environment
+const physics = await createPhysics({ scene });
+const sky = createSky({ renderer, scene, time: 17.0, clouds: 0.35, shadowSize: 56, fogDensity: 0.004 });
+const mats = createMaterials({ renderer });
+const kit = createKit({ renderer, scene, materials: mats, sky });
+
+// 2. the arena: every generator gives collider hints; one list feeds physics and the nav grid
+const floor = new THREE.Mesh(kit.box(80, 1, 80), kit.material('ground')); floor.position.y = -0.5; floor.receiveShadow = true; scene.add(floor); physics.add(floor);
+const R = 24, solids = [];
+const put = (gen) => { gen.object.traverse((m) => { m.castShadow = m.receiveShadow = true; }); scene.add(gen.object); solids.push(...gen.colliders); return gen; };
+put(kit.wall([[-R, -R], [R, -R], [R, R], [-R, R], [-R, -R]], { height: 5, thickness: 1.6 }));
+for (const pts of [[[-4, 7], [4, 7]], [[-4, -7], [4, -7]], [[-15, -1], [-15, 5]], [[15, -5], [15, 1]]]) put(kit.wall(pts, { height: 1.25, thickness: 0.5, crenellations: false, material: 'concrete' }));
+put(kit.props('container', [{ position: [-11, 0, -10], color: 0x8a3020 }, { position: [-11, 2.59, -10], rotation: 0.08, color: 0x24506e }, { position: [11, 0, 10], color: 0x2f5a34 },
+  { position: [0, 0, -17], rotation: Math.PI / 2, color: 0xa86c18 }, { position: [-17, 0, 14], rotation: Math.PI / 2, color: 0x24506e }, { position: [17, 0, -13], rotation: Math.PI / 2, color: 0x8a3020 }]));
+put(kit.props('crate', [{ position: [3, 0, 2] }, { position: [4.1, 0, 2.2], rotation: 0.3 }, { position: [3.5, 1, 2.1], rotation: 0.7, scale: 0.85 }, { position: [-4, 0, -2], rotation: 0.5 },
+  { position: [8, 0, -5] }, { position: [8.2, 0, -3.9], rotation: 0.4, scale: 0.8 }, { position: [-8, 0, 5], rotation: 0.2 }, { position: [19, 0, 4] }, { position: [-20, 0, -4], rotation: 0.6 }, { position: [6, 0, 16], rotation: 1.1 }]));
+put(kit.props('barrel', [{ position: [-12.5, 0, -7.6], color: 0x23466e }, { position: [12.6, 0, 7.5], color: 0x2c5a30 }, { position: [-2, 0, 15], color: 0x23466e }]));
+physics.add(kit.colliderMeshes(solids));
+// the same hints as plane shapes: a rotated box becomes its axis-aligned bounds, a cylinder a circle
+const toPlane = (c) => {
+  const [x, , z] = c.position; if (c.type !== 'box') return { x, y: z, r: c.radius };
+  const a = c.rotation || 0, hx = (Math.abs(Math.cos(a)) * c.size[0] + Math.abs(Math.sin(a)) * c.size[2]) / 2, hz = (Math.abs(Math.sin(a)) * c.size[0] + Math.abs(Math.cos(a)) * c.size[2]) / 2;
+  return { minX: x - hx, minY: z - hz, maxX: x + hx, maxY: z + hz };
+};
+const grid = createNavGrid({ width: 2 * R, height: 2 * R, origin: { x: -R, y: -R }, colliders: solids.map(toPlane), agentRadius: 0.3 });
+
+// 3. combat, then the explosive barrels (dynamic bodies; one blast sets off its neighbours)
+const juice = createJuice({ camera });
+const combat = createCombat({ scene, camera, physics, damageNumbers: false, shake: (a) => juice.shake.add(a * 0.6) });
+const barrelGeo = kit.lathe([[0, 0], [0.3, 0], [0.31, 0.04], [0.31, 0.3], [0.33, 0.32], [0.31, 0.34], [0.31, 0.56], [0.33, 0.58], [0.31, 0.6], [0.31, 0.86], [0.28, 0.9], [0, 0.9]]);
+barrelGeo.translate(0, -0.45, 0); // centred: the cylinder collider is centred on the mesh
+const BARRELS = [[-9, -7.6], [-9.7, -7.1], [-8.6, -6.9], [9.6, 7.4], [10.2, 7.9], [2.2, -14], [2.9, -14.4], [-14, 10], [14.4, -9], [-3, 4.6]];
+const barrels = BARRELS.map(([x, z]) => ({ x, z, e: null }));
+function placeBarrel(b) {
+  const m = new THREE.Mesh(barrelGeo, kit.material('metal_red')); m.position.set(b.x, 0.45, b.z); m.castShadow = m.receiveShadow = true; scene.add(m);
+  b.e = combat.addDestructible(m, { health: 20, pieces: 2, explode: { radius: 5, damage: 110, impulse: 12, delay: 0.18 }, body: physics.add(m, { type: 'dynamic', shape: 'cylinder', density: 0.6 }) });
+}
+barrels.forEach(placeBarrel);
+
+// 4. the player: fps controller, an invisible capsule that enemy shots and blasts hit, the rifle from WEAPONS with a model on the camera
+const input = createInput({ bindings: { fire: ['Mouse0', 'PadR'], reload: ['KeyR', 'PadX'], restart: ['Enter', 'PadStart'] } });
+const SPAWN = [0, 0, 19];
+const player = physics.character({ preset: 'fps', position: SPAWN, camera, input, dom: renderer.domElement });
+const pbody = new THREE.Mesh(new THREE.CapsuleGeometry(0.35, 1.1, 4, 8), new THREE.MeshBasicMaterial({ visible: false })); scene.add(pbody);
+const me = combat.addEntity(pbody, { health: 100, team: 'player', controller: player, onDeath: () => gameOver() });
+// plain materials on the rifle: the lens layer is computed in world space (dirt, variation) and would swim on a model that moves with the camera
+const rifle = new THREE.Group(); rifle.scale.setScalar(0.8); camera.add(rifle);
+const gunMats = { metal: new THREE.MeshStandardMaterial({ color: 0x1c1e21, metalness: 0.45, roughness: 0.5 }), polymer: new THREE.MeshStandardMaterial({ color: 0x101113, roughness: 0.75 }), steel: new THREE.MeshStandardMaterial({ color: 0x8a8d92, metalness: 1, roughness: 0.3 }) };
+for (const m of Object.values(gunMats)) m.envMapIntensity = 0.35; // close to the eye the sky's reflection would wash the rifle out
+const vmPart = (geo, key, x, y, z) => { const m = new THREE.Mesh(geo, gunMats[key]); m.position.set(x, y, z); rifle.add(m); return m; };
+vmPart(kit.roundedBox(0.07, 0.1, 0.46, 0.012), 'metal', 0, 0, 0);
+vmPart(new THREE.CylinderGeometry(0.013, 0.013, 0.3, 10).rotateX(Math.PI / 2), 'steel', 0, 0.015, -0.37);
+vmPart(kit.box(0.045, 0.15, 0.08).rotateX(0.25), 'polymer', 0, -0.1, -0.05);
+vmPart(kit.roundedBox(0.055, 0.11, 0.2, 0.01), 'polymer', 0, -0.02, 0.3);
+vmPart(kit.roundedBox(0.04, 0.045, 0.12, 0.008), 'polymer', 0, 0.075, -0.02);
+const dot = new THREE.Mesh(new THREE.SphereGeometry(0.006, 8, 6), new THREE.MeshBasicMaterial({ color: new THREE.Color(8, 0.4, 0.2) })); dot.position.set(0, 0.075, -0.083); rifle.add(dot);
+const muzzle = new THREE.Object3D(); muzzle.position.set(0, 0.015, -0.53); rifle.add(muzzle);
+const gun = combat.weapon('rifle', { owner: me, recoilTarget: player, muzzle });
+const vm = { kick: 0, inspect: 0, bob: 0 };
+combat.on('fire', (ev) => { if (ev.weapon === gun) { vm.kick = 1; for (const e of enemies) e.brain.perception.noise(target, 1.2); } }); // gunfire carries across the yard
+
+// 5. enemies: data per type, one brain each, two attack directors (two rushers strike at once, two gunners fire at once; the rest circle and wait)
+const target = { x: 0, y: 0, vx: 0, vy: 0, noise: 0.4, dead: false }; // the player on the plane, the one object the brains and directors track
+const melee = createAttackDirector({ maxAttackers: 2, attackRange: 1.6, waitRadius: 4.5 });
+const shooters = createAttackDirector({ maxAttackers: 2, attackRange: 9, holdTime: 3 });
+const perception = { fov: Math.PI * 2, sightRange: 45, hearRange: 30, memory: 10 };
+const TYPES = {
+  rusher: { health: 60, speed: 4.3, color: 0x8e2a1c, brain: (p) => patrolChaseAttack({ grid, director: melee, patrol: [p, { x: target.x, y: target.y }], attackRange: 1.6, attackInterval: 1.1, perception, random }) },
+  gunner: { health: 80, speed: 3.2, color: 0x2e4a3a, brain: () => keepDistanceAndShoot({ grid, min: 6, max: 13, fireRange: 22, fireInterval: 0.9, perception, random }) },
+};
+const ENEMY_RIFLE = { ...WEAPONS.rifle, damage: 5, spread: 4, bloom: 0, recoil: [[0, 0]], mag: Infinity, auto: false, color: [9, 1.6, 0.8] };
+const visorMat = new THREE.MeshStandardMaterial({ color: 0x110000, emissive: 0xff3a1a, emissiveIntensity: 4 });
+const torsoGeo = new THREE.CapsuleGeometry(0.27, 0.5, 4, 14), legGeo = new THREE.CapsuleGeometry(0.11, 0.6, 4, 8), headGeo = new THREE.SphereGeometry(0.19, 20, 14);
+const visorGeo = new THREE.BoxGeometry(0.1, 0.07, 0.3), gunGeo = kit.box(0.5, 0.08, 0.08);
+const enemies = [];
+const _o = new THREE.Vector3(), _d = new THREE.Vector3();
+function spawnEnemy(type, p, wave) {
+  const T = TYPES[type], body = mats.get('metal_painted', { mapping: 'object', color: T.color, wear: 0.5, edgeWear: 0.6 });
+  const group = new THREE.Group(), pivot = new THREE.Group(); group.position.set(p.x, 0, p.y); group.add(pivot); scene.add(group);
+  const part = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; pivot.add(m); return m; };
+  part(legGeo, body, 0, 0.42, 0.13); part(legGeo, body, 0, 0.42, -0.13); part(torsoGeo, body, 0, 1.1, 0);
+  const head = part(headGeo, kit.material('hull_dark'), 0, 1.68, 0); part(visorGeo, visorMat, 0.14, 1.69, 0);
+  if (type === 'gunner') part(gunGeo, kit.material('metal_dark'), 0.3, 1.15, 0.22);
+  const gm = new THREE.Object3D(); gm.position.set(0.56, 1.17, 0.22); pivot.add(gm);
+  const e = { type, x: p.x, y: p.y, vx: 0, vy: 0, facing: Math.atan2(target.y - p.y, target.x - p.x), hp: 1, maxHp: 1, speed: T.speed, group, pivot, brain: T.brain(p), dead: 0, step: 0 };
+  group.updateMatrixWorld(true);
+  e.entity = combat.addEntity(group, { health: T.health * (1 + 0.12 * (wave - 1)), team: 'enemy', zones: [{ name: 'head', mult: 2, object: head }], onDeath: (en, ev) => killed(e, ev) });
+  if (type === 'gunner') e.gun = combat.weapon(ENEMY_RIFLE, { owner: e.entity, muzzle: gm, aim: () => {
+    _o.set(e.x, 1.45, e.y); _d.set(player.position.x, player.position.y + 1.1, player.position.z).sub(_o).normalize(); return { origin: _o, dir: _d }; } });
+  // they arrive knowing where the player stood (a wave hunts you); after that they go by sight and by the sound of the rifle
+  Object.assign(e.brain.perception, { alert: 1, level: 'alert', lastSeen: { x: target.x, y: target.y, vx: 0, vy: 0, time: 0 }, timeSinceSeen: 0 });
+  enemies.push(e);
+}
+function killed(e, ev) {
+  e.dead = 0.001; e.brain.release(e); shooters.leave(e); e.gun?.dispose(); waves.killed();
+  score.add(ev.zone === 'head' ? 150 : 100); juice.hit({ shake: 0.12 });
+}
+function despawn(e) { if (e.entity.alive) { e.brain.release(e); shooters.leave(e); e.gun?.dispose(); } e.entity.remove(); scene.remove(e.group); }
+function stepEnemy(e, dt) {
+  if (e.dead) { e.dead += dt; e.pivot.rotation.z = -Math.min(1, e.dead * 3) * Math.PI / 2 * 0.95; e.pivot.position.y = -Math.min(1, e.dead * 3) * 0.25; return; }
+  e.hp = e.entity.health; e.maxHp = e.entity.maxHealth;
+  const it = e.brain.update(dt, e, { target, lineOfSight: (a, b) => grid.lineOfSight(a, b) });
+  let dx = 0, dy = 0;
+  if (it.moveTo) { dx = it.moveTo.x - e.x; dy = it.moveTo.y - e.y; const l = Math.hypot(dx, dy), s = e.speed * it.speed * Math.min(1, l / 0.4); if (l > 1e-4) { dx = dx / l * s; dy = dy / l * s; } }
+  for (const o of [...enemies, target]) { if (o === e || o.dead) continue; const ox = e.x - o.x, oy = e.y - o.y, d = Math.hypot(ox, oy); if (d < 0.9 && d > 1e-4) { dx += ox / d * (0.9 - d) * 6; dy += oy / d * (0.9 - d) * 6; } }
+  e.vx += (dx - e.vx) * Math.min(1, 10 * dt); e.vy += (dy - e.vy) * Math.min(1, 10 * dt);
+  let nx = e.x + e.vx * dt, ny = e.y + e.vy * dt; // slide along blocked cells, one axis at a time
+  if (grid.isBlocked({ x: nx + Math.sign(e.vx) * 0.3, y: e.y })) { nx = e.x; e.vx = 0; }
+  if (grid.isBlocked({ x: nx, y: ny + Math.sign(e.vy) * 0.3 })) { ny = e.y; e.vy = 0; }
+  e.x = nx; e.y = ny;
+  const f = it.face || (Math.hypot(e.vx, e.vy) > 0.2 ? { x: e.x + e.vx, y: e.y + e.vy } : null);
+  if (f) { let a = Math.atan2(f.y - e.y, f.x - e.x) - e.facing; a = Math.atan2(Math.sin(a), Math.cos(a)); e.facing += Math.sign(a) * Math.min(Math.abs(a), 8 * dt); }
+  if (e.gun) { if (e.brain.perception.sees) shooters.join(e, target); else shooters.leave(e); if (it.fire && shooters.role(e) === 'attack') e.gun.fire(); }
+  if (it.attack && Math.hypot(target.x - e.x, target.y - e.y) < 1.9) me.damage(7, { source: e.entity, type: 'melee', dir: new THREE.Vector3(target.x - e.x, 0, target.y - e.y).normalize() });
+  e.step += Math.hypot(e.vx, e.vy) * dt * 3;
+  e.group.position.set(e.x, Math.abs(Math.sin(e.step)) * 0.06, e.y); e.group.rotation.y = -e.facing; e.pivot.rotation.z = Math.sin(e.step) * 0.05;
+}
+
+// 6. waves, score, feedback
+const SPAWNS = [[-20, -20], [0, -21], [20, -20], [21, 0], [20, 20], [-20, 20], [-21, 0], [-9, -21], [9, -21]].map(([x, y]) => grid.center(grid.nearestWalkable({ x, y })));
+const makeWaves = () => createWaveDirector({ spawnPoints: SPAWNS, player: () => target, visible: (p) => grid.lineOfSight(target, p), minDistance: 10, spawn: spawnEnemy, restTime: 5, random,
+  waves: [{ enemies: { rusher: 3, gunner: 2 }, spawnEvery: 1.6, maxAlive: 5 }, { enemies: { rusher: 4, gunner: 4 }, spawnEvery: 1.3, maxAlive: 6 }, { enemies: { rusher: 6, gunner: 5 }, spawnEvery: 1.1, maxAlive: 8 }] });
+let waves = makeWaves();
+const score = createScore();
+const mark = document.getElementById('mark');
+let hurtT = 99;
+combat.on('hit', (ev) => {
+  if (ev.entity === me) { hurtT = 0; juice.screen.vignette('#d0102a', 0.5, Math.min(1, 0.4 + ev.amount / 25)); juice.shake.add(0.18 + ev.amount / 60); waves.stress(ev.amount / 100); return; }
+  if (ev.source !== me || ev.entity.destructible) return;
+  score.add(10);
+  juice.hit({ flash: ev.entity.object, number: [String(Math.round(ev.amount)), ev.point], numberOpts: { crit: ev.crit }, shake: 0.04 });
+  mark.style.opacity = 1; mark.style.borderColor = ev.crit ? '#ffd23f' : '#fff'; setTimeout(() => (mark.style.opacity = 0), 90);
+});
+
+// 7. the run: title -> play -> over, Enter restarts
+let mode = q.has('play') ? 'play' : 'title', playT = 0, shownWave = 0;
+const $ = (id) => document.getElementById(id);
+$('play').onclick = () => { $('start').remove(); mode = 'play'; renderer.domElement.requestPointerLock?.()?.catch?.(() => {}); };
+if (mode === 'play') $('start').remove(); // ?play=1 starts in the game (screenshots, tests)
+function gameOver() { mode = 'over'; target.dead = true; $('over').style.display = 'grid'; $('overText').textContent = `Wave ${waves.wave} · score ${score.score} · best combo ${score.maxCombo}`; document.exitPointerLock?.(); }
+function restart() {
+  for (const e of enemies) despawn(e); enemies.length = 0;
+  waves = makeWaves(); score.reset(); me.revive(); target.dead = false; playT = 0; shownWave = 0;
+  player.teleport(SPAWN); player.yaw = 0; player.pitch = 0; gun.ammo = gun.def.mag; gun.state = 'ready';
+  for (const b of barrels) if (!b.e.alive) placeBarrel(b);
+  $('over').style.display = 'none'; $('start')?.remove(); mode = 'play';
+}
+function banner(text) { const b = $('banner'); b.textContent = text; b.style.opacity = 1; clearTimeout(banner.t); banner.t = setTimeout(() => (b.style.opacity = 0), 1600); }
+
+function tick(dt) {
+  input.update();
+  if (input.pressed('restart')) restart();
+  if (mode === 'play') {
+    gun.trigger(input.down('fire'));
+    if (input.pressed('reload') && !gun.reload()) vm.inspect = 1; // a full magazine: turn the rifle over and look at it
+    physics.step(dt);
+    pbody.position.set(player.position.x, player.position.y + 0.9, player.position.z);
+    Object.assign(target, { x: player.position.x, y: player.position.z, vx: player.velocity.x, vy: player.velocity.z });
+    melee.update(dt); shooters.update(dt); if (playT > 3) waves.update(dt); // 3 s to get ready before wave 1
+    for (const e of [...enemies]) { stepEnemy(e, dt); if (e.dead > 3) { despawn(e); enemies.splice(enemies.indexOf(e), 1); } }
+    score.update(dt);
+    if ((hurtT += dt) > 5) me.heal(7 * dt); // out of fire for 5 s: health comes back
+    if (waves.wave !== shownWave && waves.state === 'build') { shownWave = waves.wave; banner(`WAVE ${shownWave}`); }
+    playT += dt;
+  } else if (mode === 'title') physics.step(dt);
+  combat.update(dt, camera);
+  // the rifle: bob with speed (unset until the first fixed physics step), kick on each shot, dip while reloading, roll over when inspected
+  const sp = Math.min(1, player.speed / 7); vm.bob += dt * (4 + sp * 6) * sp; vm.kick *= Math.exp(-dt * 14); vm.inspect = Math.max(0, vm.inspect - dt / 1.3);
+  const dip = gun.state === 'reloading' ? 1 : 0, ins = Math.sin(vm.inspect * Math.PI);
+  rifle.position.set(0.15 + Math.cos(vm.bob) * 0.01 * sp, -0.15 - Math.abs(Math.sin(vm.bob)) * 0.012 * sp - dip * 0.08 + ins * 0.03, -0.38 + vm.kick * 0.045);
+  rifle.rotation.set(vm.kick * 0.06 + dip * 0.5, ins * 0.5, ins * 0.9);
+}
+
+const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic' });
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+const alive = () => enemies.filter((e) => !e.dead).length;
+const hook = exposeGame({ seed, input, step: (n, dt) => tick(dt),
+  state: () => ({ scene: mode, health: Math.round(me.health), maxHealth: 100, ammo: gun.ammo, reloading: gun.state === 'reloading', wave: waves.wave, score: score.score, combo: score.combo,
+    multiplier: score.multiplier, enemies: alive(), player: player.position, time: playT, over: mode === 'over',
+    nearest: enemies.filter((e) => !e.dead).map((e) => ({ x: e.x, y: 1.2, z: e.y, d: Math.hypot(e.x - target.x, e.y - target.y) })).sort((a, b) => a.d - b.d)[0] || null }),
+  actions: { restart, start: () => $('play')?.click(),
+    aim: (x, y, z) => { const ex = player.position.x, ey = player.position.y + player.eye, ez = player.position.z; player.yaw = Math.atan2(-(x - ex), -(z - ez)); player.pitch = Math.atan2(y - ey, Math.hypot(x - ex, z - ez)); } } });
+
+const hpn = $('hpn'), hpi = $('hpi'), ammoEl = $('ammo'), topEl = $('top'), scoreEl = $('score');
+let last = performance.now(); window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min((now - last) / 1000, 1 / 20); last = now;
+  if (!hook.paused) tick(dt);
+  juice.update(); sky.update(dt, camera); kit.update(dt);
+  post.render(dt);
+  hpn.textContent = Math.ceil(me.health); hpi.style.width = me.health + '%';
+  ammoEl.innerHTML = `${gun.ammo}<span style="opacity:.5;font-size:20px"> / &infin;</span><small>${gun.state === 'reloading' ? 'RELOADING' : 'RIFLE'}</small>`;
+  topEl.textContent = waves.wave ? `WAVE ${waves.wave} · ${alive() + waves.remaining} LEFT` : 'GET READY';
+  scoreEl.innerHTML = `${score.score}<small>x${score.multiplier}</small><div id="meter"><i style="width:${score.meter * 100}%"></i></div>`;
+  window.__frames++;
+});
+</script>
+</body>
+</html>

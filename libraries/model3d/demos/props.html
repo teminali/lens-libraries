@@ -1,0 +1,70 @@
+<!doctype html><html><head><meta charset="utf-8"><title>model3d: made models</title>
+<style>body{margin:0;overflow:hidden;background:#9fb4c8;font:13px system-ui;color:#fff}#hud{position:fixed;left:10px;top:8px;text-shadow:0 1px 2px #000}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../../graphics/src/"}}</script>
+</head><body><div id="hud"></div><script type="module">
+// Models made by make3d.mjs from pictures (assets/), standing on the ground with their colliders (orange; a tree's leaves green, not colliding):
+// the crate is picked up and thrown and lands, the chair is pushed, the rigged wolf and the rigged person walk.
+// ?models=crate,chair,...  ?view=all|walk|throw|person  ?t=<seconds simulated before the first frame (screenshots)>  ?colliders=0
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createCollisionWorld } from 'lens-graphics/collide.js';
+import { createProp } from '../src/prop.js';
+const q = new URLSearchParams(location.search), view = q.get('view') || 'all', T0 = +(q.get('t') || 0);
+const names = (q.get('models') || 'crate,chair,house,tree,car,jeep,wolf,human').split(',');
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+renderer.shadowMap.enabled = true; renderer.toneMapping = THREE.ACESFilmicToneMapping; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x9fb4c8); scene.fog = new THREE.Fog(0x9fb4c8, 40, 90);
+scene.add(new THREE.HemisphereLight(0xdfefff, 0x4a4030, 1.3));
+const sun = new THREE.DirectionalLight(0xfff2dd, 2.4); sun.position.set(12, 20, 10); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20, far: 60 }); scene.add(sun);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: 0x6d7f52, roughness: 1 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const grid = new THREE.GridHelper(60, 60, 0x445533, 0x5b6b45); grid.position.y = 0.002; scene.add(grid);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 300); camera.position.set(0, 9, 19);
+const controls = new OrbitControls(camera, renderer.domElement); controls.target.set(0, 1, 0);
+const world = createCollisionWorld({ heightAt: () => 0 });
+// layout: a row of things on the ground, the walkers in front
+const spots = { crate: [-3, 0, 4], chair: [-1, 0, 5], house: [-9, 0, -6], tree: [9, 0, -5], car: [3.5, 0, -3], jeep: [-3.5, 0, -3], wolf: [4, 0, 4], human: [0, 0, 2] };
+const props = {}, errors = [];
+for (const n of names) {
+  try { props[n] = await createProp({ scene, url: `assets/${n}.glb`, world, position: spots[n] || [0, 0, 0], showColliders: q.get('colliders') !== '0' }); }
+  catch (e) { errors.push(`${n}: ${e.message}`); console.error(e); }
+}
+const hand = new THREE.Object3D(); hand.position.set(-3, 1.6, 7); scene.add(hand);   // a stand-in for the player's camera
+const log = [];
+let time = 0;
+function step(dt) {
+  time += dt;
+  const crate = props.crate, chair = props.chair;
+  if (crate) {
+    if (time > 0.8 && !crate.tried) { crate.tried = true; log.push(crate.interact(hand)); }   // light enough: 'pickUp'
+    if (crate.held) hand.rotation.y = Math.sin(time * 2) * 0.2;
+    if (time > 1.6 && crate.held) { crate.throw(new THREE.Vector3(0.6, 0, -1), 7); log.push('throw'); }
+    crate.update(dt);
+  }
+  if (chair) { if (time > 0.5 && !chair.pushed) { chair.push(new THREE.Vector3(1, 0, 0), chair.mass * 2.2); chair.pushed = true; log.push('push chair'); } chair.update(dt); }
+  for (const [n, r, w] of [['wolf', 2.2, 0.55], ['human', 1.6, -0.5]]) {
+    const p = props[n]; if (!p?.body) continue;
+    const a = time * w, c = spots[n];
+    p.object.position.set(c[0] + Math.cos(a) * r, 0, c[2] + Math.sin(a) * r);
+    p.object.rotation.y = Math.atan2(-Math.sin(a) * Math.sign(w), Math.cos(a) * Math.sign(w));
+    p.body.update(dt, { lookAt: n === 'human' ? camera.position : null });
+    if (n === 'human') p.body.mouth(0.5 + 0.5 * Math.sin(time * 9));
+  }
+}
+for (let t = 0; t < T0; t += 1 / 60) step(1 / 60);
+function aim() {
+  if (view === 'walk' && props.wolf) { const o = props.wolf.object.position; camera.position.set(o.x + 2.6, 1.3, o.z + 2.6); controls.target.set(o.x, 0.45, o.z); }
+  if (view === 'person' && props.human) { const o = props.human.object.position; camera.position.set(o.x + 0.8, 1.6, o.z + 3.4); controls.target.set(o.x, 1.0, o.z); }
+  if (view === 'throw' && props.crate) { controls.target.set(-2, 0.8, 2); camera.position.set(4, 4, 10); }
+}
+const clock = new THREE.Clock(); window.__frames = 0;
+window.state = () => ({ time, errors, log, crate: props.crate && { pos: props.crate.object.position.toArray().map((v) => +v.toFixed(2)), held: Boolean(props.crate.held) },
+  chair: props.chair && props.chair.object.position.toArray().map((v) => +v.toFixed(2)), loaded: Object.keys(props),
+  info: Object.fromEntries(Object.entries(props).map(([n, p]) => [n, { size: p.info.size, mass: p.info.mass, colliders: p.info.colliders.length, rig: p.info.rig?.plan || null, bones: p.body ? Object.keys(p.body.bones || {}).length : 0 }])) });
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05); if (!q.get('t')) step(dt);
+  aim(); controls.update(); renderer.render(scene, camera); window.__frames++;
+  document.getElementById('hud').textContent = `${Object.keys(props).length} made models · ${log.join(' → ')}${errors.length ? ' · ERRORS ' + errors.join('; ') : ''}`;
+});
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+</script></body></html>

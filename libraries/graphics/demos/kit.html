@@ -1,0 +1,81 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics kit</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#l{position:fixed;left:10px;top:8px;color:#fff;font:12px/1.4 system-ui;opacity:.75;text-shadow:0 1px 2px #000}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="l"></div><script type="module">
+// ?shot=street|greeble|props|coast|aerial  ?t=18.45 (hours)  ?roads=grid|organic  ?wet=1 ?snow=1  ?post=0  ?res=512
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createMaterials } from 'lens-graphics/materials.js';
+import { createKit } from 'lens-graphics/kit.js';
+const q = new URLSearchParams(location.search);
+const shot = q.get('shot') || 'street';
+const renderer = new THREE.WebGLRenderer({ antialias: q.get('post') === '0' }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.75; renderer.info.autoReset = false;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(shot === 'greeble' ? 40 : 55, innerWidth / innerHeight, 0.05, 8000);
+const defaultT = { street: 18.15, greeble: 16.2, props: 18.1, coast: 18.2, aerial: 18.1 }[shot] ?? 18.45;
+const target = new THREE.Object3D(); scene.add(target);
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || defaultT), clouds: 0.4, shadowSize: shot === 'greeble' ? 8 : 60, shadowTarget: target, fogDensity: 0.0009 });
+const mats = createMaterials({ renderer, ...(q.get('res') ? { resolution: Number(q.get('res')) } : {}) });
+mats.weather(null, { wet: Number(q.get('wet') || 0), snow: Number(q.get('snow') || 0) });
+const kit = createKit({ renderer, scene, materials: mats, sky });
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+
+if (shot === 'greeble') {
+  // a hard-surface machine: panelled hull, bevelled side plates, pipes, greebles, edge trims, on a concrete pad
+  const pad = new THREE.Mesh(kit.box(12, 0.3, 12), kit.material('concrete')); pad.position.y = -0.15; pad.receiveShadow = true; scene.add(pad);
+  const hull = new THREE.Mesh(kit.roundedBox(2.6, 1.3, 1.6, 0.07, 4), kit.material('hull')); hull.position.set(0, 0.95, 0); hull.castShadow = hull.receiveShadow = true; scene.add(hull);
+  kit.panelLines(hull, { size: 0.45 });
+  hull.add(kit.greebles(hull, { density: 28, size: 0.11, seed: 4, normalFilter: (n) => n.y > -0.3 }).object);
+  const top = new THREE.Mesh(kit.roundedBox(1.2, 0.35, 1.0, 0.05, 3), kit.material('hull_dark')); top.position.set(-0.45, 1.78, 0); top.castShadow = true; scene.add(top);
+  top.add(kit.greebles(top, { density: 40, size: 0.08, kinds: ['bolt', 'vent', 'port'], seed: 2, normalFilter: (n) => n.y > 0.5 }).object);
+  const plate = new THREE.Mesh(kit.extrude([[-0.9, -0.4], [0.7, -0.4], [0.9, -0.2], [0.9, 0.4], [-0.6, 0.4], [-0.9, 0.1]], { depth: 0.06, bevel: 0.015 }), kit.material('hull_dark'));
+  plate.position.set(0, 0.95, 0.8); plate.castShadow = true; scene.add(plate);
+  const frame = new THREE.Mesh(kit.box(0.5, 1.6, 0.5), kit.material('metal_dark')); frame.position.set(1.75, 0.8, -0.3); frame.castShadow = true; scene.add(frame); frame.add(kit.trim(frame, { width: 0.03 }).object);
+  frame.add(kit.greebles(frame, { density: 30, size: 0.09, kinds: ['bolt', 'vent', 'plate'], seed: 6 }).object);
+  for (const [z, r] of [[0.35, 0.07], [0.15, 0.05], [-0.1, 0.06]]) { const p = new THREE.Mesh(kit.pipe([V(1.3, 0.6 + z, z), V(1.55, 0.7 + z, z), V(1.55, 1.7, z * 0.5), V(1.0, 2.0, z * 0.4 - 0.2)], { radius: r }), kit.material(r > 0.06 ? 'steel' : 'rubber')); p.castShadow = true; scene.add(p); }
+  const tank = new THREE.Mesh(kit.lathe([[0, 0], [0.25, 0], [0.32, 0.05], [0.32, 0.9], [0.25, 1.0], [0.08, 1.05], [0.08, 1.12], [0, 1.12]], { segments: 40 }), kit.material('metal_red')); tank.rotation.z = Math.PI / 2; tank.position.set(-1.2, 0.35, 1.05); tank.castShadow = true; scene.add(tank);
+  const barrels = kit.props('barrel', [{ position: [-2.2, 0, -0.6], color: 0x2a4a7a }, { position: [-2.4, 0, 0.1], color: 0x8a2a1a, rotation: 1 }]); scene.add(barrels.object);
+  camera.position.set(2.6, 2.2, 3.4); camera.lookAt(0, 1.0, 0); target.position.set(0, 1, 0);
+} else {
+  // a dusk town: grid or organic streets, buildings in four styles with lit windows, lamps, cars, yards
+  const camPos = { street: V(-22.6, 1.75, 14), props: V(-17.4, 1.7, 2.5), coast: V(-58, -6.5, -178), aerial: V(60, 70, 90) }[shot] || V(-22.6, 1.75, 14);
+  const look = { street: V(-25, 4.5, -40), props: V(-21.5, 0.8, -6), coast: V(-14, -1, -118), aerial: V(-10, 0, -20) }[shot] || V(-25, 4.5, -40);
+  const town = kit.town({ area: 150, roads: q.get('roads') || 'grid', density: 0.8, seed: Number(q.get('seed') || 3), focus: camPos.clone().lerp(look, 0.2), maxLights: Number(q.get('lights') ?? 8) });
+  scene.add(town.object);
+  // the street corner by the camera: a yard of props
+  const props = (k, l) => scene.add(kit.props(k, l).object);
+  props('barrel', [{ position: [-18.0, 0.16, -4.5], color: 0x23466e }, { position: [-17.5, 0.16, -4.0], color: 0x7a2416, rotation: 2 }, { position: [-18.1, 0.16, -3.6], color: 0x2c5a30 }]);
+  props('crate', [{ position: [-17.7, 0.16, -6.0], rotation: 0.3 }, { position: [-17.7, 1.16, -5.9], rotation: 0.6, scale: 0.8 }, { position: [-18.6, 0.16, -6.9], rotation: 1.2, scale: 0.9 }]);
+  props('bollard', [{ position: [-19.2, 0.16, 6] }, { position: [-19.2, 0.16, 8] }, { position: [-19.2, 0.16, 10] }]);
+  const fence = kit.fence([[-16, -12], [-16, -20]], { style: 'iron', height: 1.4 }); fence.object.position.y = 0.16; scene.add(fence.object);
+  // the coast past the town's edge: a cliff, boulders, a lighthouse, a pier and a buoy
+  const cliff = kit.cliff({ width: 200, height: 12.5, depth: 30, seed: 5 }); cliff.object.position.set(0, -12.5, -112); cliff.object.rotation.y = Math.PI; scene.add(cliff.object);
+  const SEA = -10; try { const { createOcean } = await import('lens-graphics/ocean.js'); const ocean = createOcean({ renderer, scene, sky, level: SEA, waveHeight: 0.9 }); window.__ocean = ocean; } catch (e) { console.warn('ocean.js not available', e.message); }
+  const rocks = kit.rocks({ count: 45, area: [80, 10], size: [0.6, 3.4], seed: 7 }); rocks.object.position.set(-20, SEA - 0.4, -133); scene.add(rocks.object);
+  const lh = kit.lighthouse({ height: 20 }); lh.object.position.set(-6, 0, -117); scene.add(lh.object);
+  const pier = kit.pier({ length: 26 }); pier.object.position.set(-36, SEA, -126); pier.object.rotation.y = Math.PI; scene.add(pier.object);
+  const buoy = kit.buoy({ y: SEA + 0.1 }); buoy.object.position.set(-46, SEA, -162); scene.add(buoy.object);
+  const tower = kit.tower({ height: 34 }); tower.object.position.set(55, 0, -70); scene.add(tower.object);
+  const tank = kit.tank({ radius: 5, height: 9 }); tank.object.position.set(70, 0, 30); scene.add(tank.object);
+  const scaf = kit.scaffold({ width: 10, height: 8 }); scaf.object.position.set(30, 0.16, 60); scene.add(scaf.object);
+  const gantry = kit.gantry({ span: 22, height: 13 }); gantry.object.position.set(62, 0, 62); scene.add(gantry.object);
+  const wall = kit.wall([[90, -60], [90, 0], [90, 60]], { height: 7, gate: 0 }); scene.add(wall.object);
+  camera.position.copy(camPos); camera.lookAt(look); target.position.copy(camPos).lerp(look, 0.25); target.position.y = 0;
+  window.__colliders = town.colliders.length + cliff.colliders.length + rocks.colliders.length;
+}
+window.__scene = scene; window.__renderer = renderer;
+let post = null;
+if (q.get('post') !== '0') { try { const { createPost } = await import('lens-graphics/post.js'); post = createPost({ renderer, scene, camera, sky, preset: 'cinematic', quality: q.get('q') || 'auto' }); } catch (e) { console.warn('post.js not available', e.message); } }
+const label = document.getElementById('l');
+let last = performance.now(); window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
+  renderer.info.reset();
+  sky.update(dt, camera); kit.update(dt); if (window.__ocean) window.__ocean.update(dt, camera);
+  if (post) post.render(dt); else renderer.render(scene, camera);
+  window.__calls = renderer.info.render.calls; window.__tris = renderer.info.render.triangles;
+  label.textContent = `kit: ${shot} / draw calls ${renderer.info.render.calls} / ${(renderer.info.render.triangles / 1000).toFixed(0)}k tris / night ${kit.night.toFixed(2)}`;
+  window.__frames++;
+});
+</script></body></html>

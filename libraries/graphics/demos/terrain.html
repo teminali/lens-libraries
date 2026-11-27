@@ -1,0 +1,59 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics terrain</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#info{position:fixed;left:10px;bottom:8px;font:12px system-ui;color:#fff8;pointer-events:none}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="info">?t= hour, ?preset=island|mountains|hills|canyon, ?seed=, ?fly=1</div><script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+const q = new URLSearchParams(location.search);
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.5, 30000);
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 10) });
+const preset = q.get('preset') || 'island';
+const terrain = createTerrain({ renderer, scene, preset, seed: q.get('seed') || 7 });
+
+// find a view: of the ten highest sea cliffs, the one whose face (and the sea beyond) a hill 300-1200 m away can see
+const S = terrain.size, sea = terrain.seaLevel, cliffs = [];
+const sees = (x, y, z, X, Y, Z) => { for (let k = 1; k < 48; k++) { const f = k / 48; if (terrain.heightAt(x + (X - x) * f, z + (Z - z) * f) > y + (Y - y) * f - 0.5) return false; } return true; };
+for (let a = 0; a < Math.PI * 2; a += Math.PI / 64) {
+  const dx = Math.cos(a), dz = Math.sin(a); let land = false;
+  for (let r = 0; r < S * 0.7; r += 8) {
+    const h = terrain.heightAt(dx * r, dz * r); if (h > sea + 3) land = true;
+    if (land && h < sea) { let top = 0; for (let k = 8; k <= 40; k += 8) top = Math.max(top, terrain.heightAt(dx * (r - k), dz * (r - k))); cliffs.push({ top, x: dx * r, z: dz * r, dx, dz }); break; }
+  }
+}
+cliffs.sort((p, c) => c.top - p.top);
+let view = null;
+for (const c of cliffs.slice(0, 10)) {
+  const face = []; for (const fr of [0.3, 0.6, 0.85]) for (let k = 0; k < 60; k += 2) { const x = c.x - c.dx * k, z = c.z - c.dz * k; if (terrain.heightAt(x, z) > c.top * fr) { face.push([x + c.dx * 3, c.top * fr, z + c.dz * 3]); break; } }
+  for (let i = 0; i < 250; i++) {
+    const a = i * 2.39996, r = 300 + 900 * ((i * 0.618) % 1), x = c.x + Math.cos(a) * r, z = c.z + Math.sin(a) * r, h = terrain.heightAt(x, z);
+    if (h < sea + 10 || terrain.slopeAt(x, z) > 0.3) continue;
+    let v = 0; for (const f of face) if (sees(x, h + 8, z, ...f)) v++;
+    const seaPt = sees(x, h + 8, z, c.x + c.dx * 400, sea + 1, c.z + c.dz * 400);
+    const score = v * 100 + (seaPt ? 80 : 0) + c.top + Math.min(h, 150) * 0.3 - Math.abs(r - 650) * 0.05;
+    if (!view || score > view.score) view = { x, z, h, score, c };
+  }
+}
+if (!view) view = { x: 0, z: 0, h: terrain.heightAt(0, 0), c: { x: S * 0.3, z: 0, dx: 1, dz: 0, top: 0 } };
+camera.position.set(view.x, view.h + 8, view.z);
+const look = new THREE.Vector3(view.c.x + view.c.dx * 40, sea + view.c.top * 0.3, view.c.z + view.c.dz * 40);
+camera.lookAt(look);
+const cam = view;
+if (q.get('high') === '1') { camera.position.set(view.x, view.h + 700, view.z); camera.lookAt(view.c.x - view.c.dx * 600, sea, view.c.z - view.c.dz * 600); }
+if (q.get('close') === '1') { // stand on the cliff top's edge, eye height, looking along the face
+  const c = view.c, sx = -c.dz, sz = c.dx, x = c.x - c.dx * 70, z = c.z - c.dz * 70;
+  camera.position.set(x, terrain.heightAt(x, z) + 2, z); camera.lookAt(c.x + sx * 120 + c.dx * 10, sea + c.top * 0.5, c.z + sz * 120 + c.dz * 10);
+}
+const fly = q.get('fly') === '1'; let ang = 0; const centre = look.clone();
+let last = performance.now(); window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (fly) { ang += dt * 0.04; const r = Math.hypot(cam.x - centre.x, cam.z - centre.z); const x = centre.x + Math.cos(ang) * r, z = centre.z + Math.sin(ang) * r;
+    camera.position.set(x, Math.max(terrain.heightAt(x, z), sea) + 40, z); camera.lookAt(centre); }
+  sky.update(dt, camera); terrain.update(dt, camera); renderer.render(scene, camera); window.__frames++;
+  if (window.__frames % 30 === 1) info.textContent = `${renderer.info.render.calls} draws, ${(renderer.info.render.triangles / 1e6).toFixed(2)} M tris, ${(1 / Math.max(dt, 1e-3)).toFixed(0)} fps   ?t= ?preset= ?seed= ?fly=1`;
+});
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+</script></body></html>

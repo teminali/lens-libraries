@@ -1,0 +1,45 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics particles</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#l{position:fixed;left:10px;top:8px;color:#fff;font:12px/1.4 system-ui;opacity:.75;text-shadow:0 1px 2px #000}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="l"></div><script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createParticles } from 'lens-graphics/particles.js';
+const q = new URLSearchParams(location.search);
+const renderer = new THREE.WebGLRenderer({ antialias: false }); renderer.setSize(innerWidth, innerHeight); renderer.toneMappingExposure = 0.6;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.3, 10000);
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 18.2), clouds: 0.3 });
+const cv = document.createElement('canvas'); cv.width = cv.height = 256; const g = cv.getContext('2d');
+g.fillStyle = '#4a4238'; g.fillRect(0, 0, 256, 256); for (let i = 0; i < 900; i++) { const v = 55 + Math.random() * 35, r = 3 + Math.random() * 12; g.fillStyle = `rgba(${v},${v * 0.92},${v * 0.8},0.35)`; g.beginPath(); g.arc(Math.random() * 256, Math.random() * 256, r, 0, 6.283); g.fill(); }
+const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(60, 60); tex.anisotropy = 8;
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic', quality: q.get('q') || 'auto' });
+
+const only = q.get('only');
+const names = only ? [only] : ['fire', 'smoke', 'sparks', 'embers', 'magic', 'explosion', 'spray', 'dust', 'mist'];
+const xOf = (i) => (only ? 0 : (i - (names.length - 1) / 2) * 4.4);
+const fx = names.map((preset, i) => {
+  const x = xOf(i);
+  const y = preset === 'sparks' ? 1.2 : 0;
+  const stone = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.8, 0.3, 24), new THREE.MeshStandardMaterial({ color: 0x45403a, roughness: 0.9 })); stone.position.set(x, 0.15, 0); stone.receiveShadow = stone.castShadow = true; scene.add(stone);
+  if (preset === 'sparks') { const post2 = new THREE.Mesh(new THREE.BoxGeometry(0.3, 1.2, 0.3), stone.material); post2.position.set(x, 0.75, 0); scene.add(post2); }
+  return createParticles({ scene, preset, position: [x, y, 0], depthTexture: post.depthTexture, direction: preset === 'spray' ? [0.25, 1, 0] : undefined, wind: [0.4, 0, 0] });
+});
+const fire = names.indexOf('fire');
+if (fire >= 0) { const l = new THREE.PointLight(0xff8a3a, 25, 14); l.position.set(xOf(fire), 1.2, 0); scene.add(l); }
+if (only) { camera.position.set(0, 2.2, 7.5); camera.lookAt(0, 1.6, 0); } else { camera.position.set(0, 5, 25); camera.lookAt(0, 2.2, 0); }
+const boom = fx[names.indexOf('explosion')];
+for (let i = 0; i < 150; i++) for (const f of fx) f.update(1 / 30, camera);   // warm up: a scene already burning
+if (boom) boom.burst();
+document.getElementById('l').textContent = names.join('  ·  ');
+let last = performance.now(), t = 0, nextBoom = 3; window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now; t += dt;
+  if (boom && t > nextBoom) { boom.burst(); nextBoom = t + 3; }
+  for (const f of fx) f.update(dt, camera);
+  sky.update(dt, camera); post.render(dt);
+  window.__frames++;
+});
+</script></body></html>

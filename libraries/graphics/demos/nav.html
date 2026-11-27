@@ -1,0 +1,124 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics nav</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}
+#hud{position:fixed;left:14px;top:12px;font:600 13px/1.5 system-ui,sans-serif;color:#fff;text-shadow:0 1px 3px #000c;pointer-events:none;white-space:pre}
+#msg{position:fixed;left:50%;top:14px;transform:translateX(-50%);font:700 15px system-ui,sans-serif;color:#fff;padding:6px 14px;border-radius:8px;background:#0008;opacity:0;transition:opacity .2s;pointer-events:none}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="hud"></div><div id="msg"></div><script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createNavGrid, createAgents, createNavDebug } from 'lens-graphics/nav.js';
+// ?auto=1 runs a script (blocks the south gap, then tries to seal the north one and is refused); ?t=11 simulates that many seconds before the first frame; ?debug=1 arrows
+const q = new URLSearchParams(location.search), AUTO = q.get('auto') === '1', DEBUG = q.get('debug') === '1';
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.62; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.5, 9000);
+camera.position.set(2, 40, 37); camera.lookAt(2, 0, 3);
+const sky = createSky({ renderer, scene, time: 15.2, clouds: 0.35, shadowSize: 48 });
+
+// ---- the field: 64 x 40 cells of 1 m; two walls with gaps, a few rocks; the goal on the right
+const W = 64, H = 40, O = { x: -32, y: -20 }, GOAL = { x: 29.5, y: 0.5 };
+const wallAt = (cx, cy) => (cx === 16 && (cy < 14 || cy > 25)) || (cx === 36 && !((cy >= 3 && cy <= 8) || (cy >= 31 && cy <= 36)))
+  || [[24, 8], [26, 28], [44, 18], [50, 9], [52, 30], [28, 18]].some(([x, y]) => cx >= x && cx < x + 2 && cy >= y && cy < y + 3);
+const grid = createNavGrid({ width: W, height: H, origin: O, walkable: (x, y, cx, cy) => !wallAt(cx, cy) });
+const field = grid.flowField([GOAL]);
+const userBlocks = new Set();
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: 0x55704a, roughness: 0.95 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const pad = new THREE.Mesh(new THREE.PlaneGeometry(W, H), new THREE.MeshStandardMaterial({ color: 0x8c8f7e, roughness: 0.9 }));
+pad.rotation.x = -Math.PI / 2; pad.position.y = 0.01; pad.receiveShadow = true; scene.add(pad);
+const lines = new THREE.GridHelper(64, 64, 0x000000, 0x000000); lines.scale.z = H / W; lines.position.y = 0.02; lines.material.transparent = true; lines.material.opacity = 0.08; scene.add(lines);
+
+const blockGeo = new THREE.BoxGeometry(0.96, 1.3, 0.96); blockGeo.translate(0, 0.65, 0);
+const blocks = new THREE.InstancedMesh(blockGeo, new THREE.MeshStandardMaterial({ roughness: 0.75, metalness: 0.05 }), W * H);
+blocks.castShadow = blocks.receiveShadow = true; scene.add(blocks);
+const M = new THREE.Matrix4(), V = new THREE.Vector3(), C = new THREE.Color(), Q = new THREE.Quaternion(), ONE = new THREE.Vector3(1, 1, 1);
+function drawBlocks() {
+  let n = 0; const c = { x: 0, y: 0 };
+  for (let i = 0; i < W * H; i++) if (!grid.cost[i]) {
+    grid.center(i, c); blocks.setMatrixAt(n, M.makeTranslation(c.x, 0, c.y));
+    blocks.setColorAt(n++, C.set(userBlocks.has(i) ? 0xd9a441 : 0x6d6a66));
+  }
+  blocks.count = n; blocks.instanceMatrix.needsUpdate = true; if (blocks.instanceColor) blocks.instanceColor.needsUpdate = true;
+}
+drawBlocks();
+const ghost = new THREE.Group(); scene.add(ghost);
+const ghostMat = new THREE.MeshStandardMaterial({ color: 0xff3030, emissive: 0xff1010, emissiveIntensity: 0.9, transparent: true, opacity: 0.6 });
+let ghostT = 0;
+
+const goal = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 0.12, 40), new THREE.MeshStandardMaterial({ color: 0x40e0ff, emissive: 0x20c0ff, emissiveIntensity: 1.6 }));
+goal.position.set(GOAL.x, 0.06, GOAL.y); scene.add(goal);
+const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 6, 12), new THREE.MeshBasicMaterial({ color: 0x9ff0ff, transparent: true, opacity: 0.5 }));
+beacon.position.set(GOAL.x, 3, GOAL.y); scene.add(beacon);
+
+// ---- the crowd
+const N = 300; let seed = 3; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+const crowd = createAgents({ grid, field, radius: 0.28, maxSpeed: 3, neighbourRadius: 1 });
+const spawn = (a) => { a.x = -31.4 + rnd() * 2.6; a.y = -18.5 + rnd() * 37; a.vx = a.vy = 0; return a; };
+for (let i = 0; i < N; i++) { const a = spawn(crowd.add({ maxSpeed: 2.3 + rnd() * 1.3 })); a.x += rnd() * 12; a.hue = rnd(); }
+const bodyGeo = new THREE.CapsuleGeometry(0.22, 0.42, 3, 10); bodyGeo.translate(0, 0.43, 0);
+const bodies = new THREE.InstancedMesh(bodyGeo, new THREE.MeshStandardMaterial({ roughness: 0.55 }), N); bodies.castShadow = true; scene.add(bodies);
+crowd.agents.forEach((a, i) => bodies.setColorAt(i, C.setHSL(0.02 + a.hue * 0.12, 0.75, 0.5)));
+let arrived = 0;
+
+// ---- placing blocks: refused when the cells would cut the spawn or any agent off from the goal
+const sources = (cells) => [{ x: -30, y: 0 }, ...crowd.agents.filter((a) => !cells.includes(grid.cellAt(a)))]; // agents on the cells themselves get moved off
+const msgEl = document.getElementById('msg'); let msgT = 0, placed = 0, refused = 0, lastAction = '-';
+const say = (t, col) => { msgEl.textContent = t; msgEl.style.color = col; msgEl.style.opacity = 1; msgT = 2.5; };
+function place(cells) {
+  const list = cells.map((c) => grid.cellAt(c)).filter((i) => i >= 0 && grid.cost[i] && grid.cellAt(GOAL) !== i);
+  if (!list.length) return false;
+  if (field.wouldBlock(list, sources(list))) {
+    refused++; lastAction = 'refused'; ghost.clear(); ghostT = 3;
+    for (const i of list) { const c = grid.center(i), m = new THREE.Mesh(blockGeo, ghostMat); m.position.set(c.x, 0, c.y); ghost.add(m); }
+    say('Refused: that would seal the path', '#ff8a80'); return false;
+  }
+  grid.setBlocked(list); list.forEach((i) => userBlocks.add(i)); placed += list.length; lastAction = 'placed';
+  for (const a of crowd.agents) if (grid.isBlocked(a)) { const c = grid.center(grid.nearestWalkable(a)); a.x = c.x; a.y = c.y; } // nobody stays inside a new block
+  drawBlocks(); return true;
+}
+function unplace(p) { const i = grid.cellAt(p); if (userBlocks.has(i)) { userBlocks.delete(i); grid.setBlocked(i, false); drawBlocks(); lastAction = 'removed'; } }
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit = new THREE.Vector3();
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  ndc.set(e.clientX / innerWidth * 2 - 1, -e.clientY / innerHeight * 2 + 1); ray.setFromCamera(ndc, camera);
+  if (!ray.ray.intersectPlane(plane, hit)) return;
+  const p = { x: hit.x, y: hit.z }; if (e.shiftKey || e.button === 2) unplace(p); else place([p]);
+});
+renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// ---- the auto script (sim seconds): block the south gap of the second wall, then try a wall across the north gap
+const script = [];
+for (let r = 3; r <= 8; r++) script.push([3 + (r - 3) * 0.25, () => place([{ x: 4.5, y: -20 + r + 0.5 }])]);
+script.push([16.5, () => place([31, 32, 33, 34, 35, 36].map((r) => ({ x: 4.5, y: -20 + r + 0.5 })))]);
+let simT = 0, stepMs = 0;
+const debug = DEBUG ? createNavDebug({ THREE, scene, grid, field, y: 0.05 }) : null;
+
+function step(dt) {
+  simT += dt;
+  while (AUTO && script.length && script[0][0] <= simT) script.shift()[1]();
+  const t0 = performance.now(); crowd.step(dt); stepMs = stepMs * 0.9 + (performance.now() - t0) * 0.1;
+  for (const a of crowd.agents) if (Math.hypot(a.x - GOAL.x, a.y - GOAL.y) < 1.3) { spawn(a); arrived++; }
+  ghostT -= dt; msgT -= dt;
+}
+const pre = Number(q.get('t') || 0); for (let t = 0; t < pre; t += 1 / 60) step(1 / 60);
+
+const hud = document.getElementById('hud');
+window.game = { state: () => ({ agents: crowd.agents.length, arrived, blocks: userBlocks.size, placed, refused, simTime: +simT.toFixed(2), stepMs: +stepMs.toFixed(3),
+  reachable: crowd.agents.filter((a) => field.reachable(a)).length, moving: crowd.agents.filter((a) => Math.hypot(a.vx, a.vy) > 0.3).length,
+  north: crowd.agents.filter((a) => a.x > -4 && a.x < 6 && a.y > 0).length, south: crowd.agents.filter((a) => a.x > -4 && a.x < 6 && a.y < 0).length }) };
+window.__frames = 0; let last = performance.now(), acc = 0, fps = 60;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now; fps = fps * 0.95 + (1 / Math.max(dt, 1e-3)) * 0.05;
+  acc += dt; let n = 0; while (acc >= 1 / 60 && n++ < 4) { step(1 / 60); acc -= 1 / 60; } if (n >= 4) acc = 0;
+  crowd.agents.forEach((a, i) => { Q.setFromAxisAngle(V.set(0, 1, 0), -a.heading); bodies.setMatrixAt(i, M.compose(V.set(a.x, 0, a.y), Q, ONE)); });
+  bodies.instanceMatrix.needsUpdate = true; if (bodies.instanceColor) bodies.instanceColor.needsUpdate = true;
+  ghost.visible = ghostT > 0; ghostMat.opacity = 0.35 + 0.3 * Math.abs(Math.sin(now / 160));
+  if (msgT <= 0) msgEl.style.opacity = 0;
+  goal.material.emissiveIntensity = 1.3 + 0.5 * Math.sin(now / 300);
+  debug?.update();
+  const s = window.game.state();
+  hud.textContent = `${s.agents} agents on one flow field (64 x 40)\narrived ${s.arrived}   blocks placed ${s.blocks}   refused ${s.refused}\ncrowd step ${s.stepMs.toFixed(2)} ms   ${Math.round(fps)} fps\nclick: place a block   shift-click: remove${DEBUG ? '' : '   ?debug=1: flow arrows'}`;
+  sky.update(dt, camera); renderer.render(scene, camera); window.__frames++;
+});
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+</script></body></html>

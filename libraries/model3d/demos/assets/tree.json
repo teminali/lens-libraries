@@ -1,0 +1,52 @@
+{
+ "name": "tree",
+ "kind": "plant",
+ "file": "tree.glb",
+ "size": [
+  5.153,
+  5.009,
+  2.77
+ ],
+ "triangles": 5998,
+ "colliders": [
+  {
+   "type": "capsule",
+   "radius": 0.165,
+   "height": 1.628,
+   "position": [
+    0.172,
+    0.814,
+    0.286
+   ]
+  }
+ ],
+ "mass": 450.9,
+ "density": 250.0,
+ "orientation": {
+  "tilt": 9.1,
+  "score": 0.243,
+  "round": false,
+  "front": "auto"
+ },
+ "source": "/private/tmp/claude-501/-Users-teminali-Documents-lens/48321137-544e-4c4f-97a2-bbdbe59ae4b9/scratchpad/agent3d/pics/tree.png",
+ "noCollide": [
+  {
+   "type": "sphere",
+   "radius": 1.554,
+   "position": [
+    0.208,
+    2.937,
+    0.292
+   ],
+   "collide": false
+  }
+ ],
+ "seconds": 5.8,
+ "times": {
+  "reused": true,
+  "extract": 3.8,
+  "shape": 0.9,
+  "colliders": 0.0,
+  "texture": 1.1
+ }
+}

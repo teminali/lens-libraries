@@ -1,0 +1,140 @@
+{
+ "note": "hz: the median pitch measured on one rendered line (low under 150, high from 185); pick by pitch, not by name. Non-English voices need their \"language\" on each line (italian, spanish, german, portuguese, dutch, french).",
+ "voices": {
+  "charles": {
+   "language": "english",
+   "hz": 77,
+   "pitch": "low"
+  },
+  "marius": {
+   "language": "english",
+   "hz": 80,
+   "pitch": "low"
+  },
+  "javert": {
+   "language": "english",
+   "hz": 85,
+   "pitch": "low"
+  },
+  "michael": {
+   "language": "english",
+   "hz": 99,
+   "pitch": "low"
+  },
+  "jean": {
+   "language": "english",
+   "hz": 100,
+   "pitch": "low"
+  },
+  "peter_yearsley": {
+   "language": "english",
+   "hz": 115,
+   "pitch": "low"
+  },
+  "paul": {
+   "language": "english",
+   "hz": 118,
+   "pitch": "low"
+  },
+  "george": {
+   "language": "english",
+   "hz": 118,
+   "pitch": "low"
+  },
+  "bill_boerst": {
+   "language": "english",
+   "hz": 120,
+   "pitch": "low"
+  },
+  "alba": {
+   "language": "english",
+   "hz": 135,
+   "pitch": "low"
+  },
+  "eponine": {
+   "language": "english",
+   "hz": 168,
+   "pitch": "middle"
+  },
+  "vera": {
+   "language": "english",
+   "hz": 177,
+   "pitch": "middle"
+  },
+  "caro_davy": {
+   "language": "english",
+   "hz": 188,
+   "pitch": "high"
+  },
+  "eve": {
+   "language": "english",
+   "hz": 193,
+   "pitch": "high"
+  },
+  "mary": {
+   "language": "english",
+   "hz": 194,
+   "pitch": "high"
+  },
+  "stuart_bell": {
+   "language": "english",
+   "hz": 197,
+   "pitch": "high"
+  },
+  "anna": {
+   "language": "english",
+   "hz": 203,
+   "pitch": "high"
+  },
+  "fantine": {
+   "language": "english",
+   "hz": 208,
+   "pitch": "high"
+  },
+  "cosette": {
+   "language": "english",
+   "hz": 218,
+   "pitch": "high"
+  },
+  "jane": {
+   "language": "english",
+   "hz": 221,
+   "pitch": "high"
+  },
+  "azelma": {
+   "language": "english",
+   "hz": 233,
+   "pitch": "high"
+  },
+  "daan": {
+   "language": "dutch",
+   "hz": 83,
+   "pitch": "low"
+  },
+  "juergen": {
+   "language": "german",
+   "hz": 97,
+   "pitch": "low"
+  },
+  "giovanni": {
+   "language": "italian",
+   "hz": 119,
+   "pitch": "low"
+  },
+  "rafael": {
+   "language": "portuguese",
+   "hz": 153,
+   "pitch": "middle"
+  },
+  "lola": {
+   "language": "spanish",
+   "hz": 190,
+   "pitch": "high"
+  },
+  "estelle": {
+   "language": "french",
+   "hz": 238,
+   "pitch": "high"
+  }
+ }
+}

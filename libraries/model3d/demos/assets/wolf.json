@@ -1,0 +1,93 @@
+{
+ "name": "wolf",
+ "kind": "creature",
+ "file": "wolf.glb",
+ "size": [
+  0.363,
+  0.938,
+  1.299
+ ],
+ "triangles": 6000,
+ "colliders": [
+  {
+   "type": "capsule",
+   "start": [
+    0.0,
+    0.541,
+    -0.448
+   ],
+   "end": [
+    0.0,
+    0.541,
+    0.449
+   ],
+   "radius": 0.201
+  },
+  {
+   "type": "box",
+   "size": [
+    0.291,
+    0.541,
+    0.909
+   ],
+   "position": [
+    0.0,
+    0.27,
+    0.0
+   ]
+  }
+ ],
+ "mass": 46.1,
+ "density": 1000.0,
+ "orientation": {
+  "tilt": 14.8,
+  "score": 0.692,
+  "round": false,
+  "front": "auto"
+ },
+ "source": "/private/tmp/claude-501/-Users-teminali-Documents-lens/48321137-544e-4c4f-97a2-bbdbe59ae4b9/scratchpad/agent3d/pics/wolf.png",
+ "rig": {
+  "plan": "quadruped",
+  "bones": [
+   "Hips",
+   "Spine",
+   "Spine1",
+   "Neck",
+   "Head",
+   "Jaw",
+   "Tail1",
+   "Tail2",
+   "Tail3",
+   "LeftShoulder",
+   "LeftArm",
+   "LeftForeArm",
+   "LeftHand",
+   "LeftUpLeg",
+   "LeftLeg",
+   "LeftFoot",
+   "LeftToeBase",
+   "RightShoulder",
+   "RightArm",
+   "RightForeArm",
+   "RightHand",
+   "RightUpLeg",
+   "RightLeg",
+   "RightFoot",
+   "RightToeBase"
+  ],
+  "boneMap": {
+   "tail1": "Tail1",
+   "tail2": "Tail2",
+   "tail3": "Tail3"
+  },
+  "notes": []
+ },
+ "seconds": 5.7,
+ "times": {
+  "reused": true,
+  "extract": 4.2,
+  "shape": 0.5,
+  "colliders": 0.0,
+  "texture": 1.0
+ }
+}

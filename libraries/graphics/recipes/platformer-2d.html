@@ -1,0 +1,139 @@
+<!doctype html>
+<!-- A 2D pixel-art platformer: generated level, autotiled ground, parallax dusk sky, run / variable jump / wall jump with coyote time, walking slimes and flying bats, coins and gems, lights and particles, title, pause and game-over screens, HUD with hearts, coins, score and time.
+     Keys: arrows / WASD move, Space jumps (hold for higher), jump off walls, Esc pauses, Enter starts. Everything is drawn by code (no images). Change the level generator, the sprites and the rules into the game asked for. -->
+<html><head><meta charset="utf-8"><title>lens-graphics platformer</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#140c24}</style>
+<script type="importmap">{"imports":{"lens-graphics/":"../src/"}}</script>
+</head><body><script type="module">
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+import { createGame, createInput, createScenes, createHud, createSave } from 'lens-graphics/game.js';
+import { generateLevel, createCamera, createParallax, createPlatformer, createWalker, createParticles, createLighting, createSquash, makeSprite, drawSprite, drawGlow, vignette, overlaps, TILE } from 'lens-graphics/game2d.js';
+
+const q = new URLSearchParams(location.search), AUTO = q.has('auto');
+const input = createInput(), save = createSave('lens-demo-platformer', { defaults: { best: 0 } });
+const S = { hero: makeSprite('hero'), slime: makeSprite('slime'), bat: makeSprite('bat'), coin: makeSprite('coin'), gem: makeSprite('gem', { palette: 'royal' }), flag: makeSprite('flag') };
+const deco = (d) => makeSprite(d.kind, d.seed ? { seed: d.seed % 5 } : {});
+let L, map, P, sq, cam, light, pLight, fx, enemies, coins, gems, hp, coinN, score, clock, inv, safe, won, seed = Number(q.get('seed') || 5), dustT = 0, flyT = 0, autoJ = 0;
+
+const game = createGame({ input, background: '#140c24', update: (dt) => scenes.update(dt), render: (a) => { scenes.render(a); window.__frames = game.frame; } });
+window.__game = game;
+const hud = createHud(game), sky = createParallax(game, { preset: 'dusk', seed: 3 });
+
+function build() {
+  L = generateLevel('platformer', { seed, cols: 120, rows: 22 }); map = L.map;
+  fx = createParticles(); sq = createSquash();
+  P = createPlatformer(map, { x: L.spawn.x, y: L.spawn.y,
+    onJump: (p) => { fx.emit('jump', p.x, p.bottom); sq.punch(0.32); },
+    onWallJump: (p, d) => { fx.emit('dust', p.x - d * 6, p.y, { n: 8 }); sq.punch(0.3); },
+    onLand: (p, v) => { const k = Math.min(1, v / 420); fx.emit('land', p.x, p.bottom, { n: (3 + k * 12) | 0 }); sq.punch(-0.12 - 0.3 * k); if (k > 0.85) cam.shake(0.2); } });
+  enemies = L.enemies.map((e) => e.type === 'slime' ? Object.assign(createWalker(map, { x: e.x, y: e.y, w: 13, h: 9, speed: 1.4 }), { type: 'slime' })
+    : { type: 'bat', x: e.x, y: e.y, ox: e.x, oy: e.y, px: e.x, py: e.y, w: 12, h: 9, alive: true, t: Math.random() * 6, lerp(a) { return { x: this.px + (this.x - this.px) * a, y: this.py + (this.y - this.py) * a }; } });
+  coins = L.coins.map((c) => ({ ...c, w: 10, h: 10, alive: true }));
+  gems = L.gems.map((c) => ({ ...c, w: 10, h: 10, alive: true }));
+  cam = createCamera(game, { follow: P, fitHeight: 200, bounds: map.bounds, deadzone: { w: 16, h: 36 }, lookahead: 30, smooth: 6 });
+  light = createLighting(game, { map, ambient: '#54467c', glow: 0.6, softness: 3 });
+  L.lights.forEach((l) => light.add({ x: l.x, y: l.y, radius: 96, color: '#ffb766', flicker: 0.12, intensity: 1.25 }));
+  light.add({ x: L.goal.x + 8, y: L.goal.y - 24, radius: 90, color: '#ff6a7a', flicker: 0.05 });
+  pLight = light.add({ radius: 72, color: '#ffe6c0', intensity: 0.6, glow: 0 });
+  hp = 3; coinN = 0; score = 0; clock = 0; inv = 0; won = 0; safe = { x: P.x, y: P.y };
+}
+
+function hurt(dir) {
+  if (inv > 0 || won) return;
+  hp--; inv = 1.3; P.vx = -dir * 160; P.vy = -230; cam.shake(0.55); cam.flash('#ff3b5c', 0.18); game.hitStop(0.09);
+  fx.emit('hit', P.x, P.y); sq.punch(-0.3);
+  if (hp <= 0) { save.best('best', score); scenes.go('over'); }
+}
+
+function autopilot(dt) {
+  const T = map.tile, solid = (dx, dy) => map.isSolid(Math.floor((P.x + dx) / T), Math.floor((P.y + dy) / T));
+  input.hold('right', true);
+  const wall = solid(14, 0) || solid(14, -6), floorAhead = map.isSolid(Math.floor((P.x + 22) / T), Math.floor((P.bottom + 4) / T)) || map.get(Math.floor((P.x + 22) / T), Math.floor((P.bottom + 4) / T)) === TILE.ONEWAY;
+  const spike = map.get(Math.floor((P.x + 24) / T), Math.floor((P.bottom - 4) / T)) === TILE.HAZARD;
+  const foe = enemies.some((e) => e.alive && e.x > P.x && e.x - P.x < 56 && Math.abs(e.y - P.y) < 26);
+  if (P.onGround && (wall || !floorAhead || spike || foe) && autoJ <= 0) autoJ = 0.32;
+  input.hold('jump', autoJ > 0); autoJ -= dt;
+}
+
+function play(dt) {
+  if (AUTO) autopilot(dt);
+  clock += dt; inv -= dt;
+  P.update(dt, input); sq.update(dt);
+  pLight.x = P.x; pLight.y = P.y - 6;
+  if (P.onGround) { safe.x = P.x; safe.y = P.y; }
+  if (P.onGround && Math.abs(P.vx) > 60 && (dustT -= dt) < 0) { dustT = 0.09; fx.emit('dust', P.x - Math.sign(P.vx) * 4, P.bottom - 1, { n: 2, speed: [6, 24] }); }
+  if (P.state === 'wall' && (dustT -= dt) < 0) { dustT = 0.06; fx.emit('dust', P.x + P.onWall * 5, P.y + 4, { n: 1 }); }
+  if ((flyT -= dt) < 0 && cam.view.w) { flyT = 0.12; const v = cam.view; fx.emit('firefly', v.l + Math.random() * v.w, v.t + v.h * (0.35 + Math.random() * 0.55)); }
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    if (e.type === 'slime') e.update(dt); else { e.px = e.x; e.py = e.y; e.t += dt; e.x = e.ox + Math.sin(e.t * 1.2) * 42; e.y = e.oy + Math.sin(e.t * 2.4) * 10; }
+    if (!overlaps(P, e)) continue;
+    if (P.vy > 0 && P.bottom < e.y + 2) {
+      e.alive = false; P.vy = -P.jumpSpeed * 0.7; score += 100; sq.punch(0.4);
+      fx.emit('goo', e.x, e.y, { color: e.type === 'slime' ? ['#9af08a', '#2f8a4a'] : ['#b89ae8', '#4a2a7a'] }); fx.emit('hit', e.x, e.y); fx.emit('smoke', e.x, e.y, { n: 5 });
+      game.hitStop(0.06); cam.shake(0.3); hud.message('+100', { time: 0.8, size: 22, color: '#ffd23f' });
+    } else hurt(Math.sign(e.x - P.x) || 1);
+  }
+  for (const c of coins) if (c.alive && overlaps(P, c)) { c.alive = false; coinN++; score += 10; fx.emit('coin', c.x, c.y); }
+  for (const g of gems) if (g.alive && overlaps(P, g)) { g.alive = false; score += 50; fx.emit('magic', g.x, g.y); fx.emit('coin', g.x, g.y, { color: ['#ffffff', '#b88aff'] }); hud.message('GEM +50', { time: 1, size: 24, color: '#d8b8ff' }); }
+  if (P.hitHazard) hurt(Math.sign(P.vx) || 1);
+  if (P.y > map.rows * map.tile + 30) { hurt(0); if (hp > 0) { P.x = safe.x - 20; P.y = safe.y - 20; P.vx = P.vy = 0; P.px = P.x; P.py = P.y; } }
+  if (!won && P.x > L.goal.x) {
+    won = 1; score += 500 + hp * 100; hud.message('LEVEL CLEAR', { time: 2.4, size: 44, color: '#ffd23f' });
+    for (let i = 0; i < 4; i++) game.tweens.after(i * 0.35, () => fx.emit('explosion', L.goal.x - 40 + Math.random() * 80, L.goal.y - 80 - Math.random() * 40));
+    game.tweens.after(2.6, () => { seed++; build(); hud.message('NEXT: HOLLOW ' + seed, { time: 1.6 }); });
+  }
+  cam.update(dt); fx.update(dt, map);
+  if (input.pressed('pause')) scenes.push('pause');
+}
+
+function drawWorld(a) {
+  const c = game.ctx, t = game.time;
+  sky.draw(c, cam);
+  light.render(c, cam, (w) => {
+    for (const d of L.decor) if (d.back) drawSprite(w, deco(d), d.x, d.y);
+    map.draw(w, cam);
+    for (const d of L.decor) if (!d.back) drawSprite(w, deco(d), d.x, d.y, { anim: 'idle', time: t + d.x * 0.01 });
+    drawSprite(w, S.flag, L.goal.x, L.goal.y, { anim: 'idle', time: t });
+    for (const e of enemies) {
+      if (!e.alive) continue; const p = e.lerp(a);
+      if (e.type === 'slime') drawSprite(w, S.slime, p.x, p.y + e.h / 2 + 1, { anim: 'idle', time: t + e.x * 0.01, flip: e.dir > 0 });
+      else drawSprite(w, S.bat, p.x, p.y, { anim: 'idle', time: t * 1.4 + e.t });
+    }
+    const p = P.lerp(a), blink = inv > 0 && Math.floor(inv * 14) % 2 === 0;
+    if (!blink) drawSprite(w, S.hero, p.x, p.y + P.h / 2 + 1, { anim: P.state, time: P.stateTime, flip: P.facing < 0, sx: sq.sx, sy: sq.sy, flash: inv > 1.1 ? 1 : 0 });
+    fx.draw(w, 'normal');
+  });
+  cam.begin(c);
+  for (const k of coins) if (k.alive) { const y = k.y + Math.sin(t * 3 + k.x * 0.1) * 1.5; drawGlow(c, k.x, y, 11, '#ffc84a', 0.55); drawSprite(c, S.coin, k.x, y, { anim: 'idle', time: t + k.x * 0.003 }); }
+  for (const g of gems) if (g.alive) { const y = g.y + Math.sin(t * 2) * 2; drawGlow(c, g.x, y, 16, '#b07aff', 0.7); drawSprite(c, S.gem, g.x, y); }
+  fx.draw(c, 'add');
+  cam.end(c);
+  vignette(c, game, 0.5);
+}
+function drawHud() {
+  hud.counter('coin', coinN); hud.hearts(16, 50, hp, 3);
+  hud.score(score);
+  hud.text(`${Math.floor(clock / 60)}:${String(Math.floor(clock % 60)).padStart(2, '0')}`, game.width - 16, 58, { size: 15, align: 'right', color: 'rgba(255,255,255,0.8)' });
+}
+
+const scenes = createScenes({
+  title: {
+    enter() { build(); },
+    update(dt) { clock += dt; cam.target = null; cam.update(dt); cam.x += dt * 14; fx.update(dt, map); if ((flyT -= dt) < 0) { flyT = 0.1; const v = cam.view; fx.emit('firefly', v.l + Math.random() * v.w, v.t + v.h * (0.4 + Math.random() * 0.5)); } if (input.pressed('confirm') || input.pressed('jump') || input.mouse.pressed) scenes.go('play', true); },
+    render(a) { drawWorld(a); hud.title('DUSK HOLLOW', 'press enter, space or tap to start'); hud.text('arrows / WASD move  ·  space jump (hold for higher)  ·  jump off walls  ·  esc pause', game.width / 2, game.height - 34, { size: 13, align: 'center', alpha: 0.7 }); },
+  },
+  play: { enter(fresh) { if (fresh !== true) build(); hud.message('DUSK HOLLOW', { time: 2, size: 40, color: '#ffd23f' }); }, update: play, render(a) { drawWorld(a); drawHud(); } },
+  pause: {
+    update() { if (input.pressed('pause')) scenes.pop(); },
+    render() { const c = hud.menu('Paused', ['Resume', 'Restart', 'Quit to title'], input); if (c === 'Resume') scenes.pop(); if (c === 'Restart') scenes.go('play'); if (c === 'Quit to title') scenes.go('title'); },
+  },
+  over: {
+    update(dt) { fx.update(dt, map); if (input.pressed('confirm') || input.mouse.pressed) scenes.go('play'); },
+    render(a) { drawWorld(a); hud.title('GAME OVER', `score ${score}  ·  best ${save.get('best')}  ·  press enter`, { color: '#ff5a6a' }); },
+  },
+}, AUTO ? 'play' : 'title');
+exposeGame({ game, input, seed, state: () => ({ scene: typeof scenes.current === 'function' ? scenes.current() : scenes.current, player: P ? { x: P.x, y: P.y } : null, health: hp, maxHealth: 3, coins: coinN, score, time: clock, enemies: enemies ? enemies.filter((e) => e.alive !== false).length : 0, won: Boolean(won) }) });
+if (AUTO) game.advance(Number(q.get('t') || 4));
+</script></body></html>

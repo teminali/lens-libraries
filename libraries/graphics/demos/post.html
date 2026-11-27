@@ -1,0 +1,50 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics post</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#l{position:fixed;left:10px;top:8px;color:#fff;font:12px/1.4 system-ui;opacity:.75;text-shadow:0 1px 2px #000}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="l"></div><script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createPost } from 'lens-graphics/post.js';
+const q = new URLSearchParams(location.search);
+const preset = q.get('p') || 'cinematic';
+const renderer = new THREE.WebGLRenderer({ antialias: false }); renderer.setSize(innerWidth, innerHeight); renderer.toneMappingExposure = 0.6;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.3, 10000);
+camera.position.set(22, 3.2, -6); camera.lookAt(-20, 8.5, 9);
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 17.1), clouds: 0.35 });
+
+// ground: tiles with a little roughness variation, drawn to a canvas
+const cv = document.createElement('canvas'); cv.width = cv.height = 512; const g = cv.getContext('2d');
+for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) { const v = 70 + Math.random() * 30; g.fillStyle = `rgb(${v},${v * 0.95},${v * 0.9})`; g.fillRect(x * 64 + 1, y * 64 + 1, 62, 62); }
+const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(60, 60); tex.anisotropy = 8;
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(500, 500), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.75 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+
+const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; scene.add(m); return m; };
+// a colonnade between the camera and the low sun: the shafts come through the gaps
+const stone = new THREE.MeshStandardMaterial({ color: 0xb8ab96, roughness: 0.85 });
+const colonnade = new THREE.Group(); colonnade.position.set(-12, 0, 7); colonnade.rotation.y = -0.35; scene.add(colonnade);
+const addC = (geo, x, y, z) => { const m = new THREE.Mesh(geo, stone); m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; colonnade.add(m); };
+for (let i = 0; i < 9; i++) { addC(new THREE.CylinderGeometry(0.9, 1.0, 12, 32), 0, 6, -20 + i * 5); addC(new THREE.BoxGeometry(2.4, 0.6, 2.4), 0, 0.3, -20 + i * 5); }
+addC(new THREE.BoxGeometry(2.6, 1.4, 44), 0, 12.7, 0);
+add(new THREE.SphereGeometry(2.2, 64, 32), new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1, roughness: 0.08 }), 4, 2.2, 2);
+add(new THREE.TorusKnotGeometry(1.5, 0.5, 200, 32), new THREE.MeshStandardMaterial({ color: 0xffc35a, metalness: 1, roughness: 0.28 }), 9, 2.6, -6);
+add(new THREE.BoxGeometry(3, 3, 3), new THREE.MeshStandardMaterial({ color: 0xa8321e, roughness: 0.45 }), 2, 1.5, -5).rotation.y = 0.6;
+add(new THREE.BoxGeometry(2, 5, 2), new THREE.MeshStandardMaterial({ color: 0x2b3a4a, roughness: 0.35, metalness: 0.2 }), -2, 2.5, 7);
+// emissive: a neon ring and a lamp, the only things meant to glow
+const neon = add(new THREE.TorusGeometry(2.4, 0.12, 16, 96), new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0x30c8ff, emissiveIntensity: 9 }), 8, 3.6, 1); neon.rotation.y = 1.9;
+add(new THREE.SphereGeometry(0.45, 32, 16), new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xff7a2a, emissiveIntensity: 14 }), 6, 0.5, -9);
+const lamp = new THREE.PointLight(0xff7a2a, 30, 12); lamp.position.set(6, 0.9, -9); scene.add(lamp);
+
+const post = createPost({ renderer, scene, camera, sky, preset, quality: q.get('q') || 'auto', ...(q.get('dof') ? { dof: { focus: Number(q.get('dof')) } } : {}) });
+if (q.get('fx')) post.set(JSON.parse(q.get('fx')));
+if (q.get('aoview')) { const a = post.composer.passes.find((p) => p.isGT); if (a) a.output = 5; }
+const label = document.getElementById('l');
+let last = performance.now(), t = 0; window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now; t += dt;
+  neon.rotation.z = t * 0.3;
+  sky.update(dt, camera); post.render(dt);
+  label.textContent = `post: ${preset} / ${post.quality}`;
+  window.__frames++;
+});
+</script></body></html>

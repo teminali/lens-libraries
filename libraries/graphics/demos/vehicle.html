@@ -1,0 +1,48 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics vehicle</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}
+#hud{position:fixed;left:12px;bottom:10px;font:12px/1.5 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000;opacity:.85;pointer-events:none}
+#kmh{font:600 28px/1 system-ui,sans-serif}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="hud"><div id="kmh">0</div>km/h &middot; WASD / arrows drive &middot; Shift boost &middot; Space handbrake &middot; drag to look, wheel to zoom</div><script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createVehicle } from 'lens-graphics/vehicle.js';
+import { createFollowCamera } from 'lens-graphics/camera.js';
+import { createAudio } from 'lens-graphics/audio.js';
+import { heightAt, createHills, WATER } from './hills.js';
+// ?auto=1 a scripted drive (auto=3 parked) (weave, handbrake drift, the crest at z 60); &at=<seconds> simulated before the first frame; &t=<hour>; &kind=jeep|buggy|truck
+const q = new URLSearchParams(location.search), auto = Number(q.get('auto') || 0);
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 10000);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+
+const hills = createHills({ scene });
+const audio = createAudio({ wind: 0.3, jungle: 0.2 });
+const jeep = createVehicle({ scene, heightAt, kind: q.get('kind') || 'jeep', position: [0, 0, 10], colliders: hills.colliders, audio, waterLevel: WATER });
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 17.2), shadowTarget: jeep.object, shadowSize: 60 });
+const cam = createFollowCamera({ camera, target: jeep, heightAt, dom: renderer.domElement });
+
+function script(t) {
+  if (auto === 3) return {};                                   // parked, for a still look at the model
+  if (t < 3.6) return { forward: 1, right: 0.3 * Math.sin(t * 1.4) };
+  if (t < 4.6) return { forward: 1, right: 1, jump: true };      // handbrake drift
+  if (t < 5.4) return { forward: 1, right: -0.5 };
+  return { forward: 1, right: 0.15 * Math.sin(t) };
+}
+let simT = 0; const kmh = document.getElementById('kmh');
+function step(dt) {
+  if (auto) jeep.input.set(script(simT));
+  jeep.update(dt); cam.update(dt); sky.update(dt, camera); audio.update(dt, camera);
+  simT += dt;
+}
+if (auto) { const pre = Number(q.get('at') || 4.3); for (let i = 0; i < pre * 60; i++) step(1 / 60); }
+if (q.get('zoom')) cam.distance = Number(q.get('zoom'));        // &zoom=0.5&yaw=2.5&pitch=0.2: a closer look
+if (q.get('yaw')) { cam.yaw = Number(q.get('yaw')); cam.recenter = false; }
+if (q.get('pitch')) cam.pitch = Number(q.get('pitch'));
+let last = performance.now(); window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = auto ? 1 / 60 : Math.min((now - last) / 1000, 0.1); last = now;
+  step(dt); renderer.render(scene, camera); kmh.textContent = Math.round(Math.abs(jeep.kmh)); window.__frames++;
+});
+</script></body></html>
