@@ -543,7 +543,7 @@ export function createTerrain(opts = {}) {
   let rs = (toSeed(o.seed ?? 1) ^ 0x9e3779b9) >>> 0;
   const seeded = () => { rs = (rs + 0x6d2b79f5) >>> 0; let t = rs; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const api = {
-    mesh, water, heightfield: hf, size: hf.size, width: hf.width ?? hf.size, depth: hf.depth ?? hf.size, seaLevel: sea, snowLine: hf.snowLine,
+    mesh, water, heightfield: hf, preset: hf.preset, size: hf.size, width: hf.width ?? hf.size, depth: hf.depth ?? hf.size, seaLevel: sea, snowLine: hf.snowLine,
     heightAt: hf.heightAt, normalAt: hf.normalAt, slopeAt: hf.slopeAt, moistureAt: hf.moistureAt, biomeAt: hf.biomeAt,
     /** A random spot matching the filter (tries up to 4000 samples), or null. */
     randomPoint({ biome, minHeight = -Infinity, maxHeight = Infinity, maxSlope = 1, near, radius, random = seeded } = {}) {

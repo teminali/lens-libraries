@@ -874,9 +874,13 @@ export function createFoliage(opts = {}) {
   const { scene, renderer, heightAt } = o; if (!scene || !heightAt) throw new Error('createFoliage needs { scene, heightAt(x, z) }');
   const area = typeof o.area === 'number' ? { minX: -o.area / 2, maxX: o.area / 2, minZ: -o.area / 2, maxZ: o.area / 2 } : o.area;
   const slopeOf = o.slopeAt || ((x, z) => Math.hypot(heightAt(x + 0.75, z) - heightAt(x - 0.75, z), heightAt(x, z + 0.75) - heightAt(x, z - 0.75)) / 1.5);
-  const rules = o.rules || defaultRules(o); const tex = textures();
+  const terrain = scene.userData?.lensTerrain;
+  const biomeOf = o.biomeAt || (terrain && terrain.biomeAt ? terrain.biomeAt : null);
+  const isAlpine = !o.rules && terrain && terrain.preset === 'alpine';
+  const rules = o.rules || (isAlpine ? alpineRules({ treeline: (terrain.snowLine ?? 180) + 40, ...o }) : defaultRules(o));
+  const tex = textures();
   const group = new THREE.Group(); group.name = 'lens-foliage'; scene.add(group);
-  const wind = o.wind || {}; const shared = { uTime: { value: 0 }, uWindDir: { value: new THREE.Vector2(wind.x ?? 1, wind.z ?? 0.35).normalize() }, uWind: { value: wind.strength ?? 1 }, uEye: { value: new THREE.Vector3() }, uTrans: { value: new THREE.Vector3(0.9, 1.0, 0.35).multiplyScalar(o.translucency) }, uBounce: { value: new THREE.Vector3(1.0, 1.0, 0.7) }, uNear: { value: o.nearFade || 0 }, uSnow: { value: o.snow ?? 0 } };
+  const wind = o.wind || {}; const shared = { uTime: { value: 0 }, uWindDir: { value: new THREE.Vector2(wind.x ?? 1, wind.z ?? 0.35).normalize() }, uWind: { value: wind.strength ?? 1 }, uEye: { value: new THREE.Vector3() }, uTrans: { value: new THREE.Vector3(0.9, 1.0, 0.35).multiplyScalar(o.translucency) }, uBounce: { value: new THREE.Vector3(1.0, 1.0, 0.7) }, uNear: { value: o.nearFade || 0 }, uSnow: { value: o.snow ?? (isAlpine ? 0.55 : 0) } };
 
   // species used by the rules, built once each
   const byName = new Map(); const spList = [];
@@ -924,7 +928,7 @@ export function createFoliage(opts = {}) {
         const x = c.x0 + R() * cs, z = c.z0 + R() * cs, rs = R(), rr = R(), rt = R(), rc = R(), rk = R(), rd = R();
         if (x < area.minX || x > area.maxX || z < area.minZ || z > area.maxZ) continue;
         if (clumpK > 0) { const cn = vnoise(x / (e.s.radius * 6 + 8), z / (e.s.radius * 6 + 8), r.cseed + 101) * 0.7 + vnoise(x / 9, z / 9, r.cseed + 202) * 0.3; if (rk > (1 - clumpK) + clumpK * sstep(0.35, 0.62, cn) * 1.6) continue; }
-        const h = heightAt(x, z); const slope = slopeOf(x, z); const biome = o.biomeAt ? o.biomeAt(x, z) : undefined;
+        const h = heightAt(x, z); const slope = slopeOf(x, z); const biome = biomeOf ? biomeOf(x, z) : undefined;
         if (!r.where || !r.where(x, z, h, slope, biome)) continue;
         const s = sc[0] + (sc[1] - sc[0]) * rs * rs; let yaw = rr * Math.PI * 2;
         if (r.faceDownhill) { const gx = heightAt(x + 1.5, z) - heightAt(x - 1.5, z), gz = heightAt(x, z + 1.5) - heightAt(x, z - 1.5); if (gx * gx + gz * gz > 1e-6) yaw = Math.atan2(gz, -gx) + (rr - 0.5) * 1.4; }
