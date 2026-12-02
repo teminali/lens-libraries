@@ -17,7 +17,7 @@
  *   HDRI_PRESETS, PBR_PRESETS, PROP_PRESETS, CHARACTER_PRESETS, MOCAP_URL
  *   loadHDRI(presetOrUrl, { renderer, scene?, sky?, resolution?: '1k'|'2k'|'4k', background?: false, timeout?: 6000 }) -> Promise<{ texture, envMap, fallback, dispose }>
  *   loadPBR(presetOrId, { renderer?, materials?, target?, resolution?: '1k'|'2k', repeat?: 1, fallback?: 'stone', timeout?: 18000 }) -> Promise<MeshStandardMaterial>
- *   streamPBR(presetOrId, { renderer?, sky?, resolution?: '1k'|'2k', repeat?: 1, color?, roughness?, timeout?: 18000 }) -> MeshStandardMaterial (instant frame-0 material, streams 2K PBR in background — zero startup await)
+ *   streamPBR(presetOrId, { renderer?, materials?, sky?, resolution?: '1k'|'2k', repeat?: 1, color?, roughness?, timeout?: 18000 }) -> MeshStandardMaterial (instant frame-0 procedural PBR material, streams 2K Poly Haven maps in background — zero startup await)
  *   loadProp(presetOrId, { scene?, resolution?: '1k'|'2k', position?, rotation?, scale?, heightAt?, shadows?: true, sky?, materials?, timeout?: 9000 }) -> Promise<{ object, meshes, fallback, dispose }>
  *   scatterProps(presetOrId, points, opts?) -> Promise<{ group, items, fallback, dispose }>
  *   loadCharacter(presetOrUrl, { scene?, height?, heightAt?, mocap?: true, animations?, fallbackFigure?, timeout?: 9000, ...modelOpts }) -> Promise<Body>
@@ -26,10 +26,24 @@
  *   searchAmbientCG(query?: '', limit?: 12) -> Promise<Array<{ id, name, tags, preview }>>
  */
 import * as THREE from 'three';
-import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { loadModel } from './model.js';
 import { createFigure } from './figure.js';
+import { createMaterials } from './materials.js';
+
+let _HDRLoader = null;
+async function getHDRLoader() {
+  if (_HDRLoader) return _HDRLoader;
+  try {
+    const mod = await import('three/addons/loaders/HDRLoader.js');
+    _HDRLoader = mod.HDRLoader;
+  } catch (_) {
+    const mod = await import('three/addons/loaders/RGBELoader.js');
+    _HDRLoader = mod.RGBELoader;
+  }
+  return _HDRLoader;
+}
+const _STREAM_MATS = new WeakMap();
 
 function localAsset(rel) {
   try {
@@ -170,7 +184,8 @@ export async function loadHDRI(presetOrUrl, opts = {}) {
   try {
     let entry = HDRI_CACHE.get(key);
     if (!entry) {
-      const loader = new RGBELoader();
+      const LoaderCtor = await getHDRLoader();
+      const loader = new LoaderCtor();
       loader.setCrossOrigin('anonymous');
       const hdr = await withTimeout(loader.loadAsync(url), timeout);
       const pmrem = new THREE.PMREMGenerator(renderer);
@@ -271,17 +286,40 @@ const STREAM_BASE_COLORS = {
 
 /**
  * Non-blocking streaming PBR material: returns a CSM-ready MeshStandardMaterial synchronously on frame 0
- * (zero startup await/stall) and streams real 2K/1K Poly Haven diffuse/normal/roughness/AO textures onto it in the background.
+ * (instant procedural PBR grain via materials.js — never a flat untextured box, even offline — and streams
+ * real 2K/1K Poly Haven diffuse/normal/roughness/AO maps onto it in the background with zero startup await).
  */
 export function streamPBR(presetOrId, opts = {}) {
   const spec = PBR_PRESETS[presetOrId] || { id: presetOrId, fallback: opts.fallback || 'stone' };
   const baseColor = opts.color ?? STREAM_BASE_COLORS[presetOrId] ?? STREAM_BASE_COLORS[spec.fallback] ?? 0x8f8a82;
-  const mat = new THREE.MeshStandardMaterial({
+  const rep = Array.isArray(opts.repeat) ? opts.repeat : (typeof opts.repeat === 'number' ? [opts.repeat, opts.repeat] : [1, 1]);
+  const matOpts = {
     color: baseColor,
     roughness: opts.roughness ?? 0.84,
     metalness: opts.metalness ?? 0,
     envMapIntensity: opts.envMapIntensity ?? 0.85,
-  });
+  };
+  // Instant frame-0 procedural PBR textures so surfaces look crisp on frame 0 and offline before Poly Haven arrives
+  try {
+    let lib = opts.materials;
+    if (!lib && opts.renderer && typeof opts.renderer.setRenderTarget === 'function' && opts.renderer.capabilities) {
+      lib = _STREAM_MATS.get(opts.renderer);
+      if (!lib) { lib = createMaterials({ renderer: opts.renderer, resolution: 512 }); _STREAM_MATS.set(opts.renderer, lib); }
+    }
+    const fbName = opts.fallback || spec.fallback || 'stone';
+    if (lib && typeof lib.textures === 'function') {
+      const tex = lib.textures(fbName, { res: 512 });
+      // Never .clone() a WebGLRenderTarget.texture (cloning drops its GPU framebuffer handle and renders black)
+      matOpts.map = tex.map;
+      matOpts.normalMap = tex.normalMap;
+      matOpts.roughnessMap = tex.ormMap;
+      matOpts.aoMap = tex.ormMap;
+      matOpts.color = opts.color ?? 0xffffff;
+      matOpts.roughness = 1;
+      matOpts.normalScale = new THREE.Vector2(opts.normalScale ?? 1.0, opts.normalScale ?? 1.0);
+    }
+  } catch (_) { /* fall back cleanly to baseColor in headless/stubbed environments */ }
+  const mat = new THREE.MeshStandardMaterial(matOpts);
   mat.name = `stream-${spec.id}`;
   if (opts.sky && typeof opts.sky.setupMaterial === 'function') opts.sky.setupMaterial(mat);
   mat.userData.ready = loadPBR(presetOrId, { ...opts, target: mat, fresh: true }).catch(() => mat);

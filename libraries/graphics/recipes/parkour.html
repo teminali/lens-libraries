@@ -1,7 +1,7 @@
 <!doctype html>
-<!-- A third-person alpine parkour & outpost traversal game: golden-hour physical sky with volumetric clouds, 2K Poly Haven HDRI, Cascaded Shadow Maps, snow-dusted alpine terrain & conifers, photoscanned 3D Megascans props (boulders, barrels, lanterns), PBR plank/stone platforms and orange vault walls, rigged UE5 hero + 46-clip CC0 mocap + UE5-style turn banking, one-hand vaulting, ledge mantling and mid-air leap stride, photoreal AgX post-processing, timed 8-checkpoint course, flow combo, procedural audio/SFX, title/pause/settings/finish screens.
+<!-- A third-person alpine parkour & outpost traversal game: golden-hour physical sky with volumetric clouds, 2K Poly Haven HDRI, Cascaded Shadow Maps, snow-dusted alpine terrain & conifers, photoscanned 3D Megascans props (boulders, barrels, lanterns), non-blocking 2K streaming PBR plank/stone platforms and steel-trimmed orange vault walls, 55-bone CC0 human hero + 46-clip CC0 mocap + UE5-style turn banking, one-hand vaulting, ledge mantling and mid-air leap stride, crisp 60-FPS photoreal AgX post-processing (dof: false), timed 8-checkpoint course, flow combo, procedural audio/SFX, title/pause/settings/finish screens.
      Keys: WASD / arrows move (relative to camera), Shift sprints, Space jumps / vaults / mantles, P or Esc pauses, R restarts, mouse drag orbits camera.
-     Easy to adapt to any 3D action/traversal genre: swap terrain preset ('alpine'|'canyon'|'island'|'mountains'), loadHDRI preset, character body ('ue5_manny'|'ue5_quinn'|'ue5_training'|'soldier'|'michelle'), prop kinds, and course segments along +Z (heading 0 faces +Z). -->
+     Easy to adapt to any 3D action/traversal genre: swap terrain preset ('alpine'|'canyon'|'island'|'mountains'), loadHDRI preset, character body ('human_explorer'|'human_runner'|'human_guardian'|'ue5_manny'|'ue5_quinn'), prop kinds, and course segments along +Z (heading 0 faces +Z). Keep dof: false in createPost({ preset: 'photoreal' }) for sharp vistas and 60 FPS. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -90,10 +90,10 @@ const foliage = createFoliage({ renderer, scene, heightAt, seed, area: 280, view
 const world = createCollisionWorld({ heightAt });
 world.add(foliage);
 
-// 3. Non-blocking 2K photoscanned PBR materials (instant frame-0 boot + streams real Poly Haven PBR maps in background, CSM-chained)
+// 3. Non-blocking 2K photoscanned PBR materials (instant frame-0 procedural PBR + streams real Poly Haven 2K maps in background, CSM-chained)
 const mats = createMaterials({ renderer });
-const matPlanks = streamPBR('cedar_planks', { renderer, sky, resolution: '2k', repeat: 2 });
-const matStone = streamPBR('stone_tiles', { renderer, sky, resolution: '2k', repeat: 2 });
+const matPlanks = streamPBR('cedar_planks', { renderer, materials: mats, sky, resolution: '2k', repeat: 2 });
+const matStone = streamPBR('stone_tiles', { renderer, materials: mats, sky, resolution: '2k', repeat: 2 });
 const matVault = sky.setupMaterial(mats.get('metal_painted', { color: 0xe6681c, mapping: 'world', wear: 0.25 }));
 const matDark = sky.setupMaterial(mats.get('metal_painted', { color: 0x262d38, mapping: 'world', wear: 0.3 }));
 const matAmber = new THREE.MeshStandardMaterial({ color: 0xffb84d, emissive: 0xff8c1a, emissiveIntensity: 1.7, roughness: 0.25 });
@@ -119,6 +119,12 @@ function addVaultWall(x, yBase, z, w = 3.8, h = 0.95, d = 0.95, rotY = 0) {
   m.position.set(x, yBase + h / 2, z);
   m.rotation.y = rotY;
   m.castShadow = m.receiveShadow = true;
+  // Steel top handrail & base bumper trim for architectural crispness
+  const cap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.07, d + 0.08), matDark);
+  cap.position.y = h / 2 - 0.02;
+  const foot = new THREE.Mesh(new THREE.BoxGeometry(w + 0.1, 0.1, d + 0.1), matDark);
+  foot.position.y = -h / 2 + 0.05;
+  m.add(cap, foot);
   course.add(m);
   obstacles.push(m);
   return m;
@@ -130,16 +136,27 @@ function addArch(x, yBase, z, isFinish = false) {
   const h = isFinish ? 4.4 : 3.2;
   const glowMat = (isFinish ? matFinish : matAmber).clone();
   for (const s of [-1, 1]) {
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.15, h, 10), matDark);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, h, 14), matDark);
     post.position.set(s * halfW, h / 2, 0);
     post.castShadow = true;
     g.add(post);
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.22, 12), matDark);
+    plinth.position.set(s * halfW, 0.11, 0);
+    g.add(plinth);
   }
-  const bar = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.3, 0.24, 0.24), glowMat);
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.34, 0.2, 0.22), matDark);
   bar.position.set(0, h, 0);
-  g.add(bar);
-  const orb = new THREE.Mesh(new THREE.OctahedronGeometry(isFinish ? 0.55 : 0.36, 1), glowMat);
-  orb.position.set(0, h + 0.65, 0);
+  const strip = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.12, 0.08, 0.26), glowMat);
+  strip.position.set(0, h, 0);
+  g.add(bar, strip);
+  const orb = new THREE.Group();
+  orb.position.set(0, h + 0.68, 0);
+  const r = isFinish ? 0.42 : 0.28;
+  orb.add(new THREE.Mesh(new THREE.SphereGeometry(r, 20, 16), glowMat));
+  const ringA = new THREE.Mesh(new THREE.TorusGeometry(r * 1.45, 0.032, 10, 28), matDark);
+  const ringB = new THREE.Mesh(new THREE.TorusGeometry(r * 1.75, 0.025, 10, 28), glowMat);
+  ringB.rotation.x = Math.PI * 0.42;
+  orb.add(ringA, ringB);
   g.add(orb);
   const light = new THREE.PointLight(isFinish ? 0x38f29e : 0xff9a2e, isFinish ? 4.0 : 2.4, 14);
   light.position.set(0, h + 0.4, 0);
@@ -150,11 +167,19 @@ function addArch(x, yBase, z, isFinish = false) {
 
 const maxGround = (x, z, hw, hd) => Math.max(heightAt(x, z), heightAt(x - hw, z - hd), heightAt(x + hw, z - hd), heightAt(x - hw, z + hd), heightAt(x + hw, z + hd));
 
-// Launch outpost deck at (0, startTop, 0) + connecting approach deck to Stage 1
+// Launch outpost deck at (0, startTop, 0) + flush overlapping timber staircase straight into Stage 1 (every riser <= 0.25 m < stepHeight)
 const startTop = maxGround(0, 0, 2.7, 3.0) + 0.45;
 addDeck(0, startTop, 0, 5.4, 2.4, 6.0, matPlanks);
-const stepMidTop = Math.max(startTop + 0.25, maxGround(0, 6.8, 2.3, 3.2) + 0.35);
-addDeck(0, stepMidTop, 6.8, 4.6, 2.6, 6.4, matPlanks);
+const stage1Top = maxGround(0, 14, 2.6, 3.6) + 0.45;
+const stairN = Math.max(4, Math.ceil(Math.abs(stage1Top - startTop) / 0.24));
+const zStart = 2.9, zEnd = 10.35;
+const stepDepth = (zEnd - zStart) / stairN + 0.35;
+for (let s = 1; s <= stairN; s++) {
+  const t = s / (stairN + 1);
+  const sz = zStart + (zEnd - zStart) * ((s - 0.5) / stairN);
+  const sy = startTop + (stage1Top - startTop) * t;
+  addDeck(0, sy, sz, 4.8, 3.2, stepDepth, matPlanks);
+}
 
 // 8 varied trail stages extending forward along +Z: vaults, stepped platforms, gap leaps, and mountain finish beacon
 const STAGES = [
@@ -192,7 +217,7 @@ for (let i = 0; i < STAGES.length; i++) {
   if (i % 2 === 1 || i === 0) lanternPts.push({ x: st.x + side * 3.2, z: st.z + 1.2, scale: 1.2, rotY: 0 });
 }
 barrelPts.push({ x: -2.2, y: startTop, z: -2.0, scale: 1.0, rotY: 0.4 }, { x: 2.2, y: startTop, z: -1.8, scale: 1.0, rotY: 1.2 });
-lanternPts.push({ x: 2.2, y: startTop + 0.96, z: -1.8, scale: 1.1 });
+lanternPts.push({ x: -2.15, y: startTop, z: 2.15, scale: 1.15 });
 
 // Real CC0 Poly Haven photoscanned 3D Megascans props along the outpost trail (automatic procedural fallback offline)
 scatterProps('boulder', boulderPts, { scene, heightAt, sky, shadows: true }).catch(() => {});
