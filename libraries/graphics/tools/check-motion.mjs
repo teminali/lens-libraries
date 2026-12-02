@@ -49,6 +49,19 @@ const run = (secs, fn) => { for (let i = 0; i < secs * 60; i++) fn(1 / 60, i / 6
   h2.input.set({ forward: 1 }); cam.position.set(0, 3, -6); cam.lookAt(0, 0, 10);
   let minD = 99; run(3, dt => { h2.update(dt, cam); minD = Math.min(minD, Math.hypot(h2.position.x - rock.center.x, h2.position.z - rock.center.z)); });
   ok(minD > 1.5 || h2.position.y > rock.center.y + 0.5, `never walks through a rock: closest ${minD.toFixed(2)} m (y ${h2.position.y.toFixed(2)})`);
+  // spawning at ground height inside a raised deck places hero flush on deck top (never sunk)
+  const deckY = heightAt(0, 0);
+  const deck = new THREE.Box3(new THREE.Vector3(-4, deckY - 0.4, -4), new THREE.Vector3(4, deckY + 0.85, 4));
+  const h3 = createCharacter({ scene: new THREE.Scene(), heightAt, position: [0, deckY, 0], keyboard: false, colliders: [deck] });
+  ok(Math.abs(h3.position.y - deck.max.y) < 1e-4, `spawns flush on top of raised deck: y=${h3.position.y.toFixed(3)} vs deckTop=${deck.max.y.toFixed(3)}`);
+  h3.input.set({ forward: 1 }); run(0.3, dt => h3.update(dt, cam));
+  ok(Math.abs(h3.position.y - deck.max.y) < 0.05, `stays cleanly atop deck while running: y=${h3.position.y.toFixed(3)}`);
+  // figure foot-IK stays atop raised deck (never pulls pelvis down to lower terrain underneath)
+  const h4 = createCharacter({ scene: new THREE.Scene(), heightAt, position: [0, deckY, 0], keyboard: false, colliders: [deck], body: { kind: 'human', detail: 'low' } });
+  await new Promise(r => setTimeout(r, 40));
+  run(1.0, dt => h4.update(dt, cam));
+  const hipWorldY = h4.body?.bones?.hips ? new THREE.Vector3().setFromMatrixPosition(h4.body.bones.hips.matrixWorld).y : h4.position.y + 0.9;
+  ok(h4.body && hipWorldY > deck.max.y + 0.7, `figure hips remain cleanly above deck surface: hipY=${hipWorldY.toFixed(3)} vs deckTop=${deck.max.y.toFixed(3)}`);
 }
 
 // ---- the vehicle ----------------------------------------------------------------------------------------------------------------------------------

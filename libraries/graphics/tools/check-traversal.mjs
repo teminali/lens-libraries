@@ -13,6 +13,7 @@ registerHooks({ resolve(spec, ctx, next) {
   return next(spec, ctx);
 } });
 const THREE = await import('three');
+const { createCharacter } = await import('../src/character.js');
 const { createTraversal, createSpringChain } = await import('../src/traversal.js');
 
 const ok = (name, cond, info = '') => {
@@ -98,6 +99,20 @@ for (let i = 0; i < 30; i++) spring.update(1 / 60);
 const p0 = new THREE.Vector3(), p1 = new THREE.Vector3();
 chain[0].getWorldPosition(p0); chain[1].getWorldPosition(p1);
 ok('spring chain remains finite and preserves link length', Number.isFinite(p1.x) && Math.abs(p0.distanceTo(p1) - 0.25) < 0.02, `dist=${p0.distanceTo(p1).toFixed(3)}`);
+
+// 5. Real createCharacter + createTraversal: obstacles become solid colliders and un-sink spawn onto decks
+{
+  const s2 = new THREE.Scene();
+  const hAt = () => 10;
+  const startDeck = new THREE.Box3(new THREE.Vector3(-3, 9.6, -3), new THREE.Vector3(3, 10.8, 3));
+  const blockWall = new THREE.Box3(new THREE.Vector3(-2, 10.8, 4.5), new THREE.Vector3(2, 12.6, 5.5));
+  const realHero = createCharacter({ scene: s2, heightAt: hAt, position: [0, 10, 0], keyboard: false, body: 'simple' });
+  const t2 = createTraversal({ scene: s2, hero: realHero, obstacles: [startDeck, blockWall] });
+  ok('traversal snaps sunk character spawn onto deck top', Math.abs(realHero.position.y - 10.8) < 1e-4, `y=${realHero.position.y.toFixed(3)}`);
+  realHero.input.set({ forward: 1, run: true });
+  for (let i = 0; i < 90; i++) { realHero.update(1 / 60); t2.update(1 / 60); }
+  ok('traversal obstacles block character horizontally without pass-through', realHero.position.z < 4.55 && realHero.position.z > 3.5, `z=${realHero.position.z.toFixed(2)}`);
+}
 
 trav.dispose();
 console.log('\nall passed');

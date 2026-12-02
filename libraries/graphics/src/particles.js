@@ -82,9 +82,9 @@ const PRESETS = {
     L({ rate: 6, life: [0.08, 0.16], speed: [0, 0], size: [0.6, 0.8, 0.9], cells: [0, 1], add: true, colors: [[0, 6, 3.5, 1.2, 0.8], [1, 3, 1, 0.2, 0]] }),
   ],
   dust: [
-    L({ rate: 10, life: [3, 5], speed: [0.4, 1.4], cone: 1.4, area: [1.2, 0.05, 1.2], offset: [0, 0.2, 0], gravity: [0, -0.15, 0], drag: 0.9, turb: 0.35, size: [0.6, 2.0, 3.2], spin: 0.3, cells: [1, 2], lit: 1,
-      colors: [[0, 0.5, 0.42, 0.31, 0], [0.15, 0.48, 0.4, 0.3, 0.42], [1, 0.55, 0.47, 0.36, 0]] }),
-    L({ rate: 14, life: [5, 9], speed: [0.05, 0.2], cone: 3.14, area: [3, 1.5, 3], offset: [0, 1.5, 0], turb: 0.4, size: [0.025, 0.03, 0.025], sizeVar: 0.5, cells: [4, 1], add: true, colors: [[0, 1.4, 1.25, 1, 0], [0.3, 1.4, 1.25, 1, 0.7], [1, 1.4, 1.25, 1, 0]] }),
+    L({ rate: 8, life: [1.6, 2.8], speed: [0.25, 0.8], cone: 1.4, area: [1.2, 0.05, 1.2], offset: [0, 0.12, 0], gravity: [0, -0.1, 0], drag: 0.9, turb: 0.35, size: [0.16, 0.34, 0.54], spin: 0.3, cells: [1, 2], lit: 0.4,
+      colors: [[0, 0.78, 0.72, 0.62, 0], [0.2, 0.76, 0.7, 0.6, 0.055], [1, 0.8, 0.74, 0.65, 0]] }),
+    L({ rate: 14, life: [5, 9], speed: [0.05, 0.2], cone: 3.14, area: [3, 1.5, 3], offset: [0, 1.5, 0], turb: 0.4, size: [0.02, 0.03, 0.02], sizeVar: 0.5, cells: [4, 1], add: true, colors: [[0, 1.4, 1.25, 1, 0], [0.3, 1.4, 1.25, 1, 0.7], [1, 1.4, 1.25, 1, 0]] }),
   ],
   spray: [
     L({ rate: 160, life: [0.7, 1.3], speed: [6, 9], cone: 0.09, area: [0.05, 0.05, 0.05], gravity: [0, -9.8, 0], drag: 0.35, size: [0.05, 0.07, 0.09], sizeVar: 0.5, stretch: 0.9, cells: [7, 1], lit: 1,
@@ -124,7 +124,7 @@ uniform float uTime, uDrag, uTurb, uSpin, uRot0, uStretch, uSizeVar, uLit;
 uniform vec3 uAccel, uWind, uSize;
 uniform vec4 uColT; uniform vec4 uC0, uC1, uC2, uC3;
 uniform vec2 uCells;
-varying vec4 vColor; varying vec2 vUv; varying float vViewZ; varying float vShade;
+varying vec4 vColor; varying vec2 vUv; varying float vViewZ; varying float vShade; varying float vNear;
 #include <fog_pars_vertex>
 void main() {
   float t = uTime - aP0B.w, life = aV0L.w;
@@ -160,6 +160,7 @@ void main() {
   mv.xy += c * s;
   gl_Position = projectionMatrix * mv;
   vViewZ = -mv.z;
+  vNear = max(1.2, abs(s) * 1.6);
   vec4 col = a < uColT.y ? mix(uC0, uC1, (a - uColT.x) / max(uColT.y - uColT.x, 1e-4))
            : a < uColT.z ? mix(uC1, uC2, (a - uColT.y) / max(uColT.z - uColT.y, 1e-4))
            :               mix(uC2, uC3, (a - uColT.z) / max(uColT.w - uColT.z, 1e-4));
@@ -176,7 +177,7 @@ uniform vec3 uTint; uniform float uLit, uSoft;
 #ifdef SOFT
 uniform sampler2D tDepth;
 #endif
-varying vec4 vColor; varying vec2 vUv; varying float vViewZ; varying float vShade;
+varying vec4 vColor; varying vec2 vUv; varying float vViewZ; varying float vShade; varying float vNear;
 #include <fog_pars_fragment>
 void main() {
   vec4 tex = texture2D(uMap, vUv);
@@ -187,7 +188,7 @@ void main() {
   float scene = texture2D(tDepth, gl_FragCoord.xy / vec2(textureSize(tDepth, 0))).r;
   alpha *= clamp((scene - vViewZ) / uSoft, 0.0, 1.0);
   #endif
-  alpha *= clamp((vViewZ - 0.2) / 1.2, 0.0, 1.0);   // no hard cut through the camera
+  alpha *= smoothstep(0.35, vNear, vViewZ);        // large billboards fade cleanly well before filling the camera lens
   if (alpha < 0.002) discard;
   #ifdef USE_FOG
     #ifdef FOG_EXP2

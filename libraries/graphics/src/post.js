@@ -65,9 +65,9 @@ const PRESETS = {
 // what each tier costs: scene MSAA (only below 1.5 pixels per CSS pixel: on a dense screen SMAA does the edges for a fraction of the cost), AO resolution scale
 // (0 = off; half resolution, then denoised, reads the same as full and costs a quarter), shaft samples and resolution scale, internal pixel-ratio cap
 const TIERS = {
-  high: { msaa: 4, ao: 0.5, aoSamples: 16, rays: 40, raysScale: 0.5, pr: 2 },
-  medium: { msaa: 0, ao: 0.5, aoSamples: 8, rays: 28, raysScale: 0.5, pr: 1.25 },
-  low: { msaa: 0, ao: 0, aoSamples: 8, rays: 20, raysScale: 0.25, pr: 1 },
+  high: { msaa: 4, ao: 0.5, aoSamples: 8, rays: 24, raysScale: 0.4, pr: 1.25 },
+  medium: { msaa: 0, ao: 0.5, aoSamples: 6, rays: 18, raysScale: 0.35, pr: 1.0 },
+  low: { msaa: 0, ao: 0, aoSamples: 6, rays: 14, raysScale: 0.25, pr: 0.85 },
 };
 const ORDER = ['high', 'medium', 'low'];
 const TONE = { aces: THREE.ACESFilmicToneMapping, agx: THREE.AgXToneMapping, neutral: THREE.NeutralToneMapping ?? THREE.ACESFilmicToneMapping };
@@ -266,8 +266,8 @@ void main(){
   float R = coc(viewZ(vUv));
   if (R < 0.0004) { gl_FragColor = c0; return; }
   vec3 acc = c0.rgb; float ws = 1.0;
-  for (int i = 0; i < 24; i++) {
-    float fi = float(i) + 0.5, rr = sqrt(fi / 24.0), a = fi * 2.39996323;
+  for (int i = 0; i < 14; i++) {
+    float fi = float(i) + 0.5, rr = sqrt(fi / 14.0), a = fi * 2.39996323;
     vec2 uv = vUv + vec2(cos(a) / uAspect, sin(a)) * rr * R;
     float w = clamp((coc(viewZ(uv)) - rr * R) / (0.25 * R) + 1.0, 0.0, 1.0);
     acc += texture2D(tDiffuse, uv).rgb * w; ws += w;
@@ -451,7 +451,7 @@ void main(){
     const w = Math.max(1, Math.floor(W * pr)), h = Math.max(1, Math.floor(H * pr));
     if (ao && ao.isGT) ao.setSize(Math.max(1, w * tier.ao * kn.ao | 0), Math.max(1, h * tier.ao * kn.ao | 0));
     if (dof) dof.uniforms.uAspect.value = w / h;
-    bloom.setSize(Math.max(1, w * 0.75 | 0), Math.max(1, h * 0.75 | 0));
+    bloom.setSize(Math.max(1, w * 0.5 | 0), Math.max(1, h * 0.5 | 0));
     fxaa.uniforms.resolution.value.set(1 / w, 1 / h);
     final.uniforms.uAspect.value = w / h;
   }
@@ -530,14 +530,14 @@ void main(){
     },
   };
 
-  // auto quality: after a warm-up, any 2.5 s stretch below targetFps drops one tier (never back up on its own: no flicker between tiers)
+  // auto quality: after a short warm-up, any 1.5 s stretch below targetFps drops one tier (never back up on its own: no flicker between tiers)
   let warm = 0, acc = 0, frames = 0;
   function monitor(dt) {
     if (o.quality !== 'auto' || tierName === 'low') return;
     const gov = currentQuality(); if (gov && gov.auto) return;            // a quality manager is steering this page's knobs: it decides, not this
-    warm += dt; if (warm < 2) return;
+    warm += dt; if (warm < 1.2) return;
     acc += dt; frames++;
-    if (acc < 2.5) return;
+    if (acc < 1.5) return;
     const fps = frames / acc; acc = 0; frames = 0;
     if (fps < o.targetFps) {
       tierName = ORDER[ORDER.indexOf(tierName) + 1]; applyFx();

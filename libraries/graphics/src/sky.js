@@ -238,8 +238,8 @@ export function createSky(opts = {}) {
     if (csmCam) {
       import('three/addons/csm/CSM.js').then(({ CSM }) => {
         csm = new CSM({
-          maxFar: co.maxFar ?? 220, cascades: co.cascades ?? 3, mode: co.mode || 'practical',
-          parent: scene, shadowMapSize: co.shadowMapSize ?? 2048, lightDirection: new THREE.Vector3(0, -1, 0),
+          maxFar: co.maxFar ?? 180, cascades: co.cascades ?? 3, mode: co.mode || 'practical',
+          parent: scene, shadowMapSize: co.shadowMapSize ?? 1536, lightDirection: new THREE.Vector3(0, -1, 0),
           lightIntensity: sunLight.intensity, shadowBias: -0.00025, camera: csmCam,
         });
         csm.fade = true;

@@ -869,7 +869,7 @@ function bakeImpostors(renderer, list, tex) {
 
 /** Scatter species over the ground with LOD, culling, wind and shadows. See the options at the top of this file. */
 export function createFoliage(opts = {}) {
-  const o = { area: Infinity, seed: 1, variants: 2, density: 1, viewDistance: 650, lodScale: 1, cellSize: 32, waterLevel: 0, beachHeight: 2.6, highland: 45, shadows: true, translucency: 1,
+  const o = { area: Infinity, seed: 1, variants: 2, density: 1, viewDistance: 360, lodScale: 1, cellSize: 32, waterLevel: 0, beachHeight: 2.6, highland: 45, shadows: true, translucency: 1,
     buildBudgetMs: 2.5, nearFade: 1.5, ...opts };
   const { scene, renderer, heightAt } = o; if (!scene || !heightAt) throw new Error('createFoliage needs { scene, heightAt(x, z) }');
   const area = typeof o.area === 'number' ? { minX: -o.area / 2, maxX: o.area / 2, minZ: -o.area / 2, maxZ: o.area / 2 } : o.area;
@@ -897,12 +897,12 @@ export function createFoliage(opts = {}) {
     const lodDefs = [[s.lods[0], [e.far * 0.9, e.far]], [s.lods[1], [e.far * 0.9, e.far]]]; if (e.bill) lodDefs.push([[{ kind: 'billboard', geometry: imp.geos.get(s) }], [e.far * 0.88, e.far]]);
     e.lods = lodDefs.map(([parts, fade], li) => { const cap = 64; const attrM = new THREE.InstancedBufferAttribute(new Float32Array(cap * 16), 16), attrC = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3); attrM.setUsage(THREE.DynamicDrawUsage); attrC.setUsage(THREE.DynamicDrawUsage);
       const meshes = parts.map((p) => { const mat = makeMaterial(p.kind, tex, shared, fade, p.kind === 'billboard' ? imp.rt.texture : null); const mesh = new THREE.InstancedMesh(p.geometry, mat.m, cap); mesh.instanceMatrix = attrM; mesh.instanceColor = attrC; mesh.customDepthMaterial = mat.dm; mesh.count = 0; mesh.frustumCulled = false;
-        mesh.castShadow = mesh.userData.shadow = o.shadows && li < (s.billboard ? 2 : 1) && p.kind !== 'billboard' && s.near > 20; mesh.receiveShadow = true; mesh.name = `${s.name}:${li}:${p.kind}`; group.add(mesh); return { mesh, mat }; });
+        mesh.castShadow = mesh.userData.shadow = o.shadows && li === 0 && p.kind !== 'billboard' && s.near > 20; mesh.receiveShadow = true; mesh.name = `${s.name}:${li}:${p.kind}`; group.add(mesh); return { mesh, mat }; });
       return { meshes, attrM, attrC, cap, list: [], count: 0, fadeK: fade[0] / e.far }; }); }
 
   // the quality knob: density of the small plants, draw / LOD distances, and (from the second step) shadows from the nearest band only
   let densK = 1, rebuild = false;
-  const knob = registerKnob({ name: 'foliage', order: 20, levels: [1, 0.8, 0.65, 0.5], apply: (v, i) => {
+  const knob = registerKnob({ name: 'foliage', order: 20, levels: [1, 0.75, 0.5, 0.3], apply: (v, i) => {
     densK = v; maxFar = 0;
     for (const e of spList) {
       [e.near, e.mid, e.far] = e.base.map((d) => d * v); maxFar = Math.max(maxFar, e.far);
@@ -945,7 +945,7 @@ export function createFoliage(opts = {}) {
   const frustum = new THREE.Frustum(), pv = new THREE.Matrix4(); const lastPos = new THREE.Vector3(1e9, 0, 0), lastDir = new THREE.Vector3(), dir = new THREE.Vector3(); let drawn = 0;
   const pending = []; let nPending = 0, more = false;                    // cells still to plant, nearest first (time-sliced: buildBudgetMs a frame)
   const use = (e, li, d) => { const k = e.thin && densK < 1 ? Math.ceil(d.n * densK) : d.n; if (!k) return; const l = e.lods[li]; l.list.push(d, k); l.count += k; };
-  function refresh(camera, all = false) {
+  function refresh(camera, all = false, budgetMs = o.buildBudgetMs) {
     rebuild = false;
     frame++; camera.updateMatrixWorld(); pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); frustum.setFromProjectionMatrix(pv);
     const cx = camera.position.x, cz = camera.position.z; for (const e of spList) for (const l of e.lods) { l.list.length = 0; l.count = 0; }
@@ -958,7 +958,7 @@ export function createFoliage(opts = {}) {
         const p = pending[nPending] || (pending[nPending] = {}); nPending++; p.c = c; p.si = si; p.li = li; p.dist = dist; }
     }
     if (nPending) {                                                       // plant the nearest missing cells within the frame's budget
-      const list = pending.slice(0, nPending).sort((a, b) => a.dist - b.dist), end = performance.now() + o.buildBudgetMs; let k = 0;
+      const list = pending.slice(0, nPending).sort((a, b) => a.dist - b.dist), end = performance.now() + budgetMs; let k = 0;
       for (; k < list.length && (all || k === 0 || performance.now() < end); k++) { const p = list[k]; use(spList[p.si], p.li, generate(p.c, p.si)); }
       more = k < list.length; nPending = 0;
     } else more = false;
@@ -978,7 +978,7 @@ export function createFoliage(opts = {}) {
     /** Every frame: wind time, and the instance lists when the camera has moved or turned enough. */
     update(dt, camera) {
       shared.uTime.value += dt; if (!camera) return; shared.uEye.value.copy(camera.position);
-      camera.getWorldDirection(dir); if (more || rebuild || camera.position.distanceToSquared(lastPos) > 4 || dir.dot(lastDir) < 0.9985) refresh(camera, frame === 0);
+      camera.getWorldDirection(dir); if (more || rebuild || camera.position.distanceToSquared(lastPos) > 4 || dir.dot(lastDir) < 0.9985) refresh(camera, false, frame === 0 ? Math.max(o.buildBudgetMs, 10) : o.buildBudgetMs);
     },
     setWind(x, z, strength = shared.uWind.value) { shared.uWindDir.value.set(x, z).normalize(); shared.uWind.value = strength; },
     setSnow(amount) { shared.uSnow.value = clamp(amount, 0, 1); },

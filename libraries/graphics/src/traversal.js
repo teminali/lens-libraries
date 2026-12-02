@@ -32,11 +32,34 @@ const angleDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) 
 
 export function createTraversal(opts = {}) {
   const o = {
-    obstacles: [], vaultMin: 0.45, vaultMax: 1.35, mantleMax: 2.25, reach: 1.35,
+    obstacles: [], collide: true, vaultMin: 0.45, vaultMax: 1.35, mantleMax: 2.25, reach: 1.35,
     bankStrength: 1.0, debugTrajectory: false, ...opts,
   };
   const { scene, hero } = o;
   if (!scene || !hero) throw new Error('createTraversal needs { scene, hero }');
+
+  // Register traversal obstacles as solid standable/pushable colliders on the hero (unless opted out via collide: false).
+  const registeredBoxes = [], syncedObjs = [];
+  if (o.collide !== false) {
+    if (Array.isArray(hero.colliders)) {
+      for (const item of o.obstacles) {
+        if (!item) continue;
+        if (item.isBox3 || (item.min && item.max)) {
+          if (!hero.colliders.includes(item)) { hero.colliders.push(item); registeredBoxes.push(item); }
+        } else if (item.isObject3D) {
+          const b = new THREE.Box3().setFromObject(item);
+          hero.colliders.push(b); registeredBoxes.push(b); syncedObjs.push({ obj: item, box: b });
+        }
+      }
+    } else if (hero.world && typeof hero.world.add === 'function') {
+      for (const item of o.obstacles) {
+        if (item && (item.isObject3D || item.isBox3 || (item.min && item.max))) {
+          registeredBoxes.push(hero.world.add(item));
+        }
+      }
+    }
+    hero.snap?.();
+  }
 
   // --- trajectory prediction history + UE5-style debug ribbon ---
   const PAST = 8, FUT = 10;
@@ -261,8 +284,10 @@ export function createTraversal(opts = {}) {
 
   function update(dt) {
     dt = Math.min(dt, 0.05);
-    // Auto-trigger vault/mantle when the player leaps forward toward an obstacle
-    if (mode === 'locomotion' && !hero.vehicle && (((hero.state === 'jump' && (wasGrounded || hero.velocity.y > -2.5))) || (hero.input?.jump && hero.speed > 1.2))) {
+    for (let i = 0; i < syncedObjs.length; i++) syncedObjs[i].box.setFromObject(syncedObjs[i].obj);
+    // Auto-trigger vault/mantle when the player leaps or presses jump while running into an obstacle
+    const wantPush = Math.abs(hero.input?.forward || 0) > 0.2 || Math.abs(hero.input?.right || 0) > 0.2;
+    if (mode === 'locomotion' && !hero.vehicle && (((hero.state === 'jump' && (wasGrounded || hero.velocity.y > -2.5))) || (hero.input?.jump && (hero.speed > 0.5 || wantPush)))) {
       tryTraverse();
     }
 
@@ -277,6 +302,7 @@ export function createTraversal(opts = {}) {
         om * om * pStart.y + 2 * om * e * pMid.y + e * e * pEnd.y,
         om * om * pStart.z + 2 * om * e * pMid.z + e * e * pEnd.z
       );
+      hero.velocity.set(0, 0, 0);
       if (hero.body && hero.body.object) hero.body.object.position.copy(hero.position);
       if (u >= 1) {
         const carry = mode === 'vault' ? Math.max(hero.speed, 4.5) : 1.5;
@@ -317,6 +343,10 @@ export function createTraversal(opts = {}) {
     setDebug(v) { if (v) buildDebug(); if (dbgGroup) dbgGroup.visible = !!v; },
     update,
     dispose() {
+      for (const h of registeredBoxes) {
+        if (h && h.shapes && hero.world?.remove) hero.world.remove(h);
+        else if (Array.isArray(hero.colliders)) { const i = hero.colliders.indexOf(h); if (i >= 0) hero.colliders.splice(i, 1); }
+      }
       if (dbgGroup) {
         scene.remove(dbgGroup);
         dbgPastLine.geometry.dispose(); dbgPastLine.material.dispose();

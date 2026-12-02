@@ -137,7 +137,6 @@ export function createCharacter(opts = {}) {
   // ---- state --------------------------------------------------------------------------------------------------------------------------------------
   const position = root.position; const velocity = new THREE.Vector3();
   toVec3(o.position, position);
-  { const g = heightAt(position.x, position.z); if (!(position.y >= g)) position.y = g; }
   const maxTan = Math.tan(THREE.MathUtils.degToRad(o.maxSlope));
   const R = 0.32 * o.scale, H = 1.8 * o.scale;
   let grounded = true, coyote = 0, jumpBuf = 0, phase = 0, t = 0, lastStepSide = 0, swimming = false;
@@ -147,8 +146,9 @@ export function createCharacter(opts = {}) {
 
   const api = {
     object: root, position, velocity, input, heading: o.heading, speed: 0, state: 'idle', grounded: true, impact: 0, vehicle: null, active: true,
+    colliders: o.colliders, world: o.world,
     cameraHeight: 1.55 * o.scale, cameraDistance: 5.5 * o.scale,
-    update, enter, exit, teleport, dispose,
+    update, enter, exit, teleport, snap, dispose,
     /** Called by the vehicle each step it moves, so a seated driver never lags a frame. */
     followSeat,
   };
@@ -157,16 +157,67 @@ export function createCharacter(opts = {}) {
   // ground + what you can stand on: the terrain, the tops of boxes and spheres no higher than a step above the feet
   function supportAt(x, z, feet) {
     let g = heightAt(x, z);
+    const sr = R * 0.45;
     for (const c of o.colliders) {
-      if (c.min && c.max) { if (x > c.min.x && x < c.max.x && z > c.min.z && z < c.max.z && feet >= c.max.y - o.stepHeight && c.max.y > g) g = c.max.y; }
+      if (c.min && c.max) { if (x > c.min.x - sr && x < c.max.x + sr && z > c.min.z - sr && z < c.max.z + sr && feet >= c.max.y - o.stepHeight && c.max.y > g) g = c.max.y; }
       else if (c.center) {
-        const dx = x - c.center.x, dz = z - c.center.z, d2 = dx * dx + dz * dz, r2 = c.radius * c.radius * 0.8;
-        if (d2 < r2) { const top = c.center.y + Math.sqrt(c.radius * c.radius - d2); if (feet >= top - o.stepHeight && top > g) g = top; }
+        const dx = x - c.center.x, dz = z - c.center.z, d2 = dx * dx + dz * dz, r2 = c.radius * c.radius * 0.85;
+        if (d2 < r2) { const top = c.center.y + Math.sqrt(Math.max(0, c.radius * c.radius - d2)); if (feet >= top - o.stepHeight && top > g) g = top; }
       }
     }
     if (o.world) { const w = o.world.groundAt(x, z, feet, o.stepHeight); if (w > g) g = w; }
     return g;
   }
+  function topAt(x, z) {
+    let g = heightAt(x, z);
+    const sr = R * 0.45;
+    for (const c of o.colliders) {
+      if (c.min && c.max) { if (x > c.min.x - sr && x < c.max.x + sr && z > c.min.z - sr && z < c.max.z + sr && c.max.y > g) g = c.max.y; }
+      else if (c.center) {
+        const dx = x - c.center.x, dz = z - c.center.z, d2 = dx * dx + dz * dz, r2 = c.radius * c.radius * 0.85;
+        if (d2 < r2) { const top = c.center.y + Math.sqrt(Math.max(0, c.radius * c.radius - d2)); if (top > g) g = top; }
+      }
+    }
+    if (o.world) { const w = o.world.groundAt(x, z, 1e9, 0); if (w > g) g = w; }
+    return g;
+  }
+  // lift feet cleanly onto the top of any solid deck/platform enclosing the feet (without climbing under overhead bridges)
+  function unembedAt(x, z, feet) {
+    let y = Math.max(feet, heightAt(x, z));
+    const sr = R * 0.45;
+    for (let iter = 0; iter < 4; iter++) {
+      let raised = false;
+      for (const c of o.colliders) {
+        if (c.min && c.max) {
+          if (x > c.min.x - sr && x < c.max.x + sr && z > c.min.z - sr && z < c.max.z + sr && y < c.max.y - 1e-4 && c.min.y < y + H - 0.15 && c.max.y > y) {
+            y = c.max.y; raised = true;
+          }
+        } else if (c.center) {
+          const dx = x - c.center.x, dz = z - c.center.z, d2 = dx * dx + dz * dz;
+          if (d2 < c.radius * c.radius * 0.85) {
+            const top = c.center.y + Math.sqrt(Math.max(0, c.radius * c.radius - d2));
+            if (y < top - 1e-4 && c.center.y - c.radius < y + H - 0.15 && top > y) { y = top; raised = true; }
+          }
+        }
+      }
+      if (o.world && o.world.near) {
+        for (const s of o.world.near(x, z, sr)) {
+          if (y >= s.top - 1e-4 || s.bottom >= y + H - 0.15 || s.top <= y) continue;
+          if (s.type === 'box') {
+            const dx = x - s.x, dz = z - s.z, lx = dx * s.c - dz * s.s, lz = dx * s.s + dz * s.c;
+            if (Math.abs(lx) < s.hx + sr && Math.abs(lz) < s.hz + sr) { y = s.top; raised = true; }
+          } else if (s.type === 'cylinder') {
+            if (Math.hypot(x - s.x, z - s.z) < s.r + sr) { y = s.top; raised = true; }
+          } else {
+            y = s.top; raised = true;
+          }
+        }
+      }
+      if (!raised) break;
+    }
+    return y;
+  }
+  position.y = Number.isFinite(position.y) ? unembedAt(position.x, position.z, position.y) : topAt(position.x, position.z);
   // push the body (a vertical capsule of radius R) out of colliders it overlaps sideways
   function pushOut() {
     for (const v of scene.userData.lensVehicles || []) {           // parked or moving vehicles: two circles along the body
@@ -184,8 +235,11 @@ export function createCharacter(opts = {}) {
         if (position.y >= c.max.y - o.stepHeight || position.y + H <= c.min.y) continue;
         const cx = THREE.MathUtils.clamp(position.x, c.min.x, c.max.x), cz = THREE.MathUtils.clamp(position.z, c.min.z, c.max.z);
         let dx = position.x - cx, dz = position.z - cz, d = Math.hypot(dx, dz);
-        if (d === 0) { // inside: leave by the nearest face
-          const f = [position.x - c.min.x, c.max.x - position.x, position.z - c.min.z, c.max.z - position.z]; const i = f.indexOf(Math.min(...f));
+        if (d === 0) { // inside: pop onto deck top if deeply centered vertically within body, else push out nearest side
+          const f = [position.x - c.min.x, c.max.x - position.x, position.z - c.min.z, c.max.z - position.z];
+          const minEdge = Math.min(...f);
+          if (minEdge > R * 2 && c.max.y - position.y <= H * 0.72) { position.y = c.max.y; if (velocity.y < 0) velocity.y = 0; continue; }
+          const i = f.indexOf(minEdge);
           dx = [-1, 1, 0, 0][i]; dz = [0, 0, -1, 1][i]; d = 0; position.x += dx * (f[i] + R); position.z += dz * (f[i] + R);
         } else if (d < R) { dx /= d; dz /= d; position.x += dx * (R - d); position.z += dz * (R - d); }
         else continue;
@@ -363,8 +417,15 @@ export function createCharacter(opts = {}) {
     return true;
   }
   function teleport(x, z, y) {
-    position.set(x, 0, z); position.y = y ?? supportAt(x, z, 1e9);
-    velocity.set(0, 0, 0); grounded = true;
+    position.set(x, Number.isFinite(y) ? y : heightAt(x, z), z);
+    position.y = Number.isFinite(y) ? unembedAt(x, z, y) : topAt(x, z);
+    velocity.set(0, 0, 0); grounded = true; syncSkin(0);
+  }
+  function snap() {
+    position.y = Number.isFinite(position.y) ? unembedAt(position.x, position.z, position.y) : topAt(position.x, position.z);
+    if (velocity.y < 0) velocity.y = 0;
+    grounded = true;
+    syncSkin(0);
   }
   function nearestVehicle() {
     let best = null, bd = 4.2;
@@ -424,7 +485,8 @@ export function createCharacter(opts = {}) {
     import('./figure.js').then(({ createFigure }) => {
       if (disposed) return;
       ownSkin = true;
-      useBody(createFigure({ seed: 7, detail: 'medium', shadows: o.shadows, ...figOpts, heightAt, snap: false, position: [root.position.x, root.position.y, root.position.z] }));
+      const footGroundAt = (x, z) => Math.max(supportAt(x, z, position.y), position.y - o.stepHeight);
+      useBody(createFigure({ seed: 7, detail: 'medium', shadows: o.shadows, ...figOpts, heightAt: footGroundAt, snap: false, position: [root.position.x, root.position.y, root.position.z] }));
     }, keepSimple);
   }
 
