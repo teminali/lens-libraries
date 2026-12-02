@@ -129,7 +129,7 @@ import { createPhysics } from 'lens-graphics/physics.js';
 import { enableDualQuaternionSkinning } from 'lens-graphics/skinning.js';
 import { createActiveRagdoll } from 'lens-graphics/ragdoll.js';
 import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
-import { loadHDRI, loadPBR, loadProp, loadCharacter, scatterProps } from 'lens-graphics/assets.js';
+import { loadHDRI, streamPBR, loadProp, loadCharacter, scatterProps } from 'lens-graphics/assets.js';
 
 const q = new URLSearchParams(location.search);
 const seed = testSeed(27);
@@ -165,21 +165,12 @@ const foliage = createFoliage({
 const world = createCollisionWorld({ heightAt });
 world.add(foliage);
 
-// 4. Real 2K Photoscanned Poly Haven PBR Architectural Materials (with procedural fallback offline)
-const mats = createMaterials({ renderer });
-const [pbrTiles, pbrMasonry, pbrGranite, pbrPlanks, pbrConcrete] = await Promise.all([
-  loadPBR('stone_tiles',      { renderer, materials: mats, resolution: '2k', repeat: 5, fallback: 'stone' }),
-  loadPBR('castle_wall',      { renderer, materials: mats, resolution: '2k', repeat: 3, fallback: 'stone' }),
-  loadPBR('granite_tile',     { renderer, materials: mats, resolution: '2k', repeat: 2, fallback: 'stone' }),
-  loadPBR('cedar_planks',     { renderer, materials: mats, resolution: '2k', repeat: 3, fallback: 'planks' }),
-  loadPBR('chipped_concrete', { renderer, materials: mats, resolution: '2k', repeat: 2, fallback: 'concrete' }),
-]);
-for (const m of [pbrTiles, pbrMasonry, pbrGranite, pbrPlanks, pbrConcrete]) {
-  if (m) {
-    m.envMapIntensity = 0.85;
-    sky.setupMaterial(m);
-  }
-}
+// 4. Non-blocking Real 2K Photoscanned Poly Haven PBR Architectural Materials (instant frame-0 boot, streams 2K textures in background)
+const pbrTiles    = streamPBR('stone_tiles',      { renderer, sky, resolution: '2k', repeat: 5 });
+const pbrMasonry  = streamPBR('castle_wall',      { renderer, sky, resolution: '2k', repeat: 3 });
+const pbrGranite  = streamPBR('granite_tile',     { renderer, sky, resolution: '2k', repeat: 2 });
+const pbrPlanks   = streamPBR('cedar_planks',     { renderer, sky, resolution: '2k', repeat: 3 });
+const pbrConcrete = streamPBR('chipped_concrete', { renderer, sky, resolution: '2k', repeat: 2 });
 const matIron = sky.setupMaterial(new THREE.MeshStandardMaterial({ color: 0x525d6b, roughness: 0.34, metalness: 0.62, envMapIntensity: 1.15 }));
 const matBrass = sky.setupMaterial(new THREE.MeshStandardMaterial({ color: 0xc99a52, roughness: 0.26, metalness: 0.82, envMapIntensity: 1.1 }));
 const matSafety = sky.setupMaterial(new THREE.MeshStandardMaterial({ color: 0xd95f18, roughness: 0.46, metalness: 0.18, envMapIntensity: 0.8 }));
@@ -609,7 +600,11 @@ async function initAllSystems() {
     if (hero.body) return res(hero.body);
     const id = setInterval(() => { if (hero.body) { clearInterval(id); res(hero.body); } }, 40);
   });
-  const [hBody] = await Promise.all([waitHero(), hdriPromise, ...sceneryPromises]);
+  const [hBody] = await Promise.all([
+    waitHero(), hdriPromise,
+    pbrTiles.userData.ready, pbrMasonry.userData.ready, pbrGranite.userData.ready, pbrPlanks.userData.ready, pbrConcrete.userData.ready,
+    ...sceneryPromises,
+  ]);
   const hDqs = hBody.dqs || enableDualQuaternionSkinning(hBody);
   dqsHandles.push(hDqs);
   if (hBody.bones) {
@@ -783,14 +778,15 @@ exposeGame({
 window.__sanctuary = { hero, trav, cam, get heroRagdoll() { return heroRagdoll; }, get guardianNpc() { return guardianNpc; }, get runnerNpc() { return runnerNpc; }, dynamicProps, triggerBlast, triggerShove, triggerKnockdown, toggleDqs, resetTrial, initPromise };
 
 // 11. Main 60 FPS Simulation & Render Loop
-const clock = new THREE.Clock();
+let lastFrameTime = performance.now();
 const _ramWorld = new THREE.Vector3();
 const _prevRamWorld = new THREE.Vector3(0, bridgeY + 1.4, 19.0);
 let fpsAcc = 0, fpsFrames = 0;
 
-renderer.setAnimationLoop(() => {
+renderer.setAnimationLoop((now) => {
   quality.update();
-  const dt = Math.min(clock.getDelta(), 1 / 25);
+  const dt = Math.min(Math.max((now - lastFrameTime) * 0.001, 0), 1 / 25);
+  lastFrameTime = now;
   fpsAcc += dt; fpsFrames++;
   if (fpsAcc >= 0.45) {
     document.getElementById('pFps').textContent = `${Math.round(fpsFrames / fpsAcc)} FPS`;

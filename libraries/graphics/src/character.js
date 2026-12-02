@@ -466,13 +466,20 @@ export function createCharacter(opts = {}) {
   // ---- an HD body in place of the simple one: a figure.js body, a model.js glTF (or the Promise loadModel gives), or figure options ({ kind, seed, ... },
   // figure.js loaded only then). The hero moves it and tells it what it is doing; it animates itself (foot IK, look, blinks, mouth). The simple one hides.
   let skin = null, ownSkin = false, addedSkin = false, disposed = false;
+  let resolveReady = null;
+  api.ready = new Promise((r) => { resolveReady = r; });
   const useBody = (b) => {
-    if (!b || !b.object || disposed) { if (b && ownSkin && disposed) b.dispose?.(); return; }
+    if (!b || !b.object || disposed) { if (b && ownSkin && disposed) b.dispose?.(); resolveReady?.(api); return; }
     skin = b; api.body = b; body.visible = false;
     if (!b.object.parent) { scene.add(b.object); addedSkin = true; }
     b.object.scale.setScalar(o.scale); syncSkin(0);
+    resolveReady?.(api);
   };
-  const keepSimple = (e) => console.warn('lens-character: the body did not load; keeping the simple one', e);
+  const keepSimple = (e) => {
+    body.visible = true;
+    console.warn('lens-character: the body did not load; keeping the simple one', e);
+    resolveReady?.(api);
+  };
   const GLB_PRESETS = {
     human_explorer: 'human_explorer', explorer: 'human_explorer', human_male: 'human_explorer', human: 'human_explorer',
     human_runner: 'human_runner', runner: 'human_runner', human_female: 'human_runner',
@@ -488,6 +495,8 @@ export function createCharacter(opts = {}) {
   const wantHD = o.body === undefined ? (typeof window !== 'undefined') : (o.body !== false && o.body !== 'simple');
   const footGroundAt = (x, z) => Math.max(supportAt(x, z, position.y), position.y - o.stepHeight);
   const hex = (v) => (typeof v === 'number' ? '#' + v.toString(16).padStart(6, '0') : v);
+  // Hide legacy primitive capsule doll from frame 0 while the HD character loads so there is never a low-poly flash-then-pop-in
+  if ((o.body && typeof o.body.then === 'function') || (o.body && o.body.object) || glbSpec || wantHD) body.visible = false;
   if (o.body && typeof o.body.then === 'function') o.body.then(useBody, keepSimple);
   else if (o.body && o.body.object) useBody(o.body);
   else if (glbSpec) {
@@ -510,6 +519,8 @@ export function createCharacter(opts = {}) {
       ownSkin = true;
       useBody(createFigure({ seed: 7, detail: 'medium', shadows: o.shadows, ...figOpts, heightAt: footGroundAt, snap: false, position: [root.position.x, root.position.y, root.position.z] }));
     }, keepSimple);
+  } else {
+    resolveReady?.(api);
   }
 
   animate(0);

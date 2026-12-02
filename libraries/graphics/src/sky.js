@@ -225,7 +225,7 @@ export function createSky(opts = {}) {
     sunLight.shadow.bias = -0.0003;
     sunLight.shadow.normalBias = Math.min(0.18, Math.max(0.018, o.shadowSize * 0.0012)); // scaled to frustum: eliminates Peter-Panning detached shadows
     sunLight.shadow.radius = 2.5;
-    renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
     // what the quality manager (settings.js createQuality) may take: map size, then reach
     shadowKnob = registerKnob({ name: 'shadows', order: 30, levels: [[2048, 1], [2048, 0.75], [1024, 0.75], [1024, 0.55], [512, 0.5]], apply: (v) => setShadow(v[0], v[1]) });
   }

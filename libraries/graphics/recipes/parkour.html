@@ -65,7 +65,7 @@ import { createCollisionWorld } from 'lens-graphics/collide.js';
 import { createGameUI } from 'lens-graphics/ui.js';
 import { createQuality } from 'lens-graphics/settings.js';
 import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
-import { loadHDRI, loadPBR, scatterProps } from 'lens-graphics/assets.js';
+import { loadHDRI, streamPBR, scatterProps } from 'lens-graphics/assets.js';
 
 const q = new URLSearchParams(location.search);
 const seed = testSeed(14);
@@ -90,14 +90,10 @@ const foliage = createFoliage({ renderer, scene, heightAt, seed, area: 280, view
 const world = createCollisionWorld({ heightAt });
 world.add(foliage);
 
-// 3. Real 2K photoscanned PBR materials (graceful offline procedural fallback) registered with CSM
+// 3. Non-blocking 2K photoscanned PBR materials (instant frame-0 boot + streams real Poly Haven PBR maps in background, CSM-chained)
 const mats = createMaterials({ renderer });
-const [matPlanks, matStone] = await Promise.all([
-  loadPBR('cedar_planks', { renderer, materials: mats, resolution: '2k', repeat: 2, fallback: 'planks' }),
-  loadPBR('stone_tiles',  { renderer, materials: mats, resolution: '2k', repeat: 2, fallback: 'stone' }),
-]);
-sky.setupMaterial(matPlanks);
-sky.setupMaterial(matStone);
+const matPlanks = streamPBR('cedar_planks', { renderer, sky, resolution: '2k', repeat: 2 });
+const matStone = streamPBR('stone_tiles', { renderer, sky, resolution: '2k', repeat: 2 });
 const matVault = sky.setupMaterial(mats.get('metal_painted', { color: 0xe6681c, mapping: 'world', wear: 0.25 }));
 const matDark = sky.setupMaterial(mats.get('metal_painted', { color: 0x262d38, mapping: 'world', wear: 0.3 }));
 const matAmber = new THREE.MeshStandardMaterial({ color: 0xffb84d, emissive: 0xff8c1a, emissiveIntensity: 1.7, roughness: 0.25 });
@@ -287,10 +283,11 @@ exposeGame({
   actions: { restart: resetRun },
 });
 
-const clock = new THREE.Clock();
-renderer.setAnimationLoop(() => {
+let lastFrameTime = performance.now();
+renderer.setAnimationLoop((now) => {
   quality.update();
-  const dt = Math.min(clock.getDelta(), 1 / 25);
+  const dt = Math.min(Math.max((now - lastFrameTime) * 0.001, 0), 1 / 25);
+  lastFrameTime = now;
   if (ui.paused) { post.render(0); return; }
 
   if (ui.playing && !state.finished) {

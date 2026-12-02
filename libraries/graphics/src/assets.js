@@ -16,7 +16,8 @@
  * Exports:
  *   HDRI_PRESETS, PBR_PRESETS, PROP_PRESETS, CHARACTER_PRESETS, MOCAP_URL
  *   loadHDRI(presetOrUrl, { renderer, scene?, sky?, resolution?: '1k'|'2k'|'4k', background?: false, timeout?: 6000 }) -> Promise<{ texture, envMap, fallback, dispose }>
- *   loadPBR(presetOrId, { renderer?, materials?, resolution?: '1k'|'2k', repeat?: 1, fallback?: 'stone', timeout?: 6000 }) -> Promise<MeshStandardMaterial>
+ *   loadPBR(presetOrId, { renderer?, materials?, target?, resolution?: '1k'|'2k', repeat?: 1, fallback?: 'stone', timeout?: 18000 }) -> Promise<MeshStandardMaterial>
+ *   streamPBR(presetOrId, { renderer?, sky?, resolution?: '1k'|'2k', repeat?: 1, color?, roughness?, timeout?: 18000 }) -> MeshStandardMaterial (instant frame-0 material, streams 2K PBR in background — zero startup await)
  *   loadProp(presetOrId, { scene?, resolution?: '1k'|'2k', position?, rotation?, scale?, heightAt?, shadows?: true, sky?, materials?, timeout?: 9000 }) -> Promise<{ object, meshes, fallback, dispose }>
  *   scatterProps(presetOrId, points, opts?) -> Promise<{ group, items, fallback, dispose }>
  *   loadCharacter(presetOrUrl, { scene?, height?, heightAt?, mocap?: true, animations?, fallbackFigure?, timeout?: 9000, ...modelOpts }) -> Promise<Body>
@@ -222,6 +223,17 @@ export async function loadPBR(presetOrId, opts = {}) {
       roughUrl ? loadTex(tl, roughUrl, false, rep, aniso, timeout).catch(() => null) : Promise.resolve(null),
       aoUrl ? loadTex(tl, aoUrl, false, rep, aniso, timeout).catch(() => null) : Promise.resolve(null),
     ]);
+    if (opts.target && opts.target.isMeshStandardMaterial) {
+      const t = opts.target;
+      t.map = map; t.normalMap = normalMap; t.roughnessMap = roughnessMap; t.aoMap = aoMap;
+      t.color.setHex(0xffffff);
+      t.roughness = roughnessMap ? 1 : (opts.roughness ?? 0.85);
+      t.metalness = opts.metalness ?? 0;
+      t.normalScale.set(opts.normalScale ?? 1.15, opts.normalScale ?? 1.15);
+      t.userData.source = { provider: 'polyhaven', id: spec.id, resolution, fallback: false };
+      t.needsUpdate = true;
+      return t;
+    }
     const mat = new THREE.MeshStandardMaterial({
       map, normalMap, roughnessMap, aoMap,
       roughness: roughnessMap ? 1 : (opts.roughness ?? 0.85),
@@ -237,6 +249,7 @@ export async function loadPBR(presetOrId, opts = {}) {
     PBR_CACHE.set(key, mat);
     return mat;
   } catch (err) {
+    if (opts.target && opts.target.isMeshStandardMaterial) return opts.target;
     if (opts.materials && typeof opts.materials.get === 'function') {
       const fb = opts.materials.get(opts.fallback || spec.fallback || 'stone', { repeat: rep, ...opts.fallbackOpts });
       fb.userData.source = { provider: 'procedural-fallback', id: spec.id, fallback: true, error: err?.message };
@@ -246,6 +259,33 @@ export async function loadPBR(presetOrId, opts = {}) {
     fb.userData.source = { provider: 'basic-fallback', id: spec.id, fallback: true, error: err?.message };
     return fb;
   }
+}
+
+const STREAM_BASE_COLORS = {
+  planks: 0x7c593e, cedar_planks: 0x7c593e, wood_planks: 0x7c593e,
+  stone: 0x9b968c, stone_tiles: 0xa49f96, granite_tile: 0x8b8680, granite_rock: 0x7e7a74, castle_wall: 0x786557,
+  cobble: 0x74726e, cobblestone: 0x74726e, slate_floor: 0x5c626b,
+  concrete: 0x8d8f92, concrete_wall: 0x8d8f92, chipped_concrete: 0x8d8f92,
+  brick: 0x8c4e3e, brick_wall: 0x8c4e3e, snow: 0xe4eaf0, snow_pack: 0xe4eaf0,
+};
+
+/**
+ * Non-blocking streaming PBR material: returns a CSM-ready MeshStandardMaterial synchronously on frame 0
+ * (zero startup await/stall) and streams real 2K/1K Poly Haven diffuse/normal/roughness/AO textures onto it in the background.
+ */
+export function streamPBR(presetOrId, opts = {}) {
+  const spec = PBR_PRESETS[presetOrId] || { id: presetOrId, fallback: opts.fallback || 'stone' };
+  const baseColor = opts.color ?? STREAM_BASE_COLORS[presetOrId] ?? STREAM_BASE_COLORS[spec.fallback] ?? 0x8f8a82;
+  const mat = new THREE.MeshStandardMaterial({
+    color: baseColor,
+    roughness: opts.roughness ?? 0.84,
+    metalness: opts.metalness ?? 0,
+    envMapIntensity: opts.envMapIntensity ?? 0.85,
+  });
+  mat.name = `stream-${spec.id}`;
+  if (opts.sky && typeof opts.sky.setupMaterial === 'function') opts.sky.setupMaterial(mat);
+  mat.userData.ready = loadPBR(presetOrId, { ...opts, target: mat, fresh: true }).catch(() => mat);
+  return mat;
 }
 
 function buildFallbackProp(kind, materials) {
