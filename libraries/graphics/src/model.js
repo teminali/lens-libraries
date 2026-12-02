@@ -106,10 +106,17 @@ export function retargetClip(clip, srcBones, dstBones) {
       }
       tracks.push(new THREE.QuaternionKeyframeTrack(`${dst.name}.quaternion`, tr.times.slice(), vals));
     } else if (prop === 'position' && info.std === 'hips') {
-      // preserve vertical hip bob scaled by target/source hip height ratio
-      const sY = Math.max(0.1, info.bone.getWorldPosition(new THREE.Vector3()).y);
-      const dY = Math.max(0.1, dst.getWorldPosition(new THREE.Vector3()).y);
-      const ratio = dY / sY, vals = new Float32Array(tr.values.length);
+      // preserve hip motion relative to character feet (invariant to world elevation & armature unit scale)
+      const sHipsW = info.bone.getWorldPosition(new THREE.Vector3());
+      const dHipsW = dst.getWorldPosition(new THREE.Vector3());
+      const sFootW = (srcBones.footL || srcBones.footR)?.getWorldPosition(new THREE.Vector3());
+      const dFootW = (dstBones.footL || dstBones.footR)?.getWorldPosition(new THREE.Vector3());
+      const sLegH = Math.max(0.15, sFootW ? Math.abs(sHipsW.y - sFootW.y) : Math.abs(sHipsW.y));
+      const dLegH = Math.max(0.15, dFootW ? Math.abs(dHipsW.y - dFootW.y) : Math.abs(dHipsW.y));
+      const sParS = info.bone.parent ? Math.abs(info.bone.parent.getWorldScale(new THREE.Vector3()).y) || 1 : 1;
+      const dParS = dst.parent ? Math.abs(dst.parent.getWorldScale(new THREE.Vector3()).y) || 1 : 1;
+      const ratio = (dLegH / sLegH) * (sParS / dParS);
+      const vals = new Float32Array(tr.values.length);
       const s0 = info.bone.position, d0 = dst.position;
       for (let i = 0; i < vals.length; i += 3) {
         vals[i] = d0.x + (tr.values[i] - s0.x) * ratio;

@@ -232,6 +232,19 @@ export function createSky(opts = {}) {
   // optional Cascaded Shadow Maps (csm: true or { camera, cascades: 3, maxFar: 220, shadowMapSize: 2048 })
   let csm = null, csmReady = false;
   const csmMats = [];
+  const applyCsm = (mat) => {
+    if (!csm || !mat || mat.userData?.__lensCsm) return;
+    (mat.userData ||= {}).__lensCsm = true;
+    const prev = mat.onBeforeCompile;
+    csm.setupMaterial(mat);
+    if (typeof prev === 'function' && mat.onBeforeCompile !== prev) {
+      const csmCompile = mat.onBeforeCompile;
+      mat.onBeforeCompile = function (shader, r) {
+        prev.call(this, shader, r);
+        csmCompile.call(this, shader, r);
+      };
+    }
+  };
   if (o.shadows && o.csm) {
     const co = typeof o.csm === 'object' ? o.csm : {};
     const csmCam = co.camera || o.camera;
@@ -244,7 +257,7 @@ export function createSky(opts = {}) {
         });
         csm.fade = true;
         sunLight.visible = false; // CSM lights take over directional lighting + shadows
-        for (const m of csmMats) csm.setupMaterial(m);
+        for (const m of csmMats) applyCsm(m);
         api.csm = csm;
         csmReady = true;
       }).catch(() => {});
@@ -351,7 +364,7 @@ export function createSky(opts = {}) {
     /** Optional CSM instance (when created with { csm: true, camera }). */
     csm: null,
     /** Wire a material to Cascaded Shadow Maps when CSM is enabled (safe no-op otherwise). */
-    setupMaterial(mat) { if (!mat) return mat; if (csmReady && csm) csm.setupMaterial(mat); else csmMats.push(mat); return mat; },
+    setupMaterial(mat) { if (!mat) return mat; if (csmReady && csm) applyCsm(mat); else csmMats.push(mat); return mat; },
     /** Use an external HDRI environment texture (e.g. from assets.js loadHDRI) for reflections & IBL; pass null to return to the procedural sky PMREM. */
     setEnvironment(tex) { customEnv = !!tex; if (tex) scene.environment = tex; else refreshEnv('now'); return api; },
     setEnvHDR(tex) { return api.setEnvironment(tex); },
@@ -364,7 +377,7 @@ export function createSky(opts = {}) {
     setMoonPhase(p) { uniforms.uMoonPhase.value = ((p % 1) + 1) % 1; return api.setTime(api.time); },
     /** How readable the night is: 1 default, 0 physically dark, 2 a bright game night. */
     setNightLight(v) { o.nightLight = Math.max(0, v); return api.setTime(api.time); },
-    dispose() { if (csm) csm.dispose(); scene.remove(dome, sunLight, sunLight.target, hemiLight); dome.geometry.dispose(); mat.dispose(); if (envTarget) envTarget.dispose(); if (cubeRT) cubeRT.dispose(); if (pmrem) pmrem.dispose(); if (meteors) meteors.dispose(); if (shadowKnob) shadowKnob.off(); },
+    dispose() { if (scene.userData.lensSky === api) delete scene.userData.lensSky; if (csm) csm.dispose(); scene.remove(dome, sunLight, sunLight.target, hemiLight); dome.geometry.dispose(); mat.dispose(); if (envTarget) envTarget.dispose(); if (cubeRT) cubeRT.dispose(); if (pmrem) pmrem.dispose(); if (meteors) meteors.dispose(); if (shadowKnob) shadowKnob.off(); },
   };
 
   // shooting stars: a few streaks at a time, at random moments of the night, high in the sky
@@ -407,6 +420,7 @@ export function createSky(opts = {}) {
     };
   })() : null;
 
+  scene.userData.lensSky = api;
   api.setTime(o.time);
   refreshEnv('now');
   return api;

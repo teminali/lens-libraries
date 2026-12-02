@@ -1,0 +1,366 @@
+<!doctype html>
+<!-- A third-person alpine parkour & outpost traversal game: golden-hour physical sky with volumetric clouds, 2K Poly Haven HDRI, Cascaded Shadow Maps, snow-dusted alpine terrain & conifers, photoscanned 3D Megascans props (boulders, barrels, lanterns), PBR plank/stone platforms and orange vault walls, rigged UE5 hero + 46-clip CC0 mocap + UE5-style turn banking, one-hand vaulting, ledge mantling and mid-air leap stride, photoreal AgX post-processing, timed 8-checkpoint course, flow combo, procedural audio/SFX, title/pause/settings/finish screens.
+     Keys: WASD / arrows move (relative to camera), Shift sprints, Space jumps / vaults / mantles, P or Esc pauses, R restarts, mouse drag orbits camera.
+     Easy to adapt to any 3D action/traversal genre: swap terrain preset ('alpine'|'canyon'|'island'|'mountains'), loadHDRI preset, character body ('ue5_manny'|'ue5_quinn'|'ue5_training'|'soldier'|'michelle'), prop kinds, and course segments along +Z (heading 0 faces +Z). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alpine Outpost Parkour</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d131c; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
+  canvas { display: block; }
+  #flash { position: fixed; inset: 0; background: #ffcf86; opacity: 0; pointer-events: none; transition: opacity 0.35s ease-out; z-index: 40; }
+  #flash.on { opacity: 0.45; transition: none; }
+  #finishModal { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(10, 14, 22, 0.62); backdrop-filter: blur(6px); z-index: 60; color: #f6efe4; }
+  #finishModal[hidden] { display: none; }
+  #finishModal .card { background: rgba(18, 24, 34, 0.94); border: 1px solid rgba(255, 178, 72, 0.45); border-radius: 16px; padding: 28px 34px; width: min(380px, 88vw); text-align: center; box-shadow: 0 24px 60px rgba(0,0,0,0.5); }
+  #finishModal .tag { font-size: 12px; letter-spacing: 0.18em; text-transform: uppercase; color: #ffb55a; }
+  #finishModal .rank { font-size: 40px; font-weight: 800; margin: 6px 0 14px; color: #ffe09a; }
+  #finishModal .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 18px; }
+  #finishModal .grid div { background: rgba(255,255,255,0.06); border-radius: 10px; padding: 10px; }
+  #finishModal .grid span { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: #ffb55a; }
+  #finishModal .grid b { font-size: 20px; font-variant-numeric: tabular-nums; }
+  #finishModal button { width: 100%; padding: 12px 18px; border: 0; border-radius: 10px; background: #f27c24; color: #160c02; font: inherit; font-weight: 800; font-size: 16px; cursor: pointer; }
+  #finishModal button:hover { background: #ffa24e; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+  "lens-graphics/": "../src/"
+} }
+</script>
+</head>
+<body>
+<div id="flash"></div>
+<div id="finishModal" hidden>
+  <div class="card">
+    <div class="tag">Outpost Beacon Reached</div>
+    <div class="rank" id="finRank">Gold</div>
+    <div class="grid">
+      <div><span>Final Time</span><b id="finTime">0:00.00</b></div>
+      <div><span>Flow Score</span><b id="finScore">0</b></div>
+      <div><span>Checkpoints</span><b>8 / 8</b></div>
+      <div><span>Best Combo</span><b id="finCombo">x1.0</b></div>
+    </div>
+    <button id="btnAgain">Play Again</button>
+  </div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+import { createFoliage } from 'lens-graphics/foliage.js';
+import { createMaterials } from 'lens-graphics/materials.js';
+import { createParticles } from 'lens-graphics/particles.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createCharacter } from 'lens-graphics/character.js';
+import { createTraversal } from 'lens-graphics/traversal.js';
+import { createFollowCamera } from 'lens-graphics/camera.js';
+import { createAudio } from 'lens-graphics/audio.js';
+import { createSfx } from 'lens-graphics/sfx.js';
+import { createCollisionWorld } from 'lens-graphics/collide.js';
+import { createGameUI } from 'lens-graphics/ui.js';
+import { createQuality } from 'lens-graphics/settings.js';
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+import { loadHDRI, scatterProps } from 'lens-graphics/assets.js';
+
+const q = new URLSearchParams(location.search);
+const seed = testSeed(14);
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const quality = createQuality({ renderer, target: 60, setPixelRatio: false });
+const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.1, 4500);
+
+// 1. Golden-hour sky, CSM shadows, and real 2K Poly Haven HDRI lighting (graceful offline fallback)
+const sky = createSky({ renderer, scene, time: 17.3, dayLength: 0, autoTime: false, clouds: 0.55, csm: { camera, cascades: 3, maxFar: 180 } });
+loadHDRI('golden_hour', { renderer, scene, sky, resolution: '2k' }).catch(() => {});
+
+// 2. Snow-dusted alpine ridges & auto-alpine conifer forest with a clear 18 m parkour corridor along X = 0
+const terrain = createTerrain({ renderer, scene, camera, preset: 'alpine', seed, size: 1800, water: false, snowLine: 110, maxHeight: 220 });
+const heightAt = (x, z) => terrain.heightAt(x, z);
+const foliage = createFoliage({ renderer, scene, heightAt, seed, area: 280, viewDistance: 210, clearCenter: 9 });
+const world = createCollisionWorld({ heightAt });
+world.add(foliage);
+
+// 3. Textured PBR materials registered with CSM
+const mats = createMaterials({ renderer });
+const matPlanks = sky.setupMaterial(mats.get('planks', { mapping: 'world', wear: 0.35 }));
+const matStone = sky.setupMaterial(mats.get('stone', { mapping: 'world', wear: 0.3 }));
+const matVault = sky.setupMaterial(mats.get('metal_painted', { color: 0xf2741f, mapping: 'world', wear: 0.25 }));
+const matDark = sky.setupMaterial(mats.get('metal_painted', { color: 0x262d38, mapping: 'world', wear: 0.3 }));
+const matAmber = new THREE.MeshStandardMaterial({ color: 0xffb84d, emissive: 0xff8c1a, emissiveIntensity: 2.4, roughness: 0.25 });
+const matFinish = new THREE.MeshStandardMaterial({ color: 0x62f5b4, emissive: 0x1ee68a, emissiveIntensity: 3.0, roughness: 0.2 });
+
+// 4. Parkour course built cleanly along +Z (heading 0 faces +Z directly down the trail)
+const course = new THREE.Group();
+scene.add(course);
+const obstacles = [];
+const checkpoints = [];
+
+function addDeck(x, yTop, z, w, h, d, mat, rotY = 0) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, yTop - h / 2, z);
+  m.rotation.y = rotY;
+  m.castShadow = m.receiveShadow = true;
+  course.add(m);
+  obstacles.push(m);
+  return m;
+}
+function addVaultWall(x, yBase, z, w = 3.8, h = 0.95, d = 0.95, rotY = 0) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), matVault);
+  m.position.set(x, yBase + h / 2, z);
+  m.rotation.y = rotY;
+  m.castShadow = m.receiveShadow = true;
+  course.add(m);
+  obstacles.push(m);
+  return m;
+}
+function addArch(x, yBase, z, isFinish = false) {
+  const g = new THREE.Group();
+  g.position.set(x, yBase, z);
+  const halfW = isFinish ? 3.2 : 2.3;
+  const h = isFinish ? 4.4 : 3.2;
+  const glowMat = (isFinish ? matFinish : matAmber).clone();
+  for (const s of [-1, 1]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.15, h, 10), matDark);
+    post.position.set(s * halfW, h / 2, 0);
+    post.castShadow = true;
+    g.add(post);
+  }
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.3, 0.24, 0.24), glowMat);
+  bar.position.set(0, h, 0);
+  g.add(bar);
+  const orb = new THREE.Mesh(new THREE.OctahedronGeometry(isFinish ? 0.55 : 0.36, 1), glowMat);
+  orb.position.set(0, h + 0.65, 0);
+  g.add(orb);
+  const light = new THREE.PointLight(isFinish ? 0x38f29e : 0xff9a2e, isFinish ? 4.0 : 2.4, 14);
+  light.position.set(0, h + 0.4, 0);
+  g.add(light);
+  course.add(g);
+  return { group: g, orb, light, glowMat, pos: new THREE.Vector3(x, yBase + 1.1, z) };
+}
+
+const maxGround = (x, z, hw, hd) => Math.max(heightAt(x, z), heightAt(x - hw, z - hd), heightAt(x + hw, z - hd), heightAt(x - hw, z + hd), heightAt(x + hw, z + hd));
+
+// Launch outpost deck at (0, startTop, 0) + connecting approach deck to Stage 1
+const startTop = maxGround(0, 0, 2.7, 3.0) + 0.45;
+addDeck(0, startTop, 0, 5.4, 2.4, 6.0, matPlanks);
+const stepMidTop = Math.max(startTop + 0.25, maxGround(0, 6.8, 2.3, 3.2) + 0.35);
+addDeck(0, stepMidTop, 6.8, 4.6, 2.6, 6.4, matPlanks);
+
+// 8 varied trail stages extending forward along +Z: vaults, stepped platforms, gap leaps, and mountain finish beacon
+const STAGES = [
+  { x: 0,    z: 14,  kind: 'vault' },
+  { x: 1.8,  z: 30,  kind: 'gap' },
+  { x: -1.6, z: 46,  kind: 'vault' },
+  { x: 2.2,  z: 64,  kind: 'mantle' },
+  { x: -2.0, z: 82,  kind: 'gap' },
+  { x: 1.5,  z: 100, kind: 'vault' },
+  { x: -1.4, z: 118, kind: 'mantle' },
+  { x: 0,    z: 138, kind: 'finish' },
+];
+const boulderPts = [], barrelPts = [], lanternPts = [];
+for (let i = 0; i < STAGES.length; i++) {
+  const st = STAGES[i];
+  const gY = maxGround(st.x, st.z, 2.6, 3.6);
+  const deckTop = gY + (st.kind === 'gap' ? 0.95 : st.kind === 'mantle' ? 1.35 : 0.45);
+  if (st.kind === 'vault') {
+    addDeck(st.x, deckTop, st.z, 5.0, 2.8, 7.6, matPlanks);
+    addVaultWall(st.x, deckTop, st.z - 1.2, 4.2, 0.95, 0.9);
+  } else if (st.kind === 'gap') {
+    addDeck(st.x, deckTop - 0.3, st.z - 5.2, 4.2, 2.6, 3.6, matPlanks);
+    addDeck(st.x, deckTop + 0.15, st.z + 1.0, 4.6, 3.0, 4.6, matStone);
+  } else if (st.kind === 'mantle') {
+    addDeck(st.x, deckTop - 1.3, st.z - 3.6, 4.4, 2.4, 3.4, matPlanks);
+    addDeck(st.x, deckTop, st.z + 0.8, 5.0, 3.2, 5.2, matStone);
+  } else {
+    addDeck(st.x, deckTop, st.z, 7.4, 3.4, 7.4, matStone);
+  }
+  const arch = addArch(st.x, deckTop, st.z + (st.kind === 'vault' ? 2.4 : 1.6), st.kind === 'finish');
+  checkpoints.push({ index: i + 1, isFinish: st.kind === 'finish', spawn: new THREE.Vector3(st.x, deckTop, st.z), done: false, ...arch });
+  const side = i % 2 === 0 ? 1 : -1;
+  boulderPts.push({ x: st.x + side * 6.5, z: st.z - 2, scale: 1.0 + (i % 3) * 0.25, rotY: i * 1.1 });
+  if (i % 2 === 0) barrelPts.push({ x: st.x - side * 3.8, z: st.z - 3.5, scale: 1.0, rotY: i * 0.7 });
+  if (i % 2 === 1 || i === 0) lanternPts.push({ x: st.x + side * 3.2, z: st.z + 1.2, scale: 1.2, rotY: 0 });
+}
+barrelPts.push({ x: -2.2, y: startTop, z: -2.0, scale: 1.0, rotY: 0.4 }, { x: 2.2, y: startTop, z: -1.8, scale: 1.0, rotY: 1.2 });
+lanternPts.push({ x: 2.2, y: startTop + 0.96, z: -1.8, scale: 1.1 });
+
+// Real CC0 Poly Haven photoscanned 3D Megascans props along the outpost trail (automatic procedural fallback offline)
+scatterProps('boulder', boulderPts, { scene, heightAt, sky, shadows: true }).catch(() => {});
+scatterProps('barrel', barrelPts, { scene, heightAt, sky, shadows: true }).catch(() => {});
+scatterProps('lantern', lanternPts, { scene, heightAt, sky, shadows: true }).catch(() => {});
+
+// 5. Real rigged UE5 hero + 46-clip CC0 mocap + UE5 traversal physics (auto-registers obstacles & snaps atop launch deck)
+const audio = createAudio({ wind: 0.35, forest: 0.28, time: 17.3 });
+const sfx = createSfx();
+const ui = createGameUI({
+  theme: 'glass', title: 'ALPINE RUN', subtitle: 'Vault, leap and mantle to the mountain beacon', camera, audio, quality,
+  start: q.has('play') ? 'play' : 'title',
+  controls: [
+    { action: 'move', label: 'Move', keys: 'WASD', pad: 'LS', touch: 'stick' },
+    { action: 'run', label: 'Sprint', keys: 'Shift', pad: 'LB', touch: 'button' },
+    { action: 'jump', label: 'Jump / Vault / Mantle', keys: 'Space', pad: 'A', touch: 'button' },
+    { action: 'pause', label: 'Pause', keys: ['KeyP', 'Escape'], pad: 'Start', hint: false },
+    { action: 'restart', label: 'Restart', keys: 'KeyR', hint: false },
+  ],
+});
+
+const hero = createCharacter({
+  scene, heightAt, position: [0, startTop, 0], heading: 0,
+  walkSpeed: 4.0, runSpeed: 8.8, jumpSpeed: 8.4, gravity: 24,
+  audio, world, ui, body: 'ue5_manny',
+});
+const trav = createTraversal({ scene, hero, obstacles, debugTrajectory: false });
+const cam = createFollowCamera({ camera, target: hero, heightAt, dom: renderer.domElement, world, distance: 5.4, height: 1.7 });
+cam.update(0);
+terrain.update(0, camera);
+
+const motes = createParticles({ scene, preset: 'dust', position: [0, startTop, 0], scale: 0.9, rate: 0.7, wind: [0.8, 0, 0.4] });
+const post = createPost({ renderer, scene, camera, sky, preset: 'photoreal', focus: cam });
+
+// 6. Live HUD & run state
+const state = { time: 0, reached: 0, combo: 1, bestCombo: 1, flowScore: 0, finished: false, rank: null, lastSpawn: new THREE.Vector3(0, startTop, 0), prevTrav: 'locomotion' };
+const fmtTime = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
+const hudSpeed = ui.bar({ label: 'Speed', value: 0, max: 12, format: (v) => `${v.toFixed(1)} m/s`, slot: 'bottom-left' });
+const hudTime = ui.bar({ label: 'Time', value: 0, max: 1, format: () => fmtTime(state.time), slot: 'top-left' });
+const hudCp = ui.bar({ label: 'Checkpoints', value: 0, max: 8, segments: 8, format: (v) => `${v} / 8`, slot: 'top-center' });
+const hudCombo = ui.bar({ label: 'Flow', value: 1, max: 5, format: (v) => `x${v.toFixed(1)}`, slot: 'top-right' });
+
+const flashEl = document.getElementById('flash');
+const finishModal = document.getElementById('finishModal');
+const doFlash = () => { flashEl.classList.add('on'); setTimeout(() => flashEl.classList.remove('on'), 280); };
+
+function resetRun() {
+  finishModal.hidden = true;
+  state.time = 0; state.reached = 0; state.combo = 1; state.bestCombo = 1; state.flowScore = 0; state.finished = false; state.rank = null;
+  state.lastSpawn.set(0, startTop, 0);
+  for (const cp of checkpoints) {
+    cp.done = false;
+    cp.glowMat.color.setHex(cp.isFinish ? 0x62f5b4 : 0xffb84d);
+    cp.glowMat.emissive.setHex(cp.isFinish ? 0x1ee68a : 0xff8c1a);
+    cp.glowMat.emissiveIntensity = cp.isFinish ? 3.0 : 2.4;
+    cp.light.intensity = cp.isFinish ? 4.0 : 2.4;
+  }
+  hero.teleport(0, 0, startTop);
+  hero.heading = 0;
+  hudCp.set(0, 8);
+}
+
+ui.on('play', () => { audio.start(); if (state.finished) resetRun(); });
+document.getElementById('btnAgain').addEventListener('click', () => { resetRun(); });
+addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (e.code === 'KeyP' && (ui.playing || ui.paused)) ui.paused ? ui.resume?.() : ui.pause?.();
+  if (e.code === 'KeyR' && ui.playing) resetRun();
+});
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+exposeGame({
+  seed,
+  input: hero.input,
+  state: () => ({
+    scene: state.finished ? 'finished' : ui.state,
+    player: { x: +hero.position.x.toFixed(3), y: +hero.position.y.toFixed(3), z: +hero.position.z.toFixed(3) },
+    speed: +hero.speed.toFixed(2),
+    time: +state.time.toFixed(2),
+    checkpoints: state.reached,
+    combo: +state.combo.toFixed(2),
+    flowScore: Math.round(state.flowScore),
+    traversal: trav.state,
+    over: state.finished,
+    won: state.finished,
+    rank: state.rank,
+  }),
+  actions: { restart: resetRun },
+});
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  quality.update();
+  const dt = Math.min(clock.getDelta(), 1 / 25);
+  if (ui.paused) { post.render(0); return; }
+
+  if (ui.playing && !state.finished) {
+    state.time += dt;
+    hero.update(dt, camera);
+    trav.update(dt);
+
+    // Flow combo rewards clean vaults, mantles & leaps
+    if (trav.state !== state.prevTrav && (trav.state === 'vault' || trav.state === 'mantle' || trav.state === 'leap')) {
+      state.combo = Math.min(5, state.combo + 0.35);
+      state.bestCombo = Math.max(state.bestCombo, state.combo);
+      state.flowScore += Math.round(150 * state.combo);
+      sfx.play('jump', { pitch: trav.state === 'vault' ? 1.25 : 1.05, volume: 0.65 });
+    }
+    state.prevTrav = trav.state;
+    state.combo = Math.max(1, state.combo - dt * 0.04);
+
+    // Checkpoint & finish beacon detection
+    const next = checkpoints[state.reached];
+    if (next && hero.position.distanceTo(next.pos) < (next.isFinish ? 4.4 : 3.6)) {
+      next.done = true;
+      next.glowMat.color.setHex(0xffffff);
+      next.glowMat.emissive.setHex(0x8fffe0);
+      next.glowMat.emissiveIntensity = 4.2;
+      state.reached++;
+      state.lastSpawn.copy(next.spawn);
+      state.combo = Math.min(5, state.combo + 0.4);
+      state.bestCombo = Math.max(state.bestCombo, state.combo);
+      state.flowScore += Math.round(400 * state.combo);
+      hudCp.set(state.reached, 8);
+      if (next.isFinish) {
+        state.finished = true;
+        state.flowScore += Math.max(0, Math.round((120 - state.time) * 20));
+        state.rank = state.time < 32 ? 'Gold' : state.time < 50 ? 'Silver' : 'Bronze';
+        document.getElementById('finRank').textContent = `${state.rank} Rank`;
+        document.getElementById('finTime').textContent = fmtTime(state.time);
+        document.getElementById('finScore').textContent = String(Math.round(state.flowScore));
+        document.getElementById('finCombo').textContent = `x${state.bestCombo.toFixed(1)}`;
+        finishModal.hidden = false;
+        sfx.play('powerup', { volume: 0.85 });
+      } else {
+        sfx.play('coin', { pitch: 0.95 + state.reached * 0.06, volume: 0.8 });
+        ui.toast(`Checkpoint ${state.reached} / 8  ·  x${state.combo.toFixed(1)}`, { kind: 'good', time: 1.8 });
+      }
+    }
+
+    // Respawn if falling far off the alpine trail
+    if (hero.position.y < heightAt(hero.position.x, hero.position.z) - 8 || Math.abs(hero.position.x) > 36) {
+      doFlash();
+      sfx.play('hurt', { volume: 0.7 });
+      hero.teleport(state.lastSpawn.x, state.lastSpawn.z, state.lastSpawn.y);
+      state.combo = 1;
+      ui.toast('Respawned at checkpoint', { kind: 'warn', time: 1.5 });
+    }
+
+    hudSpeed.set(hero.speed);
+    hudTime.set(Math.min(state.time / 60, 1), 1);
+    hudCombo.set(state.combo, 5);
+  }
+
+  // Gentle beacon animation
+  const t = performance.now() * 0.002;
+  for (const cp of checkpoints) { cp.orb.rotation.y = t; cp.orb.position.y = (cp.isFinish ? 5.05 : 3.85) + Math.sin(t * 1.4 + cp.index) * 0.14; }
+
+  cam.update(dt);
+  sky.update(dt, camera);
+  terrain.update(dt, camera);
+  foliage.update(dt, camera);
+  motes.moveTo(hero.position);
+  motes.update(dt, camera);
+  audio.update(dt, camera);
+  post.render(dt);
+  window.__frames = (window.__frames || 0) + 1;
+});
+</script>
+</body>
+</html>

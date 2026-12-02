@@ -47,6 +47,7 @@ export function createTraversal(opts = {}) {
         if (item.isBox3 || (item.min && item.max)) {
           if (!hero.colliders.includes(item)) { hero.colliders.push(item); registeredBoxes.push(item); }
         } else if (item.isObject3D) {
+          item.updateWorldMatrix(true, true);
           const b = new THREE.Box3().setFromObject(item);
           hero.colliders.push(b); registeredBoxes.push(b); syncedObjs.push({ obj: item, box: b });
         }
@@ -104,7 +105,7 @@ export function createTraversal(opts = {}) {
     for (const item of o.obstacles) {
       if (!item) continue;
       if (item.isBox3 || (item.min && item.max)) fn(item);
-      else if (item.isObject3D) { _box.setFromObject(item); fn(_box); }
+      else if (item.isObject3D) { item.updateWorldMatrix(true, true); _box.setFromObject(item); fn(_box); }
     }
   }
 
@@ -284,7 +285,7 @@ export function createTraversal(opts = {}) {
 
   function update(dt) {
     dt = Math.min(dt, 0.05);
-    for (let i = 0; i < syncedObjs.length; i++) syncedObjs[i].box.setFromObject(syncedObjs[i].obj);
+    for (let i = 0; i < syncedObjs.length; i++) { syncedObjs[i].obj.updateWorldMatrix(true, true); syncedObjs[i].box.setFromObject(syncedObjs[i].obj); }
     // Auto-trigger vault/mantle when the player leaps or presses jump while running into an obstacle
     const wantPush = Math.abs(hero.input?.forward || 0) > 0.2 || Math.abs(hero.input?.right || 0) > 0.2;
     if (mode === 'locomotion' && !hero.vehicle && (((hero.state === 'jump' && (wasGrounded || hero.velocity.y > -2.5))) || (hero.input?.jump && (hero.speed > 0.5 || wantPush)))) {

@@ -15,6 +15,7 @@ registerHooks({ resolve(spec, ctx, next) {
 const THREE = await import('three');
 const { createCharacter } = await import('../src/character.js');
 const { createTraversal, createSpringChain } = await import('../src/traversal.js');
+const { retargetClip } = await import('../src/model.js');
 
 const ok = (name, cond, info = '') => {
   if (!cond) { console.error(`FAIL ${name}: ${info}`); process.exit(1); }
@@ -112,6 +113,26 @@ ok('spring chain remains finite and preserves link length', Number.isFinite(p1.x
   realHero.input.set({ forward: 1, run: true });
   for (let i = 0; i < 90; i++) { realHero.update(1 / 60); t2.update(1 / 60); }
   ok('traversal obstacles block character horizontally without pass-through', realHero.position.z < 4.55 && realHero.position.z > 3.5, `z=${realHero.position.z.toFixed(2)}`);
+}
+
+// 6. retargetClip hips.position scaling is invariant to mountain world elevation (e.g. y = 250 m)
+{
+  const mkRig = (yOffset) => {
+    const root = new THREE.Group(); root.position.set(0, yOffset, 0);
+    const hips = mkBone('hips', 0.95), spine = mkBone('spine', 0.2), head = mkBone('head', 0.45);
+    const upperArmL = mkBone('upperArmL', 0.15); upperArmL.position.x = 0.2;
+    const upperArmR = mkBone('upperArmR', 0.15); upperArmR.position.x = -0.2;
+    const footL = mkBone('footL', -0.9);
+    hips.add(spine, footL); spine.add(head, upperArmL, upperArmR); root.add(hips);
+    root.updateMatrixWorld(true);
+    return { root, bones: { hips, spine, head, upperArmL, upperArmR, footL } };
+  };
+  const src = mkRig(0), dst = mkRig(250);
+  const clip = new THREE.AnimationClip('Idle', 1, [new THREE.VectorKeyframeTrack('hips.position', [0, 0.5, 1], [0, 0.95, 0, 0, 0.98, 0, 0, 0.95, 0])]);
+  const out = retargetClip(clip, src.bones, dst.bones);
+  const tr = out.tracks.find((t) => t.name === 'hips.position');
+  const deltaY = tr ? tr.values[4] - tr.values[1] : 99;
+  ok('retargetClip preserves hip bob at high mountain elevation (y=250 m)', Math.abs(deltaY - 0.03) < 0.005, `deltaY=${deltaY.toFixed(4)}`);
 }
 
 trav.dispose();
