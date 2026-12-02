@@ -31,7 +31,12 @@ import { loadModel } from './model.js';
 import { createFigure } from './figure.js';
 
 function localAsset(rel) {
-  try { return new URL(rel, import.meta.url).href; } catch (_) { return rel; }
+  try {
+    if (typeof import.meta?.url === 'string' && !import.meta.url.startsWith('data:')) {
+      return new URL(rel, import.meta.url).href;
+    }
+  } catch (_) {}
+  return rel.replace(/^\.\.\//, './');
 }
 
 export const MOCAP_URL = localAsset('../assets/anims/universal_mocap.glb');

@@ -129,16 +129,17 @@ export function createTraversal(opts = {}) {
       mode = 'vault';
       travT = 0;
       travDur = clamp(0.46 + hit.relH * 0.12, 0.48, 0.65);
+      const apexY = hit.top + 0.12;
       pHand.set(pStart.x + travFwd.x * (hit.d + 0.18), hit.top, pStart.z + travFwd.z * (hit.d + 0.18));
-      pMid.set(pStart.x + travFwd.x * ((hit.d + hit.farD) * 0.5), hit.top + 0.28, pStart.z + travFwd.z * ((hit.d + hit.farD) * 0.5));
       pEnd.set(pStart.x + travFwd.x * (hit.farD + 0.85), pStart.y, pStart.z + travFwd.z * (hit.farD + 0.85));
+      pMid.set(pStart.x + travFwd.x * ((hit.d + hit.farD) * 0.5), 2 * apexY - 0.5 * (pStart.y + pEnd.y), pStart.z + travFwd.z * ((hit.d + hit.farD) * 0.5));
     } else {
       mode = 'mantle';
       travT = 0;
       travDur = clamp(0.55 + hit.relH * 0.14, 0.58, 0.85);
       pHand.set(pStart.x + travFwd.x * (hit.d + 0.12), hit.top, pStart.z + travFwd.z * (hit.d + 0.12));
-      pMid.set(pStart.x + travFwd.x * (hit.d + 0.05), hit.top - 0.35, pStart.z + travFwd.z * (hit.d + 0.05));
       pEnd.set(pStart.x + travFwd.x * (hit.d + 0.72), hit.top, pStart.z + travFwd.z * (hit.d + 0.72));
+      pMid.set(pStart.x + travFwd.x * (hit.d + 0.08), Math.max(hit.top, pStart.y + hit.relH * 1.05), pStart.z + travFwd.z * (hit.d + 0.08));
     }
     hero.velocity.set(0, 0, 0);
     return true;
@@ -261,7 +262,7 @@ export function createTraversal(opts = {}) {
   function update(dt) {
     dt = Math.min(dt, 0.05);
     // Auto-trigger vault/mantle when the player leaps forward toward an obstacle
-    if (mode === 'locomotion' && !hero.vehicle && ((hero.state === 'jump' && wasGrounded) || (hero.input.jump && hero.speed > 1.2))) {
+    if (mode === 'locomotion' && !hero.vehicle && (((hero.state === 'jump' && (wasGrounded || hero.velocity.y > -2.5))) || (hero.input?.jump && hero.speed > 1.2))) {
       tryTraverse();
     }
 
@@ -354,7 +355,7 @@ export function createSpringChain(bones, opts = {}) {
         b.updateWorldMatrix(true, false);
         b.getWorldPosition(tmpA);
         // Desired rest tip position in world space
-        par.getWorldQuaternion(tmpQ);
+        if (par) par.getWorldQuaternion(tmpQ); else tmpQ.identity();
         tmpB.copy(restDirs[i]).multiplyScalar(lengths[i]).applyQuaternion(tmpQ).add(tmpA);
         // Verlet integration + spring pull toward rest + gravity/wind
         const vx = (curr[i].x - prev[i].x) * o.damping;
