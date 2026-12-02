@@ -61,33 +61,57 @@ export const PBR_PRESETS = {
   pine_bark: { id: 'pine_bark', fallback: 'bark' },
   brick_wall: { id: 'red_brick', fallback: 'brick' },
   cobblestone: { id: 'cobblestone_floor_01', fallback: 'cobble' },
+  stone_tiles: { id: 'stone_tiles_02', fallback: 'stone' },
+  granite_tile: { id: 'granite_tile_02', fallback: 'stone' },
+  slate_floor: { id: 'slate_floor_02', fallback: 'cobble' },
+  castle_wall: { id: 'castle_brick_07', fallback: 'stone' },
   wood_planks: { id: 'wood_planks', fallback: 'planks' },
+  cedar_planks: { id: 'brown_planks_05', fallback: 'planks' },
   asphalt_road: { id: 'asphalt_02', fallback: 'asphalt' },
   concrete_wall: { id: 'concrete_wall_008', fallback: 'concrete' },
+  chipped_concrete: { id: 'chipped_concrete', fallback: 'concrete' },
 };
 
 export const PROP_PRESETS = {
   boulder: { id: 'boulder_01', fallback: 'rock', maxDim: 2.6 },
+  boulder_2: { id: 'namaqualand_boulder_02', fallback: 'rock', maxDim: 2.8 },
+  boulder_3: { id: 'namaqualand_boulder_03', fallback: 'rock', maxDim: 2.4 },
   cliff: { id: 'coastal_cliff_01', fallback: 'rock', maxDim: 11.0 },
   cliff_tall: { id: 'coastal_cliff_02', fallback: 'rock', maxDim: 13.0 },
   coast_rock: { id: 'coast_rocks_01', fallback: 'rock', maxDim: 2.0 },
-  barrel: { id: 'Barrel_01', fallback: 'barrel', maxDim: 0.98 },
-  metal_barrel: { id: 'Barrel_02', fallback: 'barrel', maxDim: 0.98 },
-  lantern: { id: 'Lantern_01', fallback: 'lantern', maxDim: 0.44 },
-  fir_tree: { id: 'fir_tree_01', fallback: 'tree', maxDim: 6.2 },
+  barrel: { id: 'Barrel_01', fallback: 'barrel', maxDim: 0.94 },
+  metal_barrel: { id: 'Barrel_02', fallback: 'barrel', maxDim: 0.94 },
+  wine_barrel: { id: 'wine_barrel_01', fallback: 'barrel', maxDim: 0.96 },
+  wooden_crate: { id: 'wooden_crate_01', fallback: 'crate', maxDim: 0.78 },
+  wooden_crate_2: { id: 'wooden_crate_02', fallback: 'crate', maxDim: 0.82 },
+  military_crate: { id: 'wooden_military_crate', fallback: 'crate', maxDim: 1.05 },
+  treasure_chest: { id: 'treasure_chest', fallback: 'crate', maxDim: 0.95 },
+  concrete_barrier: { id: 'concrete_road_barrier', fallback: 'rock', maxDim: 2.6 },
+  concrete_barrier_2: { id: 'concrete_road_barrier_02', fallback: 'rock', maxDim: 2.4 },
+  lantern: { id: 'Lantern_01', fallback: 'lantern', maxDim: 0.48 },
+  wooden_lantern: { id: 'wooden_lantern_01', fallback: 'lantern', maxDim: 0.56 },
+  statue: { id: 'gothic_statue', fallback: 'rock', maxDim: 2.4 },
+  marble_bust: { id: 'marble_bust_01', fallback: 'rock', maxDim: 0.95 },
+  fir_tree: { id: 'fir_tree_01', fallback: 'tree', maxDim: 7.4 },
+  fir_sapling: { id: 'fir_sapling_medium', fallback: 'tree', maxDim: 3.6 },
   island_tree: { id: 'island_tree_01', fallback: 'tree', maxDim: 5.5 },
-  fern: { id: 'fern_02', fallback: 'fern', maxDim: 0.95 },
-  grass_clump: { id: 'grass_medium_01', fallback: 'fern', maxDim: 0.75 },
-  dead_trunk: { id: 'dead_tree_trunk', fallback: 'log', maxDim: 3.2 },
-  crate: { id: 'cardboard_box_01', fallback: 'crate', maxDim: 0.9 },
+  fern: { id: 'fern_02', fallback: 'fern', maxDim: 1.05 },
+  grass_clump: { id: 'grass_medium_01', fallback: 'fern', maxDim: 0.85 },
+  moss: { id: 'moss_01', fallback: 'fern', maxDim: 0.9 },
+  dead_trunk: { id: 'dead_tree_trunk', fallback: 'log', maxDim: 3.4 },
+  crate: { id: 'wooden_crate_01', fallback: 'crate', maxDim: 0.82 },
   cart: { id: 'CoffeeCart_01', fallback: 'crate', maxDim: 2.2 },
   covered_car: { id: 'covered_car', fallback: 'crate', maxDim: 4.5 },
 };
 
 export const CHARACTER_PRESETS = {
+  human_explorer: { url: localAsset('../assets/models/human_explorer.glb'), mocap: true, fallback: { kind: 'human', build: 'male', seed: 1, outfit: { jacket: true, trousers: 'long', boots: true } } },
+  human_runner: { url: localAsset('../assets/models/human_runner.glb'), mocap: true, fallback: { kind: 'human', build: 'female', seed: 2, hair: 'ponytail', outfit: { jacket: true, trousers: 'long', boots: true } } },
+  human_guardian: { url: localAsset('../assets/models/human_guardian.glb'), mocap: true, fallback: { kind: 'human', build: 'male', seed: 8, outfit: { jacket: true, trousers: 'long', boots: true } } },
   ue5_manny: { url: localAsset('../assets/models/ue5_manny.glb'), mocap: true, fallback: { kind: 'human', build: 'male', seed: 1, outfit: { jacket: true, trousers: 'long', boots: true } } },
   ue5_quinn: { url: localAsset('../assets/models/ue5_quinn.glb'), mocap: true, fallback: { kind: 'human', build: 'female', seed: 2, outfit: { jacket: true, trousers: 'long', boots: true } } },
   ue5_training: { url: localAsset('../assets/models/ue5_training.glb'), mocap: true, fallback: { kind: 'human', build: 'male', seed: 3 } },
+  hyperrig_guardian: { url: localAsset('../assets/models/hyperrig_guardian.glb'), mocap: true, fallback: { kind: 'human', build: 'male', seed: 12, outfit: { jacket: true, trousers: 'long', boots: true } } },
   universal_mannequin: { url: MOCAP_URL, mocap: false, fallback: { kind: 'human', build: 'male', seed: 4 } },
   soldier: { url: 'https://threejs.org/examples/models/gltf/Soldier.glb', mocap: false, fallback: { kind: 'human', build: 'male', seed: 9, outfit: { jacket: true, trousers: 'long', boots: true, belt: true } } },
   michelle: { url: 'https://threejs.org/examples/models/gltf/Michelle.glb', mocap: true, fallback: { kind: 'human', build: 'female', seed: 7, hair: 'ponytail', outfit: { jacket: true, trousers: 'long', boots: true } } },
@@ -174,7 +198,7 @@ export async function loadPBR(presetOrId, opts = {}) {
   const resolution = opts.resolution || '1k';
   const rep = Array.isArray(opts.repeat) ? opts.repeat : (typeof opts.repeat === 'number' ? [opts.repeat, opts.repeat] : [1, 1]);
   const aniso = opts.renderer ? Math.min(8, opts.renderer.capabilities.getMaxAnisotropy()) : 4;
-  const timeout = opts.timeout ?? 6000;
+  const timeout = opts.timeout ?? 18000;
   const key = `${spec.id}|${resolution}|${rep.join(',')}`;
   if (PBR_CACHE.has(key) && !opts.fresh) return PBR_CACHE.get(key);
 
@@ -403,7 +427,7 @@ export async function scatterProps(presetOrId, points = [], opts = {}) {
     const pos = [pt.x ?? 0, pt.y ?? 0, pt.z ?? 0];
     const scale = pt.scale != null ? pt.scale : (opts.scale ?? 1);
     const rot = pt.rotY != null ? pt.rotY : (pt.rotation ?? 0);
-    placeProp(clone, { ...opts, scene: group, position: pos, scale, rotation: rot, yOffset: pt.yOffset ?? opts.yOffset ?? 0 });
+    placeProp(clone, { ...opts, scene: group, position: pos, scale, rotation: rot, heightAt: pt.y != null ? null : opts.heightAt, yOffset: pt.yOffset ?? opts.yOffset ?? 0 });
     items.push(clone);
   }
   return { group, items, fallback: first.fallback, dispose() { group.removeFromParent(); } };

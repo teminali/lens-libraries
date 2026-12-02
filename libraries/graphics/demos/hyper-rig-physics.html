@@ -1,0 +1,956 @@
+<!doctype html>
+<!-- Sunstone Sanctuary — Photoreal High-Detail Graphics, Real Rapier3D WASM Physics & Hyper 3D AI Rigging Showcase Game.
+     Every character is a 55-bone realistic human (full sculpted face, corneal eyes, eyelashes, eyebrows, hair, beard, clothes, boots,
+     25 ARKit facial blendshapes, and all 30 articulated finger phalanx joints) driven by GPU Dual Quaternion Skinning, UE5 Pose Inertialization,
+     Analytical 2-Bone Hand-Plant IK, and Active Ragdoll Quaternion PD Torque Controllers.
+     Every world object & dynamic physics prop uses real 2K Poly Haven photoscanned PBR maps (stone flagstones, castle masonry, cedar planks,
+     chipped concrete) and real 3D photoscanned Megascans models (wooden crates, oak/steel barrels, concrete parkour barriers, fir trees,
+     ferns, boulders, cliffs, forged lanterns, and carved statues) with razor-sharp AgX HDR rendering and zero DOF blur.
+     Keys: WASD move, Shift sprint, Space jump/IK vault/mantle, F active ragdoll shove, K knockdown & recovery, B Rapier shockwave blast, Q toggle DQS/LBS, R reset. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sunstone Sanctuary — Photoreal Hyper-Rig & Physics Trial</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0c121b; font-family: system-ui, -apple-system, Segoe UI, sans-serif; color: #f4f6f9; }
+  canvas { display: block; }
+  #telemetry {
+    position: fixed; top: 14px; right: 14px; z-index: 25;
+    display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 520px; pointer-events: none;
+  }
+  .pill {
+    background: rgba(11, 16, 24, 0.72); backdrop-filter: blur(10px);
+    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 999px;
+    padding: 4px 10px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em;
+    text-transform: uppercase; font-variant-numeric: tabular-nums; color: #e8eef7;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.24);
+  }
+  .pill.good { border-color: rgba(88, 240, 178, 0.45); color: #8af7cc; }
+  .pill.accent { border-color: rgba(255, 166, 76, 0.5); color: #ffc27a; }
+  #dock {
+    position: fixed; bottom: 56px; right: 14px; z-index: 25;
+    display: flex; gap: 6px; padding: 6px 8px; border-radius: 12px;
+    background: rgba(11, 16, 24, 0.76); backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 10px 28px rgba(0,0,0,0.34);
+  }
+  #dock[hidden] { display: none; }
+  #dock button {
+    display: flex; align-items: center; gap: 5px; padding: 6px 9px; border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.06);
+    color: #eef3fa; font: 600 11px/1 system-ui, sans-serif; cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+    white-space: nowrap;
+  }
+  #dock button:hover { background: rgba(255,255,255,0.14); border-color: rgba(255, 176, 86, 0.55); transform: translateY(-1px); }
+  #dock button.active { background: rgba(242, 118, 30, 0.28); border-color: rgba(255, 160, 72, 0.75); color: #ffd9aa; }
+  #dock kbd {
+    background: rgba(255,255,255,0.14); border-radius: 4px; padding: 2px 5px;
+    font: 700 10px/1.1 ui-monospace, SFMono-Regular, monospace; color: #ffcb88;
+  }
+  #finishModal {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(10, 15, 24, 0.62); backdrop-filter: blur(8px); z-index: 60;
+  }
+  #finishModal[hidden] { display: none; }
+  #finishModal .card {
+    background: rgba(16, 22, 32, 0.94); border: 1px solid rgba(102, 245, 192, 0.45);
+    border-radius: 18px; padding: 28px 34px; width: min(390px, 88vw); text-align: center;
+    box-shadow: 0 24px 64px rgba(0,0,0,0.52);
+  }
+  #finishModal .tag { font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; color: #7af5c4; }
+  #finishModal .rank { font-size: 40px; font-weight: 800; margin: 6px 0 14px; color: #ffe39e; }
+  #finishModal .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 18px; }
+  #finishModal .grid div { background: rgba(255,255,255,0.06); border-radius: 10px; padding: 10px; }
+  #finishModal .grid span { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; color: #90e8c8; }
+  #finishModal .grid b { font-size: 20px; font-variant-numeric: tabular-nums; }
+  #finishModal button {
+    width: 100%; padding: 12px 18px; border: 0; border-radius: 10px;
+    background: #f27a24; color: #160c02; font: 800 15px/1 system-ui, sans-serif; cursor: pointer;
+  }
+  #finishModal button:hover { background: #ffa24e; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+  "@dimforge/rapier3d-compat": "https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js",
+  "lens-graphics/": "../src/"
+} }
+</script>
+</head>
+<body>
+<div id="telemetry">
+  <span class="pill" id="pFps">-- FPS</span>
+  <span class="pill good" id="pDqs">DQS 100%</span>
+  <span class="pill good" id="pPhys">RAPIER WASM</span>
+  <span class="pill good" id="pRag">MUSCLE 100%</span>
+  <span class="pill" id="pState">LOCOMOTION</span>
+</div>
+<div id="dock" hidden>
+  <button id="btnShove"><kbd>F</kbd> Shove</button>
+  <button id="btnKnock"><kbd>K</kbd> Ragdoll</button>
+  <button id="btnBlast"><kbd>B</kbd> Blast</button>
+  <button id="btnDqs" class="active"><kbd>Q</kbd> DQS: ON</button>
+  <button id="btnReset"><kbd>R</kbd> Reset</button>
+</div>
+<div id="finishModal" hidden>
+  <div class="card">
+    <div class="tag">Sanctuary Trial Complete</div>
+    <div class="rank" id="finRank">S Rank</div>
+    <div class="grid">
+      <div><span>Trial Time</span><b id="finTime">0:00.00</b></div>
+      <div><span>Total Score</span><b id="finScore">0</b></div>
+      <div><span>Relic Orbs</span><b id="finOrbs">0 / 6</b></div>
+      <div><span>Props Smashed</span><b id="finCrates">0</b></div>
+    </div>
+    <button id="btnAgain">Run Trial Again</button>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+import { createFoliage } from 'lens-graphics/foliage.js';
+import { createMaterials } from 'lens-graphics/materials.js';
+import { createParticles } from 'lens-graphics/particles.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createCharacter } from 'lens-graphics/character.js';
+import { createTraversal } from 'lens-graphics/traversal.js';
+import { createFollowCamera } from 'lens-graphics/camera.js';
+import { createAudio } from 'lens-graphics/audio.js';
+import { createSfx } from 'lens-graphics/sfx.js';
+import { createCollisionWorld } from 'lens-graphics/collide.js';
+import { createGameUI } from 'lens-graphics/ui.js';
+import { createQuality } from 'lens-graphics/settings.js';
+import { createPhysics } from 'lens-graphics/physics.js';
+import { enableDualQuaternionSkinning } from 'lens-graphics/skinning.js';
+import { createActiveRagdoll } from 'lens-graphics/ragdoll.js';
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+import { loadHDRI, loadPBR, loadProp, loadCharacter, scatterProps } from 'lens-graphics/assets.js';
+
+const q = new URLSearchParams(location.search);
+const seed = testSeed(27);
+
+// 1. High-DPI Renderer & Scene
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const quality = createQuality({ renderer, target: 60, setPixelRatio: false });
+const camera = new THREE.PerspectiveCamera(52, innerWidth / innerHeight, 0.1, 4500);
+
+// 2. Crisp Late-Afternoon Alpine Sun (raking directional CSM shadows) + 2K Poly Haven HDRI
+const sky = createSky({
+  renderer, scene, time: 16.65, dayLength: 0, autoTime: false,
+  clouds: 0.42, csm: { camera, cascades: 3, maxFar: 160, shadowMapSize: 2048 },
+});
+const hdriPromise = loadHDRI('mountain_sun', { renderer, scene, sky, resolution: '2k' }).catch(() => null);
+
+// 3. Snow-Dusted Alpine Terrain & Natural Needle-Branch Alpine Conifers cleanly framing the sanctuary beyond 15 m
+const terrain = createTerrain({
+  renderer, scene, camera, preset: 'alpine', seed,
+  size: 1800, water: false, snowLine: 104, maxHeight: 215,
+});
+const heightAt = (x, z) => terrain.heightAt(x, z);
+const foliage = createFoliage({
+  renderer, scene, heightAt, seed,
+  area: 280, viewDistance: 220, clearCenter: 15,
+});
+const world = createCollisionWorld({ heightAt });
+world.add(foliage);
+
+// 4. Real 2K Photoscanned Poly Haven PBR Architectural Materials (with procedural fallback offline)
+const mats = createMaterials({ renderer });
+const [pbrTiles, pbrMasonry, pbrGranite, pbrPlanks, pbrConcrete] = await Promise.all([
+  loadPBR('stone_tiles',      { renderer, materials: mats, resolution: '2k', repeat: 5, fallback: 'stone' }),
+  loadPBR('castle_wall',      { renderer, materials: mats, resolution: '2k', repeat: 3, fallback: 'stone' }),
+  loadPBR('granite_tile',     { renderer, materials: mats, resolution: '2k', repeat: 2, fallback: 'stone' }),
+  loadPBR('cedar_planks',     { renderer, materials: mats, resolution: '2k', repeat: 3, fallback: 'planks' }),
+  loadPBR('chipped_concrete', { renderer, materials: mats, resolution: '2k', repeat: 2, fallback: 'concrete' }),
+]);
+for (const m of [pbrTiles, pbrMasonry, pbrGranite, pbrPlanks, pbrConcrete]) {
+  if (m) {
+    m.envMapIntensity = 0.85;
+    sky.setupMaterial(m);
+  }
+}
+const matIron = sky.setupMaterial(new THREE.MeshStandardMaterial({ color: 0x525d6b, roughness: 0.34, metalness: 0.62, envMapIntensity: 1.15 }));
+const matBrass = sky.setupMaterial(new THREE.MeshStandardMaterial({ color: 0xc99a52, roughness: 0.26, metalness: 0.82, envMapIntensity: 1.1 }));
+const matSafety = sky.setupMaterial(new THREE.MeshStandardMaterial({ color: 0xd95f18, roughness: 0.46, metalness: 0.18, envMapIntensity: 0.8 }));
+const matRelic = new THREE.MeshPhysicalMaterial({ color: 0xffd27a, emissive: 0xff9b24, emissiveIntensity: 1.35, roughness: 0.08, metalness: 0.15, clearcoat: 1.0, clearcoatRoughness: 0.08 });
+const matBeacon = new THREE.MeshPhysicalMaterial({ color: 0x68f4d6, emissive: 0x1ee0b6, emissiveIntensity: 1.65, roughness: 0.08, metalness: 0.15, clearcoat: 1.0 });
+
+// Compute clean terrace elevation proud above every point of the sanctuary corridor
+let maxTerrainY = -Infinity;
+for (let x = -13; x <= 13; x += 3.25) {
+  for (let z = -8; z <= 48; z += 4) maxTerrainY = Math.max(maxTerrainY, heightAt(x, z));
+}
+const courtyardY = maxTerrainY + 0.75;
+const floorTop = courtyardY;
+const bridgeY = courtyardY;
+const upperY = courtyardY + 1.52;
+const summitY = upperY + 0.48;
+
+// 5. Detailed Architectural Sanctuary (real 2K scanned stonework, beveled trim, ironwork, zero coplanar Z-fighting)
+const arenaGroup = new THREE.Group();
+arenaGroup.name = 'sunstone-sanctuary';
+scene.add(arenaGroup);
+
+const obstacles = [];
+const fixedPhysicsMeshes = [];
+
+function tileUV(geo, sx, sy, sz, metersPerTile = 3.2) {
+  const pos = geo.attributes.position, norm = geo.attributes.normal, uv = geo.attributes.uv;
+  if (!uv) return geo;
+  for (let i = 0; i < pos.count; i++) {
+    const nx = Math.abs(norm.getX(i)), ny = Math.abs(norm.getY(i)), nz = Math.abs(norm.getZ(i));
+    const px = pos.getX(i) * sx, py = pos.getY(i) * sy, pz = pos.getZ(i) * sz;
+    if (ny >= nx && ny >= nz) uv.setXY(i, px / metersPerTile, pz / metersPerTile);
+    else if (nx >= ny && nx >= nz) uv.setXY(i, pz / metersPerTile, py / metersPerTile);
+    else uv.setXY(i, px / metersPerTile, py / metersPerTile);
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
+function addArchBlock(x, yTop, z, w, h, d, mat, { traverse = true, physicsFixed = true, tileScale = 3.2 } = {}) {
+  const geo = tileUV(new THREE.BoxGeometry(w, h, d), 1, 1, 1, tileScale);
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, yTop - h / 2, z);
+  m.castShadow = m.receiveShadow = true;
+  arenaGroup.add(m);
+  if (traverse) obstacles.push(m);
+  if (physicsFixed) fixedPhysicsMeshes.push(m);
+  return m;
+}
+
+// Grand Sunstone Courtyard Flagstone Floor (21m x 20.5m) with carved granite outer curb
+addArchBlock(0, floorTop, 3.5, 21.0, 9.5, 20.5, pbrTiles, { tileScale: 4.5 });
+// Architectural perimeter stone parapet walls with stepped granite coping & corner pillars (zero Z-fighting!)
+for (const side of [-1, 1]) {
+  addArchBlock(side * 10.1, floorTop + 0.72, 3.5, 0.72, 0.72, 19.6, pbrMasonry, { traverse: false, tileScale: 2.8 });
+  addArchBlock(side * 10.1, floorTop + 0.82, 3.5, 0.86, 0.10, 19.8, pbrGranite, { traverse: false, physicsFixed: false, tileScale: 2.4 });
+  for (const pz of [-5.8, 3.5, 13.0]) {
+    addArchBlock(side * 10.1, floorTop + 1.56, pz, 1.16, 1.56, 1.16, pbrMasonry, { traverse: false, tileScale: 2.2 });
+    addArchBlock(side * 10.1, floorTop + 1.68, pz, 1.34, 0.12, 1.34, pbrGranite, { traverse: false, physicsFixed: false, tileScale: 2.0 });
+    addArchBlock(side * 10.1, floorTop + 1.72, pz, 1.12, 0.04, 1.12, matIron, { traverse: false, physicsFixed: false });
+  }
+}
+addArchBlock(0, floorTop + 0.72, -6.3, 20.6, 0.72, 0.72, pbrMasonry, { traverse: false, tileScale: 2.8 });
+addArchBlock(0, floorTop + 0.82, -6.3, 20.8, 0.10, 0.86, pbrGranite, { traverse: false, physicsFixed: false, tileScale: 2.4 });
+
+// Stepped Architectural Granite Plinths for our 55-Bone Human Companions (Guardian left, Runner right)
+const plinthTop = floorTop + 0.28;
+for (const px of [-3.9, 3.9]) {
+  addArchBlock(px, floorTop + 0.14, 3.8, 2.45, 0.14, 2.45, pbrMasonry, { traverse: true, tileScale: 2.2 });
+  addArchBlock(px, plinthTop, 3.8, 2.05, 0.14, 2.05, pbrGranite, { traverse: true, tileScale: 2.0 });
+  // Brass corner trim collar below plinthTop (never coplanar!)
+  const trim = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.035, 2.12), matBrass);
+  trim.position.set(px, plinthTop - 0.11, 3.8);
+  trim.castShadow = true;
+  arenaGroup.add(trim);
+}
+
+// Obstacle 1: Detailed Concrete & Safety-Rail Parkour Vault Hurdle (h = 0.95m — triggers 2-Bone Hand-Plant IK Vault!)
+const vaultWall1 = addArchBlock(0, floorTop + 0.95, 10.4, 4.4, 0.95, 0.84, pbrConcrete, { tileScale: 2.0 });
+// Sleek painted iron vault grip rail along top (sits cleanly 2cm above top with cast iron brackets)
+const vRail1 = new THREE.Mesh(new THREE.BoxGeometry(4.46, 0.09, 0.22), matSafety);
+vRail1.position.set(0, floorTop + 0.96, 10.4);
+vRail1.castShadow = vRail1.receiveShadow = true;
+arenaGroup.add(vRail1);
+for (const side of [-1, 1]) {
+  const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.02, 0.92), matIron);
+  post.position.set(side * 2.24, floorTop + 0.51, 10.4);
+  post.castShadow = post.receiveShadow = true;
+  arenaGroup.add(post);
+}
+
+// Section 2: Weathered Cedar-Plank Skybridge (z = 13.75..24.25) with heavy forged-iron side beams
+addArchBlock(0, bridgeY, 19.0, 8.2, 8.8, 10.6, pbrPlanks, { tileScale: 3.0 });
+for (const side of [-1, 1]) {
+  addArchBlock(side * 4.18, bridgeY + 0.16, 19.0, 0.24, 0.42, 10.6, matIron, { traverse: false, physicsFixed: true });
+}
+
+// Forged-Steel Overhead Pendulum Gantry Arch at z = 19.0
+const gantryPivotY = bridgeY + 5.35;
+for (const side of [-1, 1]) {
+  addArchBlock(side * 4.2, gantryPivotY + 0.25, 19.0, 0.42, 5.65, 0.42, matIron, { traverse: false, physicsFixed: true });
+  // Diagonal structural gusset braces
+  const brace = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.18, 0.28), matIron);
+  brace.position.set(side * 3.55, gantryPivotY - 0.35, 19.0);
+  brace.rotation.z = side * 0.72;
+  brace.castShadow = true;
+  arenaGroup.add(brace);
+}
+const gantryBeam = new THREE.Mesh(new THREE.BoxGeometry(8.9, 0.38, 0.46), matIron);
+gantryBeam.position.set(0, gantryPivotY + 0.15, 19.0);
+gantryBeam.castShadow = true;
+arenaGroup.add(gantryBeam);
+
+// Swinging Heavy Iron-Banded Timber Ram Pendulum
+const pendulumPivot = new THREE.Group();
+pendulumPivot.position.set(0, gantryPivotY, 19.0);
+scene.add(pendulumPivot);
+const rodL = 3.95;
+for (const dz of [-0.65, 0.65]) {
+  const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, rodL, 10), matIron);
+  rod.position.set(0, -rodL / 2, dz);
+  rod.castShadow = true;
+  pendulumPivot.add(rod);
+}
+const pRam = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.30, 2.25, 20), pbrPlanks);
+pRam.rotation.x = Math.PI / 2;
+pRam.position.y = -rodL;
+pRam.castShadow = pRam.receiveShadow = true;
+pendulumPivot.add(pRam);
+for (const dz of [-0.95, 0, 0.95]) {
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.33, 0.14, 20), matIron);
+  band.rotation.x = Math.PI / 2;
+  band.position.set(0, -rodL, dz);
+  band.castShadow = true;
+  pendulumPivot.add(band);
+}
+
+// Section 3: High Stone Mantle Terrace (1.52 m rise — triggers Dual-Hand 2-Bone IK Mantle!)
+addArchBlock(0, upperY, 30.2, 10.2, 10.4, 11.8, pbrTiles, { tileScale: 4.2 });
+const mantleLip = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.11, 0.24), matSafety);
+mantleLip.position.set(0, upperY - 0.04, 24.28);
+mantleLip.castShadow = true;
+arenaGroup.add(mantleLip);
+
+// Section 4: Summit Vault Wall & Sanctuary Overlook Pavilion
+addArchBlock(0, upperY + 0.95, 36.2, 4.6, 0.95, 0.84, pbrConcrete, { tileScale: 2.0 });
+const vRail2 = new THREE.Mesh(new THREE.BoxGeometry(4.66, 0.09, 0.22), matSafety);
+vRail2.position.set(0, upperY + 0.96, 36.2);
+vRail2.castShadow = true;
+arenaGroup.add(vRail2);
+addArchBlock(0, summitY, 42.5, 11.2, 11.2, 12.0, pbrTiles, { tileScale: 4.2 });
+
+// Summit Beacon Arch (Forged Iron + Brass Trim + Glowing Turquoise Crystal)
+const beaconGroup = new THREE.Group();
+beaconGroup.position.set(0, summitY, 45.2);
+for (const side of [-1, 1]) {
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 4.4, 14), matIron);
+  post.position.set(side * 3.1, 2.2, 0);
+  post.castShadow = true;
+  beaconGroup.add(post);
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.38, 0.75), pbrGranite);
+  plinth.position.set(side * 3.1, 0.19, 0);
+  plinth.castShadow = plinth.receiveShadow = true;
+  beaconGroup.add(plinth);
+}
+const archBar = new THREE.Mesh(new THREE.BoxGeometry(6.7, 0.26, 0.28), matIron);
+archBar.position.set(0, 4.4, 0);
+archBar.castShadow = true;
+beaconGroup.add(archBar);
+const beaconCore = new THREE.Mesh(new THREE.SphereGeometry(0.36, 32, 24), matBeacon);
+beaconCore.position.set(0, 5.1, 0);
+beaconGroup.add(beaconCore);
+const beaconRing = new THREE.Mesh(new THREE.TorusGeometry(0.66, 0.036, 16, 48), matBrass);
+beaconRing.position.set(0, 5.1, 0);
+beaconGroup.add(beaconRing);
+const beaconLight = new THREE.PointLight(0x4cf7cf, 3.2, 15);
+beaconLight.position.set(0, 4.8, 0);
+beaconGroup.add(beaconLight);
+arenaGroup.add(beaconGroup);
+
+// Smooth Metallic-Glass Relic Orbs inside Dual-Ring Forged-Brass Astrolabes (zero low-poly facets!)
+const ORB_COORDS = [
+  [0, floorTop + 1.75, 10.4],
+  [-2.2, floorTop + 1.25, 6.2],
+  [2.2, floorTop + 1.25, 6.2],
+  [0, bridgeY + 1.35, 19.0],
+  [0, upperY + 1.25, 27.6],
+  [0, upperY + 1.75, 36.2],
+];
+const orbs = ORB_COORDS.map(([x, y, z], i) => {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  const core = new THREE.Mesh(new THREE.SphereGeometry(0.15, 28, 20), matRelic.clone());
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.018, 14, 44), matBrass);
+  ring.rotation.x = Math.PI * 0.35;
+  const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.012, 12, 36), matBrass);
+  ring2.rotation.y = Math.PI * 0.5;
+  g.add(core, ring, ring2);
+  scene.add(g);
+  return { mesh: g, core, ring, baseY: y, pos: new THREE.Vector3(x, y, z), collected: false, phase: i * 1.1 };
+});
+
+// 6. Audio, UI & Playable 55-Bone Realistic Human Explorer Hero (Face + Eyes + Hair + Clothes + 30 Fingers + DQS + Inertialization + 2-Bone IK!)
+const audio = createAudio({ wind: 0.28, forest: 0.22, time: 15.8 });
+const sfx = createSfx();
+const ui = createGameUI({
+  theme: 'glass',
+  title: 'SUNSTONE SANCTUARY',
+  subtitle: '55-Bone Realistic Humans · Megascans 3D Physics · GPU DQS & Active Ragdoll',
+  camera, audio, quality,
+  start: q.has('play') ? 'play' : 'title',
+  controls: [
+    { action: 'move', label: 'Move', keys: 'WASD', pad: 'LS', touch: 'stick' },
+    { action: 'run', label: 'Sprint', keys: 'Shift', pad: 'LB', touch: 'button' },
+    { action: 'jump', label: 'Jump / IK Vault', keys: 'Space', pad: 'A', touch: 'button' },
+    { action: 'shove', label: 'Active Ragdoll Shove', keys: 'KeyF', hint: false },
+    { action: 'knock', label: 'Knockdown & Stand-Up', keys: 'KeyK', hint: false },
+    { action: 'blast', label: 'Rapier Shockwave Blast', keys: 'KeyB', hint: false },
+    { action: 'dqs', label: 'Toggle GPU DQS / LBS', keys: 'KeyQ', hint: false },
+  ],
+});
+
+const hero = createCharacter({
+  scene, heightAt, position: [0, floorTop, -1.6], heading: 0,
+  walkSpeed: 4.1, runSpeed: 8.6, jumpSpeed: 8.4, gravity: 24,
+  audio, world, ui, body: 'human_explorer',
+});
+const trav = createTraversal({ scene, hero, obstacles, debugTrajectory: false });
+const cam = createFollowCamera({ camera, target: hero, heightAt, dom: renderer.domElement, world, distance: 5.2, height: 1.72 });
+cam.update(0);
+terrain.update(0, camera);
+
+const motes = createParticles({ scene, preset: 'dust', position: [0, floorTop, 0], scale: 0.75, rate: 0.4, wind: [0.5, 0.08, 0.25] });
+// Razor-sharp AgX photoreal post-processing with DOF disabled and subtle crisp bloom!
+const post = createPost({
+  renderer, scene, camera, sky, preset: 'photoreal',
+  dof: false, bloom: { strength: 0.14, radius: 0.24, threshold: 2.1 },
+});
+
+function supportFloorAt(x, z) {
+  let y = heightAt(x, z);
+  if (Math.abs(x) <= 10.6 && z >= -6.8 && z <= 13.8) y = Math.max(y, floorTop);
+  if (Math.abs(x) <= 4.2 && z >= 13.6 && z <= 24.4) y = Math.max(y, bridgeY);
+  if (Math.abs(x) <= 5.2 && z >= 24.2 && z <= 36.2) y = Math.max(y, upperY);
+  if (Math.abs(x) <= 5.7 && z >= 36.4 && z <= 48.6) y = Math.max(y, summitY);
+  return y;
+}
+
+// 7. Real Photoscanned 3D Megascans Props (Dynamic Rapier Crates & Oak/Steel Barrels + Scanned Trees, Boulders, Ferns, Lanterns, Statues!)
+let physics = null;
+let heroKinematic = null;
+const dynamicProps = [];
+const shockRings = [];
+let crateProto = null, oakBarrelProto = null, steelBarrelProto = null;
+
+function cloneCenteredDynamic(proto) {
+  const wrap = new THREE.Group();
+  const c = proto.clone(true);
+  // Center prototype vertically around y=0 so Rapier collider aligns seamlessly with visual geometry
+  c.updateMatrixWorld(true);
+  const b = new THREE.Box3().setFromObject(c);
+  const sz = new THREE.Vector3(), ctr = new THREE.Vector3();
+  b.getSize(sz); b.getCenter(ctr);
+  c.position.sub(ctr);
+  wrap.add(c);
+  return { mesh: wrap, size: sz };
+}
+
+function clearDynamicStacks() {
+  for (const item of dynamicProps) {
+    if (item.entry) physics?.remove(item.entry);
+    item.mesh.removeFromParent();
+  }
+  dynamicProps.length = 0;
+}
+
+function buildDynamicStacks() {
+  clearDynamicStacks();
+  if (!physics || !crateProto || !oakBarrelProto || !steelBarrelProto) return;
+
+  const spawnScanned = (kind, x, yBase, z, rotY = 0) => {
+    const proto = kind === 'crate' ? crateProto : kind === 'oak' ? oakBarrelProto : steelBarrelProto;
+    const { mesh, size } = cloneCenteredDynamic(proto);
+    const halfH = Math.max(0.25, size.y * 0.5);
+    mesh.position.set(x, yBase + halfH + 0.01, z);
+    mesh.rotation.y = rotY;
+    scene.add(mesh);
+    const entry = physics.add(mesh, {
+      type: 'dynamic',
+      shape: kind === 'crate' ? 'box' : 'cylinder',
+      friction: 0.72, restitution: 0.14, density: kind === 'crate' ? 1.15 : 1.5,
+    });
+    dynamicProps.push({ kind, mesh, entry, startPos: mesh.position.clone(), smashed: false });
+    return size.y;
+  };
+
+  // Left Courtyard Pyramid: 6 real 3D photoscanned wooden crates (3-2-1)
+  const hC = spawnScanned('crate', -2.55 - 0.78, floorTop, 6.2, 0.06);
+  spawnScanned('crate', -2.55,        floorTop, 6.2, -0.04);
+  spawnScanned('crate', -2.55 + 0.78, floorTop, 6.2, 0.08);
+  spawnScanned('crate', -2.55 - 0.39, floorTop + hC, 6.2, -0.05);
+  spawnScanned('crate', -2.55 + 0.39, floorTop + hC, 6.2, 0.07);
+  spawnScanned('crate', -2.55,        floorTop + hC * 2, 6.2, 0.12);
+
+  // Right Courtyard Cluster: Real 3D photoscanned iron-banded oak barrels + industrial steel drums + crate
+  const hB = spawnScanned('oak',   2.15, floorTop, 5.85, 0.4);
+  spawnScanned('steel', 2.88, floorTop, 5.85, 1.1);
+  spawnScanned('oak',   2.52, floorTop, 6.52, 2.2);
+  spawnScanned('steel', 2.52, floorTop + hB, 6.12, 0.8);
+  spawnScanned('crate', 3.42, floorTop, 6.55, -0.2);
+
+  // Bridge flanking photoscanned barrels beside swinging timber ram
+  spawnScanned('oak',   -2.75, bridgeY, 18.55, 0.5);
+  spawnScanned('steel', -2.75, bridgeY, 19.38, 1.4);
+  spawnScanned('oak',    2.75, bridgeY, 18.55, 2.1);
+  spawnScanned('steel',  2.75, bridgeY, 19.38, 0.2);
+
+  // Upper Mantle Terrace Scanned Wooden Crate Pyramid (6 real scanned crates)
+  spawnScanned('crate', -0.78, upperY, 30.2, 0.04);
+  spawnScanned('crate',  0.00, upperY, 30.2, -0.06);
+  spawnScanned('crate',  0.78, upperY, 30.2, 0.05);
+  spawnScanned('crate', -0.39, upperY + hC, 30.2, 0.08);
+  spawnScanned('crate',  0.39, upperY + hC, 30.2, -0.04);
+  spawnScanned('crate',  0.00, upperY + hC * 2, 30.2, 0.15);
+}
+
+// 8. Load Real 55-Bone Human Companions + Real Megascans Scenery + Rapier3D WASM Concurrently
+const dqsHandles = [];
+const activeRagdolls = [];
+let heroRagdoll = null;
+let guardianNpc = null;
+let runnerNpc = null;
+let dqsEnabled = true;
+
+async function initAllSystems() {
+  // Load real 3D photoscanned dynamic prop prototypes & scenery in parallel
+  const [crateRes, oakRes, steelRes, guardian, runner] = await Promise.all([
+    loadProp('wooden_crate', { scene: null, resolution: '1k', sky, shadows: true, maxDim: 0.76 }),
+    loadProp('barrel',       { scene: null, resolution: '1k', sky, shadows: true, maxDim: 0.90 }),
+    loadProp('metal_barrel', { scene: null, resolution: '1k', sky, shadows: true, maxDim: 0.90 }),
+    loadCharacter('human_guardian', {
+      scene, height: 1.84, position: [-3.9, plinthTop, 3.8], heading: 2.55,
+      snap: false, shadows: true, sky,
+    }),
+    loadCharacter('human_runner', {
+      scene, height: 1.72, position: [3.9, plinthTop, 3.8], heading: -2.55,
+      snap: false, shadows: true, sky,
+    }),
+  ]);
+  crateProto = crateRes.object;
+  oakBarrelProto = oakRes.object;
+  steelBarrelProto = steelRes.object;
+
+  // Scatter fast, high-detail real 3D photoscanned Megascans scenery (0.4-5 MB each, zero timeouts/fallbacks!)
+  const sceneryPromises = [
+    scatterProps('boulder_2', [
+      { x: -13.2, z: 6.0,  scale: 1.25, rotY: 0.5 },
+      { x:  13.6, z: -1.2, scale: 1.35, rotY: 1.7 },
+      { x: -11.2, z: 16.5, scale: 1.15, rotY: 2.4 },
+      { x:  11.6, z: 17.5, scale: 1.25, rotY: 0.9 },
+      { x: -10.8, z: 31.5, scale: 1.30, rotY: 1.2 },
+      { x:  11.0, z: 33.5, scale: 1.40, rotY: 2.7 },
+    ], { scene, heightAt, sky, shadows: true, resolution: '1k' }).catch(() => {}),
+    scatterProps('fern', [
+      { x: -12.2, z: 3.2, scale: 1.3, rotY: 0.4 },
+      { x: -11.8, z: 9.8, scale: 1.2, rotY: 1.8 },
+      { x:  12.0, z: 4.5, scale: 1.35, rotY: 2.2 },
+      { x:  12.4, z: 11.2, scale: 1.25, rotY: 0.9 },
+    ], { scene, heightAt, sky, shadows: true, resolution: '1k' }).catch(() => {}),
+    scatterProps('lantern', [
+      { x: -10.1, y: floorTop + 1.72, z: -5.8, scale: 1.45 },
+      { x:  10.1, y: floorTop + 1.72, z: -5.8, scale: 1.45 },
+      { x: -10.1, y: floorTop + 1.72, z:  3.5, scale: 1.45 },
+      { x:  10.1, y: floorTop + 1.72, z:  3.5, scale: 1.45 },
+      { x: -10.1, y: floorTop + 1.72, z: 13.0, scale: 1.45 },
+      { x:  10.1, y: floorTop + 1.72, z: 13.0, scale: 1.45 },
+    ], { scene, sky, shadows: true, resolution: '1k' }).catch(() => {}),
+    scatterProps('statue', [
+      { x: -8.6, y: floorTop, z: 11.8, scale: 1.05, rotY: 2.4 },
+      { x:  8.6, y: floorTop, z: 11.8, scale: 1.05, rotY: -2.4 },
+    ], { scene, sky, shadows: true, resolution: '1k' }).catch(() => {}),
+  ];
+
+  // Init Rapier3D WASM
+  try {
+    physics = await createPhysics({ scene, gravity: [0, -14.5, 0], fixedStep: 1 / 60 });
+    for (const m of fixedPhysicsMeshes) physics.add(m, { type: 'fixed', shape: 'box', friction: 0.82 });
+    physics.addHeightfield(heightAt, { size: 140, segments: 64, center: [0, 20], friction: 0.8 });
+
+    const proxyDesc = physics.RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(0, floorTop + 0.9, -1.6);
+    const proxyRb = physics.world.createRigidBody(proxyDesc);
+    const proxyCol = physics.RAPIER.ColliderDesc.capsule(0.45, 0.42).setFriction(0.4).setRestitution(0.25);
+    physics.world.createCollider(proxyCol, proxyRb);
+    heroKinematic = proxyRb;
+
+    buildDynamicStacks();
+    document.getElementById('pPhys').textContent = `RAPIER · ${dynamicProps.length} SCANNED`;
+  } catch (err) {
+    console.warn('Rapier init fallback:', err);
+    document.getElementById('pPhys').textContent = 'PD SOLVER';
+  }
+
+  // Bind exact upright relaxed standing Idle_Loop (never Crouch_Idle_Loop!) + GPU DQS + Active Ragdoll on both 55-bone companions
+  const pickExactIdle = (b) => {
+    const names = b.clips || [];
+    return names.find((n) => /^idle(_loop)?$/i.test(n)) || names.find((n) => /idle/i.test(n) && !/crouch|sword|pistol|sit/i.test(n)) || names[0] || null;
+  };
+  const gClip = pickExactIdle(guardian);
+  if (gClip && guardian.play) guardian.play(gClip, { fade: 0.15, loop: true });
+  const rClip = pickExactIdle(runner);
+  if (rClip && runner.play) runner.play(rClip, { fade: 0.15, loop: true });
+
+  const gDqs = guardian.dqs || enableDualQuaternionSkinning(guardian);
+  const rDqs = runner.dqs || enableDualQuaternionSkinning(runner);
+  dqsHandles.push(gDqs, rDqs);
+
+  const gRag = guardian.bones ? createActiveRagdoll({ body: guardian, heightAt: supportFloorAt, stiffness: 195, damping: 20, blend: 1.0 }) : null;
+  const rRag = runner.bones ? createActiveRagdoll({ body: runner, heightAt: supportFloorAt, stiffness: 195, damping: 20, blend: 1.0 }) : null;
+  if (gRag) activeRagdolls.push(gRag);
+  if (rRag) activeRagdolls.push(rRag);
+
+  guardianNpc = { body: guardian, ragdoll: gRag, dqs: gDqs, pos: new THREE.Vector3(-3.9, plinthTop, 3.8) };
+  runnerNpc = { body: runner, ragdoll: rRag, dqs: rDqs, pos: new THREE.Vector3(3.9, plinthTop, 3.8) };
+
+  // Wait for Hero 55-bone human + HDRI + Megascans scenery before signaling __ready
+  const waitHero = () => new Promise((res) => {
+    if (hero.body) return res(hero.body);
+    const id = setInterval(() => { if (hero.body) { clearInterval(id); res(hero.body); } }, 40);
+  });
+  const [hBody] = await Promise.all([waitHero(), hdriPromise, ...sceneryPromises]);
+  const hDqs = hBody.dqs || enableDualQuaternionSkinning(hBody);
+  dqsHandles.push(hDqs);
+  if (hBody.bones) {
+    heroRagdoll = createActiveRagdoll({ body: hBody, heightAt: supportFloorAt, stiffness: 215, damping: 23, blend: 1.0 });
+    activeRagdolls.push(heroRagdoll);
+  }
+  window.__ready = true;
+}
+
+const initPromise = initAllSystems();
+
+// 9. Interactive Physics & Rigging Actions
+const state = {
+  time: 0, score: 0, orbsCollected: 0, propsSmashed: 0, vaults: 0,
+  finished: false, rank: null, prevTrav: 'locomotion', pendulumCooldown: 0,
+};
+
+function spawnShockRing(pos, color = 0xffa63a) {
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.4, 0.68, 40),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, side: THREE.DoubleSide })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(pos.x, pos.y + 0.1, pos.z);
+  scene.add(ring);
+  shockRings.push({ mesh: ring, age: 0 });
+}
+
+function triggerShove() {
+  const fwd = new THREE.Vector3(Math.sin(hero.heading), 0, Math.cos(hero.heading));
+  if (heroRagdoll) heroRagdoll.impulse('chest', fwd.clone().multiplyScalar(-24).add(new THREE.Vector3(4, 6, 0)));
+  if (guardianNpc?.ragdoll) guardianNpc.ragdoll.impulse('chest', new THREE.Vector3(-18, 5, 10));
+  if (runnerNpc?.ragdoll) runnerNpc.ragdoll.impulse('chest', new THREE.Vector3(18, 5, 10));
+  sfx.play('hurt', { pitch: 0.9, volume: 0.65 });
+  ui.toast('Active Ragdoll PD Recoil · Chest Impulse', { kind: 'info', time: 1.5 });
+}
+
+function triggerKnockdown() {
+  if (heroRagdoll) {
+    heroRagdoll.impulse('chest', new THREE.Vector3(4, 3, -18));
+    heroRagdoll.knockdown(1.35);
+  }
+  sfx.play('hurt', { pitch: 0.72, volume: 0.75 });
+  ui.toast('Full Ragdoll Knockdown · Recovering upright…', { kind: 'warn', time: 1.7 });
+}
+
+function triggerBlast(origin = null) {
+  const center = origin ? origin.clone() : hero.position.clone().add(new THREE.Vector3(Math.sin(hero.heading) * 2.2, 0.4, Math.cos(hero.heading) * 2.2));
+  spawnShockRing(center, 0xffa63a);
+  sfx.play('explosion', { volume: 0.75 });
+
+  let hitCount = 0;
+  for (const item of dynamicProps) {
+    if (!item.entry?.body) continue;
+    const t = item.entry.body.translation();
+    const d = new THREE.Vector3(t.x - center.x, t.y - center.y + 0.45, t.z - center.z);
+    const dist = Math.max(0.6, d.length());
+    if (dist < 11.5) {
+      const mag = (1 - dist / 11.5) * 22;
+      d.normalize().multiplyScalar(mag);
+      d.y = Math.max(d.y, mag * 0.62);
+      item.entry.body.applyImpulse({ x: d.x, y: d.y, z: d.z }, true);
+      item.entry.body.applyTorqueImpulse({ x: (Math.random() - 0.5) * 6, y: (Math.random() - 0.5) * 6, z: (Math.random() - 0.5) * 6 }, true);
+      hitCount++;
+    }
+  }
+  for (const npc of [guardianNpc, runnerNpc]) {
+    if (!npc?.ragdoll) continue;
+    const d = npc.pos.clone().sub(center);
+    if (d.length() < 9.5) {
+      d.normalize().multiplyScalar(22);
+      d.y = 5;
+      npc.ragdoll.impulse('chest', d);
+    }
+  }
+  if (hitCount > 0) ui.toast(`Rapier Shockwave · ${hitCount} scanned props launched`, { kind: 'good', time: 1.6 });
+}
+
+function toggleDqs(forceVal = null) {
+  dqsEnabled = forceVal !== null ? !!forceVal : !dqsEnabled;
+  const w = dqsEnabled ? 1.0 : 0.0;
+  for (const h of dqsHandles) h.setWeight(w);
+  document.getElementById('pDqs').textContent = dqsEnabled ? 'DQS 100%' : 'LBS 0%';
+  document.getElementById('pDqs').className = dqsEnabled ? 'pill good' : 'pill accent';
+  const btn = document.getElementById('btnDqs');
+  btn.innerHTML = `<kbd>Q</kbd> DQS: ${dqsEnabled ? 'ON' : 'OFF'}`;
+  btn.classList.toggle('active', dqsEnabled);
+}
+
+// 10. HUD & Reset
+const fmtTime = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
+const hudScore = ui.bar({ label: 'Score', value: 0, max: 3000, format: () => `${Math.round(state.score)}`, slot: 'top-left' });
+const hudOrbs = ui.bar({ label: 'Relics', value: 0, max: orbs.length, segments: orbs.length, format: (v) => `${v} / ${orbs.length}`, slot: 'top-center' });
+const hudSpeed = ui.bar({ label: 'Speed', value: 0, max: 12, format: (v) => `${v.toFixed(1)} m/s`, slot: 'bottom-left' });
+
+const dockEl = document.getElementById('dock');
+const finishModal = document.getElementById('finishModal');
+
+function resetTrial() {
+  finishModal.hidden = true;
+  state.time = 0; state.score = 0; state.orbsCollected = 0; state.propsSmashed = 0; state.vaults = 0;
+  state.finished = false; state.rank = null; state.pendulumCooldown = 0;
+  for (const orb of orbs) { orb.collected = false; orb.mesh.visible = true; }
+  hero.teleport(0, -1.6, floorTop);
+  hero.heading = 0;
+  if (heroRagdoll) heroRagdoll.syncPose();
+  buildDynamicStacks();
+  hudOrbs.set(0, orbs.length);
+  hudScore.set(0, 3000);
+}
+
+ui.on('play', () => { audio.start(); dockEl.hidden = false; if (state.finished) resetTrial(); });
+if (q.has('play')) dockEl.hidden = false;
+document.getElementById('btnShove').addEventListener('click', triggerShove);
+document.getElementById('btnKnock').addEventListener('click', triggerKnockdown);
+document.getElementById('btnBlast').addEventListener('click', () => triggerBlast());
+document.getElementById('btnDqs').addEventListener('click', () => toggleDqs());
+document.getElementById('btnReset').addEventListener('click', resetTrial);
+document.getElementById('btnAgain').addEventListener('click', resetTrial);
+
+addEventListener('keydown', (e) => {
+  if (e.repeat || !ui.playing) return;
+  if (e.code === 'KeyF') triggerShove();
+  if (e.code === 'KeyK') triggerKnockdown();
+  if (e.code === 'KeyB') triggerBlast();
+  if (e.code === 'KeyQ') toggleDqs();
+  if (e.code === 'KeyR') resetTrial();
+  if (e.code === 'KeyP') ui.paused ? ui.resume?.() : ui.pause?.();
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+exposeGame({
+  seed,
+  input: hero.input,
+  state: () => ({
+    ready: !!window.__ready,
+    scene: state.finished ? 'finished' : ui.state,
+    player: { x: +hero.position.x.toFixed(3), y: +hero.position.y.toFixed(3), z: +hero.position.z.toFixed(3) },
+    speed: +hero.speed.toFixed(2),
+    traversal: trav.state,
+    dqs: dqsEnabled,
+    dqsMeshes: dqsHandles.reduce((s, h) => s + (h.meshes?.length || 0), 0),
+    heroBones: hero.body?.bones ? Object.keys(hero.body.bones).length : 0,
+    rapierBodies: dynamicProps.length,
+    heroMuscleBlend: +(heroRagdoll ? heroRagdoll.activeBlend : 1).toFixed(3),
+    orbs: state.orbsCollected,
+    propsSmashed: state.propsSmashed,
+    vaults: state.vaults,
+    score: Math.round(state.score),
+    finished: state.finished,
+    rank: state.rank,
+  }),
+  actions: {
+    restart: resetTrial,
+    shove: triggerShove,
+    knockdown: triggerKnockdown,
+    blast: () => triggerBlast(new THREE.Vector3(0, floorTop + 0.5, 6.2)),
+    toggleDqs,
+    setCamera(pos, look) {
+      camera.position.set(...pos);
+      camera.lookAt(...look);
+      window.__camOverride = { pos, look };
+    },
+    releaseCamera() { window.__camOverride = null; },
+  },
+});
+window.__sanctuary = { hero, trav, cam, get heroRagdoll() { return heroRagdoll; }, get guardianNpc() { return guardianNpc; }, get runnerNpc() { return runnerNpc; }, dynamicProps, triggerBlast, triggerShove, triggerKnockdown, toggleDqs, resetTrial, initPromise };
+
+// 11. Main 60 FPS Simulation & Render Loop
+const clock = new THREE.Clock();
+const _ramWorld = new THREE.Vector3();
+const _prevRamWorld = new THREE.Vector3(0, bridgeY + 1.4, 19.0);
+let fpsAcc = 0, fpsFrames = 0;
+
+renderer.setAnimationLoop(() => {
+  quality.update();
+  const dt = Math.min(clock.getDelta(), 1 / 25);
+  fpsAcc += dt; fpsFrames++;
+  if (fpsAcc >= 0.45) {
+    document.getElementById('pFps').textContent = `${Math.round(fpsFrames / fpsAcc)} FPS`;
+    fpsAcc = 0; fpsFrames = 0;
+  }
+
+  if (ui.paused) { post.render(0); return; }
+
+  const t = performance.now() * 0.001;
+
+  // Swinging heavy timber ram pendulum
+  const swingAngle = Math.sin(t * 1.65) * 0.88;
+  pendulumPivot.rotation.z = swingAngle;
+  pendulumPivot.updateMatrixWorld(true);
+  pRam.getWorldPosition(_ramWorld);
+  const ramVel = _ramWorld.clone().sub(_prevRamWorld).divideScalar(Math.max(dt, 1e-4));
+  _prevRamWorld.copy(_ramWorld);
+
+  if (ui.playing && !state.finished) {
+    state.time += dt;
+    hero.update(dt, camera);
+    trav.update(dt);
+
+    if (heroKinematic) {
+      heroKinematic.setNextKinematicTranslation({ x: hero.position.x, y: hero.position.y + 0.92, z: hero.position.z });
+    }
+
+    // Swinging pendulum physical hit -> Active Ragdoll PD recoil
+    state.pendulumCooldown = Math.max(0, state.pendulumCooldown - dt);
+    const heroChestY = hero.position.y + 1.15;
+    if (state.pendulumCooldown <= 0 && Math.abs(hero.position.z - 19.0) < 1.25 && Math.hypot(hero.position.x - _ramWorld.x, heroChestY - _ramWorld.y) < 0.85) {
+      state.pendulumCooldown = 0.95;
+      const imp = ramVel.clone().multiplyScalar(2.6);
+      imp.y = Math.max(4, imp.y + 5);
+      if (heroRagdoll) heroRagdoll.hit(_ramWorld, imp);
+      hero.velocity.x += THREE.MathUtils.clamp(ramVel.x * 0.85, -8, 8);
+      hero.velocity.y = Math.max(hero.velocity.y, 4.2);
+      sfx.play('hurt', { pitch: 0.82, volume: 0.8 });
+      spawnShockRing(_ramWorld, 0xff5a2b);
+      ui.toast('Pendulum Impact · Active Ragdoll Recoil!', { kind: 'warn', time: 1.5 });
+    }
+
+    // Track 2-Bone Hand-Plant IK vaults & mantles
+    if (trav.state !== state.prevTrav && (trav.state === 'vault' || trav.state === 'mantle' || trav.state === 'leap')) {
+      state.vaults++;
+      state.score += 250;
+      sfx.play('jump', { pitch: trav.state === 'vault' ? 1.25 : 1.05, volume: 0.65 });
+      if (trav.state === 'vault' || trav.state === 'mantle') {
+        ui.toast(`2-Bone Hand-Plant IK ${trav.state === 'vault' ? 'Vault' : 'Mantle'} +250`, { kind: 'good', time: 1.4 });
+      }
+    }
+    state.prevTrav = trav.state;
+
+    // Collect Relic Orbs
+    for (const orb of orbs) {
+      if (orb.collected) continue;
+      orb.core.rotation.y = t * 2.0 + orb.phase;
+      orb.ring.rotation.z = t * 1.4 + orb.phase;
+      orb.mesh.position.y = orb.baseY + Math.sin(t * 2.4 + orb.phase) * 0.12;
+      if (hero.position.distanceTo(orb.mesh.position) < 1.45) {
+        orb.collected = true;
+        orb.mesh.visible = false;
+        state.orbsCollected++;
+        state.score += 300;
+        hudOrbs.set(state.orbsCollected, orbs.length);
+        sfx.play('coin', { pitch: 0.95 + state.orbsCollected * 0.08, volume: 0.75 });
+      }
+    }
+
+    // Score displaced dynamic Rapier props
+    for (const item of dynamicProps) {
+      if (!item.smashed && item.mesh.position.distanceTo(item.startPos) > 0.85) {
+        item.smashed = true;
+        state.propsSmashed++;
+        state.score += 60;
+      }
+    }
+
+    // Summit Beacon finish
+    if (hero.position.distanceTo(new THREE.Vector3(0, summitY + 1.0, 45.2)) < 3.6) {
+      state.finished = true;
+      state.score += Math.max(0, Math.round((75 - state.time) * 20)) + 500;
+      state.rank = state.score >= 2200 ? 'S Rank' : state.score >= 1500 ? 'A Rank' : 'B Rank';
+      document.getElementById('finRank').textContent = state.rank;
+      document.getElementById('finTime').textContent = fmtTime(state.time);
+      document.getElementById('finScore').textContent = String(Math.round(state.score));
+      document.getElementById('finOrbs').textContent = `${state.orbsCollected} / ${orbs.length}`;
+      document.getElementById('finCrates').textContent = String(state.propsSmashed);
+      finishModal.hidden = false;
+      sfx.play('powerup', { volume: 0.85 });
+    }
+
+    if (hero.position.y < courtyardY - 12 || Math.abs(hero.position.x) > 38) {
+      hero.teleport(0, -1.6, floorTop);
+      hero.heading = 0;
+      if (heroRagdoll) heroRagdoll.syncPose();
+      sfx.play('hurt', { volume: 0.65 });
+    }
+
+    hudScore.set(Math.min(state.score, 3000), 3000);
+    hudSpeed.set(hero.speed);
+    document.getElementById('pState').textContent = trav.state.toUpperCase();
+  } else {
+    for (const orb of orbs) {
+      if (orb.collected) continue;
+      orb.core.rotation.y = t * 2.0 + orb.phase;
+      orb.ring.rotation.z = t * 1.4 + orb.phase;
+      orb.mesh.position.y = orb.baseY + Math.sin(t * 2.4 + orb.phase) * 0.12;
+    }
+  }
+
+  if (physics) physics.step(dt);
+
+  // Update 55-bone human companions & Active Ragdoll PD solvers
+  if (guardianNpc?.body) guardianNpc.body.update(dt, { speed: 0, grounded: true });
+  if (runnerNpc?.body) runnerNpc.body.update(dt, { speed: 0, grounded: true });
+  for (const r of activeRagdolls) r.update(dt);
+
+  if (heroRagdoll) {
+    const pct = Math.round(heroRagdoll.activeBlend * 100);
+    const el = document.getElementById('pRag');
+    el.textContent = `MUSCLE ${pct}%`;
+    el.className = pct >= 85 ? 'pill good' : 'pill accent';
+  }
+
+  // Animate beacon & shockwave rings
+  beaconCore.rotation.y = t * 1.6;
+  beaconRing.rotation.x = t * 1.1;
+  beaconRing.rotation.y = t * 0.8;
+  beaconCore.position.y = 5.1 + Math.sin(t * 2.2) * 0.12;
+  beaconRing.position.y = beaconCore.position.y;
+  for (let i = shockRings.length - 1; i >= 0; i--) {
+    const sr = shockRings[i];
+    sr.age += dt;
+    const s = 1 + sr.age * 16;
+    sr.mesh.scale.set(s, s, 1);
+    sr.mesh.material.opacity = Math.max(0, 1 - sr.age * 2.1);
+    if (sr.age > 0.5) {
+      sr.mesh.geometry.dispose();
+      sr.mesh.material.dispose();
+      sr.mesh.removeFromParent();
+      shockRings.splice(i, 1);
+    }
+  }
+
+  if (window.__camOverride) {
+    camera.position.set(...window.__camOverride.pos);
+    camera.lookAt(...window.__camOverride.look);
+  } else {
+    cam.update(dt);
+  }
+  sky.update(dt, camera);
+  terrain.update(dt, camera);
+  foliage.update(dt, camera);
+  motes.moveTo(hero.position);
+  motes.update(dt, camera);
+  audio.update(dt, camera);
+  post.render(dt);
+  window.__frames = (window.__frames || 0) + 1;
+});
+</script>
+</body>
+</html>

@@ -35,6 +35,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { createAnimator } from './animator.js';
+import { enableDualQuaternionSkinning, createInertializer } from './skinning.js';
 
 const FILES = new Map();
 async function makeLoader(opts = {}) {
@@ -75,7 +76,20 @@ function rigBasis(bones) {
   return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(left, up, fwd));
 }
 
-/** Retargets a humanoid AnimationClip from a source rig (e.g. Mixamo / Quaternius Universal Animation Library) onto any target rig using canonical bind-pose alignment. */
+const LIMB_CHILD = {
+  upperArmL: 'lowerArmL', lowerArmL: 'handL',
+  upperArmR: 'lowerArmR', lowerArmR: 'handR',
+  thighL: 'shinL', shinL: 'footL',
+  thighR: 'shinR', shinR: 'footR',
+};
+const LIMB_PARENT = {
+  lowerArmL: 'upperArmL', handL: 'lowerArmL',
+  lowerArmR: 'upperArmR', handR: 'lowerArmR',
+  shinL: 'thighL', footL: 'shinL',
+  shinR: 'thighR', footR: 'shinR',
+};
+
+/** Retargets a humanoid AnimationClip from a source rig (e.g. Mixamo / Quaternius Universal Animation Library) onto any target rig using canonical bind-pose & A-pose/T-pose limb alignment. */
 export function retargetClip(clip, srcBones, dstBones) {
   const tracks = [], srcByName = {};
   for (const [std, b] of Object.entries(srcBones)) if (b) srcByName[b.name] = { std, bone: b };
@@ -84,7 +98,29 @@ export function retargetClip(clip, srcBones, dstBones) {
   const qSrcRest = {}, qDstRest = {};
   for (const [std, b] of Object.entries(srcBones)) if (b) qSrcRest[std] = b.quaternion.clone();
   for (const [std, b] of Object.entries(dstBones)) if (b) qDstRest[std] = b.quaternion.clone();
+
+  // Compute canonical rest-pose limb direction alignment A[std]: rotates target bind limb direction -> source bind limb direction (resolves A-pose <-> T-pose!)
+  const limbAlign = {};
+  const _p0 = new THREE.Vector3(), _p1 = new THREE.Vector3(), _uS = new THREE.Vector3(), _uD = new THREE.Vector3();
+  for (const [std, childStd] of Object.entries(LIMB_CHILD)) {
+    const sb = srcBones[std], sc = srcBones[childStd], db = dstBones[std], dc = dstBones[childStd];
+    if (!sb || !sc || !db || !dc) continue;
+    sb.getWorldPosition(_p0); sc.getWorldPosition(_p1); _uS.subVectors(_p1, _p0).applyQuaternion(qSrcBasisInv);
+    db.getWorldPosition(_p0); dc.getWorldPosition(_p1); _uD.subVectors(_p1, _p0).applyQuaternion(qDstBasisInv);
+    if (_uS.lengthSq() > 1e-6 && _uD.lengthSq() > 1e-6) {
+      _uS.normalize(); _uD.normalize();
+      if (_uD.dot(_uS) < 0.998) {
+        const qa = new THREE.Quaternion().setFromUnitVectors(_uD, _uS);
+        // Clamp extreme anomalous rest angles to safe anatomical range (<= 75 deg)
+        const ang = 2 * Math.acos(THREE.MathUtils.clamp(Math.abs(qa.w), 0, 1));
+        if (ang > 1.32) qa.slerp(new THREE.Quaternion(), 1 - 1.32 / ang);
+        limbAlign[std] = qa;
+      }
+    }
+  }
+
   const q0 = new THREE.Quaternion(), qDelta = new THREE.Quaternion(), qOut = new THREE.Quaternion(), qParS = new THREE.Quaternion(), qParD = new THREE.Quaternion();
+  const qAlignLocal = new THREE.Quaternion();
   for (const tr of clip.tracks) {
     const dot = tr.name.lastIndexOf('.'); if (dot < 0) continue;
     const boneName = tr.name.slice(0, dot), prop = tr.name.slice(dot + 1);
@@ -97,10 +133,18 @@ export function retargetClip(clip, srcBones, dstBones) {
       const ps = (info.bone.parent ? info.bone.parent.getWorldQuaternion(qParS) : qParS.identity()).clone().premultiply(qSrcBasisInv);
       const pd = (dst.parent ? dst.parent.getWorldQuaternion(qParD) : qParD.identity()).clone().premultiply(qDstBasisInv);
       const psInv = ps.clone().invert(), pdInv = pd.clone().invert(), rsInv = rs.clone().invert();
+      // Local rest-pose compensation C = A_parent^{-1} * A_self (identity when rigs share the same T/A bind pose)
+      const aSelf = limbAlign[info.std] || null;
+      const aPar = limbAlign[LIMB_PARENT[info.std]] || null;
+      qAlignLocal.identity();
+      if (aPar) qAlignLocal.copy(aPar).invert();
+      if (aSelf) qAlignLocal.multiply(aSelf);
+      const hasAlign = !!(aSelf || aPar);
       for (let i = 0; i < vals.length; i += 4) {
         q0.set(tr.values[i], tr.values[i + 1], tr.values[i + 2], tr.values[i + 3]);
         qDelta.copy(q0).multiply(rsInv);
         qOut.copy(ps).multiply(qDelta).multiply(psInv);
+        if (hasAlign) qOut.multiply(qAlignLocal);
         qOut.premultiply(pdInv).multiply(pd).multiply(rd).normalize();
         vals[i] = qOut.x; vals[i + 1] = qOut.y; vals[i + 2] = qOut.z; vals[i + 3] = qOut.w;
       }
@@ -142,7 +186,7 @@ function base(n) {
   return s.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 const PAT = [
-  ['hips', /^(hips?|pelvis|cog|hip)$/], ['neck', /^neck\d?$/], ['head', /^head$/], ['jaw', /^(jaw|chin|lowerjaw)$/], ['eye', /^eye(ball)?$/],
+  ['hips', /^(hips?|pelvis|cog|hip)$/], ['neck', /^neck\d*$/], ['head', /^head$/], ['jaw', /^(jaw|chin|lowerjaw)$/], ['eye', /^eye(ball)?$/],
   ['shoulder', /^(shoulder|clavicle|collar(bone)?)$/], ['upperArm', /^(upperarm|arm|uparm|humerus|upperarm01)$/], ['lowerArm', /^(forearm|lowerarm|loarm|elbow|radius)$/],
   ['hand', /^(hand|wrist)$/], ['thigh', /^(upleg|upperleg|thigh|femur|uleg)$/], ['shin', /^(leg|lowerleg|calf|shin|knee|loleg|lleg)$/], ['foot', /^(foot|ankle)$/],
   ['toe', /^(toe|toebase|toes|ball|toe0)$/],
@@ -159,7 +203,7 @@ export function mapBones(root, manual = {}) {
       if ((std === 'eye' || std === 'shoulder' || std === 'upperArm' || std === 'lowerArm' || std === 'hand' || std === 'thigh' || std === 'shin' || std === 'foot' || std === 'toe') && !s) break;
       if (!out[key]) out[key] = b; break;
     }
-    const f = /(thumb|index|middle|ring|pinky|little)(\d?)/.exec(n.replace(/^hand/, ''));
+    const f = /(thumb|index|middle|ring|pinky|little)0*(\d?)/.exec(n.replace(/^hand/, ''));
     if (f && s) { const fn = f[1] === 'little' ? 'pinky' : f[1], k = Math.min(3, Math.max(1, +(f[2] || 1))); const key = fn + k + s; if (!out[key]) out[key] = b; }
   }
   // structure: limbs must hang off each other; spine and chest come from the chain between hips and neck
@@ -200,7 +244,41 @@ const BLINK = ['eyeBlink', 'eyesClosed', 'blink', 'Blink', 'Fcl_EYE_Close', 'vrc
 
 export function fromGLTF(gltf, opts = {}) {
   const src = gltf.scene, object = new THREE.Group(), pivot = new THREE.Group(); object.name = 'model'; pivot.add(src); object.add(pivot);
-  const meshes = []; src.traverse(o => { if (o.isMesh) { meshes.push(o); o.castShadow = opts.shadows !== false; o.receiveShadow = opts.shadows !== false; o.frustumCulled = false; } });
+  const meshes = []; src.traverse(o => {
+    if (!o.isMesh) return;
+    meshes.push(o);
+    o.castShadow = opts.shadows !== false;
+    o.receiveShadow = opts.shadows !== false;
+    o.frustumCulled = false;
+    // Photoreal PBR material refinement for studio human / VRM / MakeHuman GLBs
+    const ms = Array.isArray(o.material) ? o.material : [o.material];
+    const tag = `${o.name || ''} ${ms[0]?.name || ''}`.toLowerCase();
+    for (const mat of ms) {
+      if (!mat || !mat.isMeshStandardMaterial) continue;
+      if (/\beyes?\b|cornea|iris/.test(tag)) {
+        mat.roughness = Math.min(mat.roughness ?? 0.5, 0.08);
+        mat.metalness = 0.04;
+        mat.envMapIntensity = 1.25;
+      } else if (/eyelash|eyebrow|brow|hair|beard|ponytail|bangs|afro|braid|bob/.test(tag)) {
+        mat.roughness = Math.max(mat.roughness ?? 0.72, 0.68);
+        mat.metalness = 0.02;
+        mat.envMapIntensity = 0.75;
+        mat.side = THREE.DoubleSide;
+        if (mat.alphaTest === 0 && (mat.transparent || /lash|brow|hair|beard|ponytail/.test(tag))) {
+          mat.alphaTest = 0.35;
+          mat.transparent = false;
+          mat.depthWrite = true;
+        }
+      } else if (/\bbody\b|skin|face|head/.test(tag)) {
+        mat.roughness = Math.max(mat.roughness ?? 0.56, 0.54);
+        mat.metalness = 0.0;
+        mat.envMapIntensity = 0.72;
+      } else {
+        if (mat.envMapIntensity === undefined || mat.envMapIntensity > 0.88) mat.envMapIntensity = 0.82;
+      }
+      mat.needsUpdate = true;
+    }
+  });
   const skinned = meshes.filter(m => m.isSkinnedMesh), bones = mapBones(src, opts.bones);
   object.updateMatrixWorld(true);
   // face +Z, +X to the character's left, +Y up
@@ -250,9 +328,21 @@ export function fromGLTF(gltf, opts = {}) {
   const k = height / 1.75;
   speeds.walk = opts.clipSpeeds?.walk ?? (byState.walk?.userData.drift > 0.3 * k ? byState.walk.userData.drift : 1.4 * k);
   speeds.run = opts.clipSpeeds?.run ?? (byState.run?.userData.drift > 1 * k ? byState.run.userData.drift : 4.2 * k);
-  // morphs
-  const morph = (list, want) => { for (const m of meshes) { const d = m.morphTargetDictionary; if (!d) continue; for (const n of (want ? [want] : list)) if (d[n] !== undefined) return { m, i: d[n] }; } return null; };
-  const mouthM = morph(MOUTH, opts.mouthMorph), blinkM = morph(BLINK, opts.blinkMorph);
+  // morphs: collect all matching mouth & dual-eye blink targets (so body + eyelashes blink in sync!) + subtle lifelike expression
+  const morphAll = (list, want) => {
+    const hits = [];
+    for (const m of meshes) {
+      const d = m.morphTargetDictionary; if (!d) continue;
+      for (const n of (want ? [want] : list)) if (d[n] !== undefined) hits.push({ m, i: d[n] });
+    }
+    return hits;
+  };
+  const mouthMs = morphAll(MOUTH, opts.mouthMorph);
+  const blinkMs = morphAll(BLINK, opts.blinkMorph);
+  const smileMs = morphAll(['mouthSmileLeft', 'mouthSmileRight', 'happy']);
+  const squintMs = morphAll(['eyeSquintLeft', 'eyeSquintRight']);
+  for (const h of smileMs) h.m.morphTargetInfluences[h.i] = 0.09;
+  for (const h of squintMs) h.m.morphTargetInfluences[h.i] = 0.05;
   // the procedural layer and overlays
   if (opts.position) object.position.fromArray(Array.isArray(opts.position) ? opts.position : [opts.position.x, opts.position.y, opts.position.z]);
   object.rotation.y = opts.heading || 0;
@@ -261,7 +351,43 @@ export function fromGLTF(gltf, opts = {}) {
   if (opts.scene) opts.scene.add(object);
   object.updateMatrixWorld(true);
   const animator = createAnimator({ root: object, bones, heightAt, canonical: true, plan: opts.plan, gait: opts.gait, seed: opts.seed ?? Math.random() * 100, speeds: { walk: speeds.walk / k, run: speeds.run / k },
-    onFace: (mo, bl) => { if (mouthM) mouthM.m.morphTargetInfluences[mouthM.i] = mo; if (blinkM) blinkM.m.morphTargetInfluences[blinkM.i] = bl; } });
+    onFace: (mo, bl) => {
+      for (const h of mouthMs) h.m.morphTargetInfluences[h.i] = mo;
+      for (const h of blinkMs) h.m.morphTargetInfluences[h.i] = bl;
+    } });
+  // Precompute natural anatomical finger curl axes in each finger phalanx's local bind space (works on any 55-bone / VRM / UE5 / Mixamo hand!)
+  const fingerBindings = [];
+  const _fbDir = new THREE.Vector3(), _fbDown = new THREE.Vector3(0, -1, 0), _fbAxis = new THREE.Vector3(), _fbQ = new THREE.Quaternion(), _fbCurlQ = new THREE.Quaternion();
+  const FINGER_NAMES = ['index', 'middle', 'ring', 'pinky', 'thumb'];
+  for (const S of ['L', 'R']) {
+    for (let fi = 0; fi < FINGER_NAMES.length; fi++) {
+      const fn = FINGER_NAMES[fi];
+      for (let seg = 1; seg <= 3; seg++) {
+        const b = bones[`${fn}${seg}${S}`];
+        if (!b) continue;
+        const child = bones[`${fn}${seg + 1}${S}`] || b.children.find(c => c.isBone);
+        if (child) {
+          const p0 = b.getWorldPosition(new THREE.Vector3());
+          const p1 = child.getWorldPosition(new THREE.Vector3());
+          _fbDir.subVectors(p1, p0);
+        } else {
+          _fbDir.set(S === 'L' ? 1 : -1, 0, 0);
+        }
+        if (_fbDir.lengthSq() < 1e-8) continue;
+        _fbDir.normalize();
+        // Curl axis = fingerDir x palmDown (right-hand rule curls finger tip toward -Y palm; thumb curls inward toward palm center)
+        const refDown = fn === 'thumb' ? new THREE.Vector3(S === 'L' ? -0.4 : 0.4, -0.8, -0.45).normalize() : _fbDown;
+        _fbAxis.crossVectors(_fbDir, refDown);
+        if (_fbAxis.lengthSq() < 1e-6) _fbAxis.set(0, 0, S === 'L' ? -1 : 1);
+        _fbAxis.normalize();
+        // Transform curl axis into bone local space
+        b.getWorldQuaternion(_fbQ).invert();
+        _fbAxis.applyQuaternion(_fbQ).normalize();
+        const weight = fn === 'thumb' ? (seg === 1 ? 0.25 : 0.35) : (seg === 1 ? 0.55 : seg === 2 ? 0.85 : 0.65) * (0.9 + fi * 0.08);
+        fingerBindings.push({ bone: b, axis: _fbAxis.clone(), weight, restQ: b.quaternion.clone() });
+      }
+    }
+  }
   // hand anchors: palm centre, +Y toward the fingers
   const anchors = {};
   for (const [sd, S] of [['left', 'L'], ['right', 'R']]) {
@@ -271,19 +397,22 @@ export function fromGLTF(gltf, opts = {}) {
     const s = new THREE.Vector3(); h.getWorldScale(s); o.scale.setScalar(1 / (s.x || 1)); anchors[sd] = o;
   }
   const mapped = Object.values(bones), baseQ = mapped.map(b => b.quaternion.clone()), baseP = mapped.map(b => b.position.clone());
+  const dqs = opts.dqs !== false && skinned.length ? enableDualQuaternionSkinning(object) : null;
+  const inertializer = opts.inertialize !== false ? createInertializer(bones, { duration: opts.inertializeDuration ?? 0.22 }) : null;
   // state driving
-  let cur = null, emote = null, lookTarget = null, wantState = 'move';
+  let cur = null, emote = null, lookTarget = null, wantState = 'move', prevSt = 'move';
   const W = { proc: 0 };
   const fadeTo = (a, d = 0.25) => { if (cur === a) return; if (a) { a.reset(); a.setEffectiveWeight(1); a.fadeIn(d); a.play(); } if (cur && !loco.includes(stateOf(cur))) cur.fadeOut(d); cur = a; };
   const stateOf = a => Object.keys(byState).find(s => byState[s] === a);
   const body = {
-    object, mesh: skinned[0] || meshes[0], meshes, skeleton: skinned[0]?.skeleton, bones, animator, mixer, clips: names, actions, gltf, height, kind: 'model', speeds,
+    object, mesh: skinned[0] || meshes[0], meshes, skeleton: skinned[0]?.skeleton, bones, animator, mixer, clips: names, actions, gltf, height, kind: 'model', speeds, dqs, inertializer,
     get gait() { return animator.gait; }, set gait(g) { animator.gait = g; }, get state() { return animator.state; }, get dead() { return animator.dead; },
     update(dt, o = {}) {
       if (heightAt && snap) object.position.y = heightAt(object.position.x, object.position.z);
       if (o.lookAt === undefined && lookTarget) o = { ...o, lookAt: lookTarget };
       // which clip (if any) carries this frame
       const st = animator.dead ? 'death' : (o.state && o.state !== 'idle' && o.state !== 'walk' && o.state !== 'run' ? o.state : (o.grounded === false ? (animator.state === 'jump' ? 'jump' : 'fall') : 'move'));
+      if (inertializer && st !== prevSt) { inertializer.trigger(); prevSt = st; }
       const v = animator.speed, clipLoco = st === 'move' && loco.length && animator.gait !== 'crawl' && !(animator.gait !== 'normal' && !byState[animator.gait]);
       let procWant = 1;
       if (clipLoco) {
@@ -303,6 +432,18 @@ export function fromGLTF(gltf, opts = {}) {
       for (let i = 0; i < mapped.length; i++) { mapped[i].quaternion.copy(baseQ[i]); mapped[i].position.copy(baseP[i]); }
       if (W.proc < 0.999) { mixer.update(dt); for (let i = 0; i < mapped.length; i++) { baseQ[i].copy(mapped[i].quaternion); baseP[i].copy(mapped[i].position); } }
       animator.update(dt, { ...o, procedural: W.proc, state: st === 'move' || st === 'death' ? o.state : st });
+      // Natural articulated 5-finger hand pose (relaxed curve at idle, athletic grip at sprint, open reach mid-air) when clip doesn't drive fingers
+      if (fingerBindings.length) {
+        const grip = o.grounded === false ? 0.14 : (0.34 + Math.min(0.46, v * 0.08));
+        for (let i = 0; i < fingerBindings.length; i++) {
+          const fb = fingerBindings[i];
+          if (fb.bone.quaternion.angleTo(fb.restQ) < 0.02) {
+            _fbCurlQ.setFromAxisAngle(fb.axis, grip * fb.weight);
+            fb.bone.quaternion.multiply(_fbCurlQ).normalize();
+          }
+        }
+      }
+      if (inertializer) inertializer.update(dt);
     },
     setState: (n, o) => animator.setState(n, o),
     async addAnimations(urlOrGltf, loadOpts = {}) {

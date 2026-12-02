@@ -24,6 +24,7 @@
  *   tryTraverse(), setDebug(bool), update(dt), dispose() }.
  */
 import * as THREE from 'three';
+import { solveTwoBoneIK } from './ragdoll.js';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const damp = (a, b, k, dt) => a + (b - a) * (1 - Math.exp(-k * dt));
@@ -166,8 +167,11 @@ export function createTraversal(opts = {}) {
       pMid.set(pStart.x + travFwd.x * (hit.d + 0.08), Math.max(hit.top, pStart.y + hit.relH * 1.05), pStart.z + travFwd.z * (hit.d + 0.08));
     }
     hero.velocity.set(0, 0, 0);
+    hero.body?.inertializer?.trigger?.(0.18);
     return true;
   }
+
+  const _ikPole = new THREE.Vector3(), _ikHandL = new THREE.Vector3(), _ikHandR = new THREE.Vector3();
 
   function applyPoseOverlay(dt) {
     const body = hero.body;
@@ -191,6 +195,7 @@ export function createTraversal(opts = {}) {
       mulRot(B.head, -0.3 * peak, 0.2 * s * peak, -0.25 * s * peak);
       const plantArm = s > 0 ? B.upperArmR : B.upperArmL;
       const plantFore = s > 0 ? B.lowerArmR : B.lowerArmL;
+      const plantHand = s > 0 ? B.handR : B.handL;
       const freeArm = s > 0 ? B.upperArmL : B.upperArmR;
       mulRot(plantArm, -0.85 * peak, 0, -0.45 * s * peak);
       mulRot(plantFore, -0.12 * peak, 0, 0);
@@ -200,6 +205,11 @@ export function createTraversal(opts = {}) {
       mulRot(B.shinL, 1.85 * peak, 0, 0);
       mulRot(B.thighR, -1.25 * peak, 0, -0.18 * s * peak);
       mulRot(B.shinR, 1.55 * peak, 0, 0);
+      // Exact analytical 2-bone IK hand-plant locking the vault palm onto the top surface of the obstacle
+      if (plantArm && plantFore && plantHand && peak > 0.15) {
+        _ikPole.copy(pHand).addScaledVector(travFwd, -0.75).setY(pHand.y + 0.35);
+        solveTwoBoneIK(plantArm, plantFore, plantHand, pHand, _ikPole, Math.min(1, peak * 1.15));
+      }
       return;
     }
 
@@ -214,6 +224,15 @@ export function createTraversal(opts = {}) {
       mulRot(B.lowerArmR, -0.95 * climb, 0, 0);
       mulRot(B.thighL, -1.25 * climb, 0, 0);
       mulRot(B.shinL, 1.4 * climb, 0, 0);
+      // Dual-hand analytical 2-bone IK locking both palms onto the ledge edge while pulling up
+      if (reach > 0.15) {
+        const rx = -travFwd.z, rz = travFwd.x;
+        _ikHandL.set(pHand.x + rx * 0.22, pHand.y, pHand.z + rz * 0.22);
+        _ikHandR.set(pHand.x - rx * 0.22, pHand.y, pHand.z - rz * 0.22);
+        _ikPole.copy(pHand).addScaledVector(travFwd, -0.8).setY(pHand.y - 0.15);
+        if (B.upperArmL && B.lowerArmL && B.handL) solveTwoBoneIK(B.upperArmL, B.lowerArmL, B.handL, _ikHandL, _ikPole, reach);
+        if (B.upperArmR && B.lowerArmR && B.handR) solveTwoBoneIK(B.upperArmR, B.lowerArmR, B.handR, _ikHandR, _ikPole, reach);
+      }
       return;
     }
 
@@ -310,6 +329,7 @@ export function createTraversal(opts = {}) {
         hero.velocity.set(travFwd.x * carry, 0, travFwd.z * carry);
         mode = 'locomotion';
         landCrouch = 0.55;
+        hero.body?.inertializer?.trigger?.(0.18);
       }
     } else {
       // Motion-matching turn banking & acceleration pitch lean

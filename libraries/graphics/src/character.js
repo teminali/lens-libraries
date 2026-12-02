@@ -474,9 +474,13 @@ export function createCharacter(opts = {}) {
   };
   const keepSimple = (e) => console.warn('lens-character: the body did not load; keeping the simple one', e);
   const GLB_PRESETS = {
+    human_explorer: 'human_explorer', explorer: 'human_explorer', human_male: 'human_explorer', human: 'human_explorer',
+    human_runner: 'human_runner', runner: 'human_runner', human_female: 'human_runner',
+    human_guardian: 'human_guardian', warrior: 'human_guardian', guardian: 'human_guardian',
     ue5_manny: 'ue5_manny', manny: 'ue5_manny',
     ue5_quinn: 'ue5_quinn', quinn: 'ue5_quinn',
     ue5_training: 'ue5_training', training: 'ue5_training',
+    hyperrig_guardian: 'hyperrig_guardian',
     universal_mannequin: 'universal_mannequin',
     soldier: 'soldier', michelle: 'michelle', xbot: 'xbot', robot: 'robot',
   };

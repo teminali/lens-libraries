@@ -53,8 +53,8 @@ try { ({ GTAOPass } = await import('three/addons/postprocessing/GTAOPass.js')); 
 const PRESETS = {
   cinematic: { toneMapping: 'aces', ao: 1, bloom: { strength: 0.45, radius: 0.35, threshold: 1.6 }, godRays: 0.9, dof: 'auto', motionBlur: 0.22, autoExposure: true,
     grade: { lift: [0.0, 0.004, 0.012], gamma: [1, 1, 1.02], gain: [1.04, 1.0, 0.95], saturation: 1.06, contrast: 1.08 }, vignette: 0.34, grain: 0.03, chromaticAberration: 0.0015, aa: 'smaa' },
-  photoreal: { toneMapping: 'agx', ao: 0.9, bloom: { strength: 0.28, radius: 0.32, threshold: 1.8 }, godRays: 0.55, dof: 'auto', motionBlur: 0.25, autoExposure: true,
-    grade: { lift: [0.0, 0.002, 0.006], gamma: [1, 1, 1], gain: [1.02, 1.0, 0.98], saturation: 1.04, contrast: 1.05 }, vignette: 0.18, grain: 0.008, chromaticAberration: 0, aa: 'smaa' },
+  photoreal: { toneMapping: 'agx', ao: 0.85, bloom: { strength: 0.16, radius: 0.26, threshold: 2.0 }, godRays: 0.45, dof: false, motionBlur: 0.08, autoExposure: true,
+    grade: { lift: [0.0, 0.002, 0.005], gamma: [1, 1, 1], gain: [1.02, 1.0, 0.99], saturation: 1.05, contrast: 1.06 }, vignette: 0.14, grain: 0.005, chromaticAberration: 0, aa: 'smaa' },
   clean: { toneMapping: 'neutral', ao: 0.8, bloom: { strength: 0.25, radius: 0.3, threshold: 2 }, godRays: 0.45, dof: false, motionBlur: 0, autoExposure: true,
     grade: { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1], saturation: 1.0, contrast: 1.02 }, vignette: 0.12, grain: 0, chromaticAberration: 0, aa: 'smaa' },
   stylised: { toneMapping: 'aces', ao: 1, bloom: { strength: 0.6, radius: 0.45, threshold: 1.4 }, godRays: 1.3, dof: false, motionBlur: 0, autoExposure: true,
