@@ -22,8 +22,9 @@
  * its low tops, e.g. createCharacter({ scene, heightAt, world })), input (a createInput() to share; default: its own, listening to the keyboard), keyboard (true),
  * active (null: () => bool; while false the hero ignores its input (keys and set()) and stands, e.g. () => !menuOpen), ui (a lens ui.js createGameUI: the same
  * as active: () => ui.playing, so the title, pause and settings screens stop movement), scale (1), colors ({ skin, shirt, pants, shoes, hair }), shadows (true),
- * body (an HD body in place of the simple one: figure options such as { kind: 'elder', seed: 4, outfit: {...} } (figure.js is loaded for it), a body
- * createFigure() made, or a loadModel('hero.glb', { height: 1.8 }) Promise (the simple one shows until it loads); make your own with snap: false),
+ * body (an HD body in place of the simple one: defaults to an HD sculpted figure.js explorer in browsers; pass 'simple' or false to keep the lightweight primitive
+ * mannequin, figure options such as { kind: 'elder', seed: 4, outfit: {...} } (figure.js is loaded for it), a body createFigure() made, or a loadModel('hero.glb',
+ * { height: 1.8 }) Promise (the simple one shows until it loads); make your own with snap: false),
  * audio (a createAudio(): footsteps through audio.step(surface, speed, position) (or an older audio's footstep(surface, position, volume)), a 'land' thud
  * through audio.sfx after a fall), surfaceAt ((x, z) => surface name for the footsteps: 'grass', 'sand', 'rock'...; default: the biome of a lens terrain.js
  * in the scene (beach -> sand, forest -> grass...), else 'grass'), onStep ((foot, speed) => {}), move (null: a function (position, delta, dt) => ({ grounded }) that moves the feet position itself, e.g. Rapier's
@@ -410,9 +411,22 @@ export function createCharacter(opts = {}) {
     b.object.scale.setScalar(o.scale); syncSkin(0);
   };
   const keepSimple = (e) => console.warn('lens-character: the body did not load; keeping the simple one', e);
+  const wantHD = o.body === undefined ? (typeof window !== 'undefined') : (o.body !== false && o.body !== 'simple');
+  const hex = (v) => (typeof v === 'number' ? '#' + v.toString(16).padStart(6, '0') : v);
   if (o.body && typeof o.body.then === 'function') o.body.then(useBody, keepSimple);
   else if (o.body && o.body.object) useBody(o.body);
-  else if (o.body) import('./figure.js').then(({ createFigure }) => { ownSkin = true; useBody(createFigure({ seed: 1, shadows: o.shadows, ...o.body, heightAt, snap: false, position: [root.position.x, root.position.y, root.position.z] })); }, keepSimple);
+  else if (wantHD) {
+    const figOpts = (o.body && typeof o.body === 'object') ? o.body : {
+      kind: 'human', seed: 7, detail: 'medium',
+      outfit: { shirt: 'short', trousers: 'long', belt: true, boots: true },
+      colors: { skin: hex(colors.skin), shirt: hex(colors.shirt), trousers: hex(colors.pants), boots: hex(colors.shoes), hair: hex(colors.hair) },
+    };
+    import('./figure.js').then(({ createFigure }) => {
+      if (disposed) return;
+      ownSkin = true;
+      useBody(createFigure({ seed: 7, detail: 'medium', shadows: o.shadows, ...figOpts, heightAt, snap: false, position: [root.position.x, root.position.y, root.position.z] }));
+    }, keepSimple);
+  }
 
   animate(0);
   return api;

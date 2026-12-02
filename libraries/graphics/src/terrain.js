@@ -15,11 +15,11 @@
  *   terrain.update(dt, camera);                                                               // refines the LOD around the camera, animates the sea
  *   if (terrain.biomeAt(x, z) === 'forest' && terrain.slopeAt(x, z) < 0.3) placeTree(x, terrain.heightAt(x, z), z);
  *
- * Options (all optional): preset ('island' | 'mountains' | 'hills' | 'canyon', 'island'), size (metres across the island / the main features, 4000;
+ * Options (all optional): preset ('island' | 'mountains' | 'alpine' | 'hills' | 'canyon', 'island'), size (metres across the island / the main features, 4000;
  * or [width, depth]: x and z extents, e.g. [5000, 7000] gives a long island ~0.7 of each side, features scaled by the larger side),
  * seed (number or string, 1), height ((x, z) => y: your own height function instead of the preset), maxHeight (metres, by preset: island 0.075*size,
- * mountains 0.16*size, hills 0.03*size, canyon 0.032*size; size = the larger side), volcano (island only, true), cliffs (sea cliffs on part of the coast, true),
- * erosion (0..2 strength of the gullies, 1), seaLevel (0), snowLine (metres: the upper 42% of the mountains preset, none for the others),
+ * mountains 0.16*size, alpine 0.14*size, hills 0.03*size, canyon 0.032*size; size = the larger side), volcano (island only, true), cliffs (sea cliffs on part of the coast, true),
+ * erosion (0..2 strength of the gullies, 1), seaLevel (0), snowLine (metres: the upper 42% of mountains, valley floor of alpine, none for the others),
  * water (true: a sea plane at seaLevel with shallows, shore foam, waves and sky reflections; false when you add your own water), waterColor (0x0b4f63),
  * camera (build the first view around it), viewDistance (metres, max(6000, 1.5*size)), lodDistance (split ratio, 1.6: higher = more detail, more cost),
  * chunkResolution (quads per chunk side, 32), minChunkSize (metres of the smallest chunk, 32: 1 m between vertices near the camera), shadows (true: casts
@@ -116,13 +116,26 @@ export function createHeightfield(opts = {}) {
   const sz = o.size ?? 4000, W = Array.isArray(sz) ? +sz[0] : +sz, D = Array.isArray(sz) ? +sz[1] : W;      // x and z extents
   const S = Math.max(W, D), sea = o.seaLevel, preset = o.preset; const sd = toSeed(o.seed);                  // S: the feature scale (the larger side)
   const ex = 0.35 * Math.max(0, W - D) / S, ez = 0.35 * Math.max(0, D - W) / S, rs = S / Math.min(W, D);   // island: a stadium along the long side, ~0.7 W by 0.7 D
-  const A = o.maxHeight ?? ({ island: 0.075, mountains: 0.16, hills: 0.03, canyon: 0.032 }[preset] ?? 0.075) * S;
+  const A = o.maxHeight ?? ({ island: 0.075, mountains: 0.16, alpine: 0.14, hills: 0.03, canyon: 0.032 }[preset] ?? 0.075) * S;
   const k = (n) => (sd + n * 7919) | 0;
   const va = (hashU(1, 2, sd) / 4294967295) * Math.PI * 2, vr = 0.05 + 0.05 * (hashU(3, 4, sd) / 4294967295);
   const vx = Math.cos(va) * vr, vz = Math.sin(va) * vr;
 
   // macro shape in metres above the sea, from size-normalised coordinates (u, v)
   function macro(u, v) {
+    if (preset === 'alpine') {
+      // sweeping glacial alpine valley flanked by jagged snow-capped ridges & rocky peaks
+      const wu = u + 0.05 * fbm(u * 2.1 + 1.7, v * 2.1 - 2.3, 3, k(1)), wv = v + 0.05 * fbm(u * 2.1 - 3.9, v * 2.1 + 1.4, 3, k(2));
+      const valleyCenter = 0.09 * Math.sin(v * 5.2 + 0.4) + 0.04 * Math.cos(v * 11.0);
+      const fromValley = Math.abs(u - valleyCenter);
+      const bowl = smooth(0.025, 0.24, fromValley);
+      const slopeDown = Math.max(0, 0.36 - v * 0.52); // gentle downhill glacial run along +Z
+      const rg = ridged(wu * 3.1, wv * 3.1, 6, k(3));
+      const e = erodedFbm(wu * 1.8, wv * 1.8, 5, k(4)) * 0.5 + 0.5;
+      const peaks = A * Math.pow(Math.max(0.65 * rg + 0.35 * e, 0), 1.55) * 1.15;
+      const runFloor = A * (0.08 + 0.28 * slopeDown + 0.022 * fbm(u * 8, v * 8, 3, k(5)));
+      return runFloor + bowl * peaks;
+    }
     if (preset === 'mountains') {
       const wu = u + 0.07 * fbm(u * 1.9 + 3.1, v * 1.9 - 1.7, 3, k(1)), wv = v + 0.07 * fbm(u * 1.9 - 4.3, v * 1.9 + 2.9, 3, k(2));
       const rg = ridged(wu * 2.6, wv * 2.6, 6, k(3)), e = erodedFbm(wu * 1.5, wv * 1.5, 5, k(4)) * 0.5 + 0.5;
@@ -201,7 +214,7 @@ export function createHeightfield(opts = {}) {
   // height range (coarse sample) for the snow line and maps
   let minH = Infinity, maxH = -Infinity;
   for (let j = 0; j <= 48; j++) for (let i = 0; i <= 48; i++) { const h = heightAt((i / 48 - 0.5) * W, (j / 48 - 0.5) * D); if (h < minH) minH = h; if (h > maxH) maxH = h; }
-  const snowLine = o.snowLine ?? (preset === 'mountains' ? sea + (maxH - sea) * 0.58 : Infinity);
+  const snowLine = o.snowLine ?? (preset === 'alpine' ? sea + 4 : preset === 'mountains' ? sea + (maxH - sea) * 0.58 : Infinity);
 
   function classify(h, slope, m) {
     if (h < sea) return 'water';
@@ -294,7 +307,17 @@ vec3 forestC = mix(cForest, cForest * vec3(1.45, 1.1, 0.75), smoothstep(0.35, 0.
 float strata = 0.5 + 0.5 * sin(tP.y * 0.21 + tMac * 7.0 + rockH * 1.5);
 vec3 rockC = mix(cRock, cRock2, smoothstep(0.2, 0.8, strata * 0.75 + (tMac2 - 0.5) * 0.8 + 0.1)) * (0.5 + 0.62 * rockH);
 vec3 dirtC = mix(cRock2 * 0.75, grassC, 0.35) * (0.75 + 0.5 * tG.g);
-vec3 snowC = cSnow * (0.9 + 0.1 * tG.g);
+vec3 snowShadow = cSnow * vec3(0.76, 0.84, 0.96);
+vec3 snowC = mix(snowShadow, cSnow, smoothstep(0.25, 0.78, tG.g * 0.65 + tG2.r * 0.35));
+// subtle sunlit snow crystal micro-sparkle glints (view-dependent fine ice crystals, never blocky)
+vec2 spGrid = tP.xz * 56.0;
+vec2 spCell = floor(spGrid);
+vec2 spF = fract(spGrid) - 0.5;
+float spDot = smoothstep(0.45, 0.1, length(spF));
+float spHash = fract(sin(dot(spCell, vec2(127.1, 311.7))) * 43758.5453);
+vec3 spView = normalize(cameraPosition - tP);
+float spGlint = spDot * step(0.96, spHash) * pow(max(0.0, sin(spHash * 62.83 + dot(spView.xz, vec2(23.7, 31.3)))), 10.0) * (1.0 - smoothstep(2.0, 26.0, tDist));
+snowC += vec3(0.42, 0.48, 0.56) * spGlint * wSnow;
 vec3 tCol = mix(grassC, forestC, wForest);
 tCol = mix(tCol, dirtC, wDirt * 0.75);
 tCol = mix(tCol, mix(rockC, grassC * 0.8, 0.35) * 0.9, wHigh * (1.0 - wForest * 0.5));
@@ -307,7 +330,7 @@ diffuseColor.rgb = tCol;
 float tRough = mix(0.9, 0.97, wForest);
 tRough = mix(tRough, mix(0.95, 0.35, wet), wSand);
 tRough = mix(tRough, 0.84 + 0.14 * rockH, wRock);
-tRough = mix(tRough, 0.5, wSnow);
+tRough = mix(tRough, 0.56 - spGlint * 0.44, wSnow);
 float tAO = mix(mix(0.55 + 0.6 * tG.g, 0.45 + 0.7 * rockH, wRock), 1.0, wSnow * 0.7 + tFar * 0.6) * (1.0 - 0.3 * smoothstep(0.1, 0.8, tFlow));
 tAO = clamp(tAO, 0.3, 1.0);`;
 // ambient: the sky's blue fill plus light bounced off the land itself (warmer, greyer), and cavities darker

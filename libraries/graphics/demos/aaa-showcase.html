@@ -1,0 +1,82 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics AAA Showcase (Alpine + HD Character + POM + AgX)</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}
+#hud{position:fixed;left:14px;bottom:12px;font:12px/1.5 system-ui,sans-serif;color:#fff;text-shadow:0 1px 3px #000;opacity:.92;pointer-events:none}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="hud">AAA Showcase &middot; WASD move &middot; Shift run &middot; Space jump &middot; drag orbit</div><script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+import { createFoliage, alpineRules } from 'lens-graphics/foliage.js';
+import { createMaterials } from 'lens-graphics/materials.js';
+import { createCharacter } from 'lens-graphics/character.js';
+import { createFollowCamera } from 'lens-graphics/camera.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createWeather } from 'lens-graphics/weather.js';
+import { createQuality } from 'lens-graphics/settings.js';
+import { loadHDRI } from 'lens-graphics/assets.js';
+
+const q = new URLSearchParams(location.search);
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const quality = createQuality({ renderer, target: 60, setPixelRatio: false });
+const camera = new THREE.PerspectiveCamera(56, innerWidth / innerHeight, 0.1, 6000);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+
+// 1. Physical sky + volumetric self-shadowed clouds + Cascaded Shadow Maps
+const sky = createSky({ renderer, scene, camera, time: Number(q.get('t') || 9.2), clouds: 0.55, csm: { camera, cascades: 2, maxFar: 180, shadowMapSize: 1024 }, fogDensity: 0.00028 });
+if (q.get('hdri') === '1') loadHDRI('alpine_snow', { renderer, scene, sky });
+
+// 2. Alpine glacial valley terrain with snow crystal sparkle + rocky crags
+const terrain = createTerrain({ renderer, scene, camera, preset: 'alpine', seed: 11, size: 2200, water: false, snowLine: 10 });
+const heightAt = (x, z) => terrain.heightAt(x, z);
+
+// 3. Snow-laden alpine spruce & pine forest flanking the valley run
+const startX = 0, startZ = -120;
+const foliage = createFoliage({ renderer, scene, heightAt, biomeAt: (x, z) => terrain.biomeAt(x, z), rules: alpineRules({ clearCenter: 22, treeline: 340 }), snow: 0.85, seed: 11 });
+
+// 4. Parallax Occlusion Mapped (POM) stone trailhead cairn & alpine lodge wall
+const mats = createMaterials({ renderer });
+const stoneMat = mats.get('cobble', { repeat: [4, 2], parallax: 0.022, weather: { snow: 0.45 } });
+const woodMat = mats.get('planks', { repeat: [3, 1.2], parallax: 0.02, weather: { snow: 0.35 } });
+sky.setupMaterial(stoneMat); sky.setupMaterial(woodMat);
+const sy = heightAt(startX + 4.5, startZ + 3.5);
+const wall = new THREE.Mesh(new THREE.BoxGeometry(5, 2.6, 1.2), stoneMat);
+wall.position.set(startX + 4.5, sy + 1.1, startZ + 3.5); wall.rotation.y = -0.35; wall.castShadow = wall.receiveShadow = true; scene.add(wall);
+const roof = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.32, 2.0), woodMat);
+roof.position.set(startX + 4.5, sy + 2.55, startZ + 3.5); roof.rotation.y = -0.35; roof.rotation.x = 0.14; roof.castShadow = roof.receiveShadow = true; scene.add(roof);
+
+// 5. Sculpted HD alpine character (SSS skin + SDF AO + jacket + skiHelmet + goggles + backpack)
+const hero = createCharacter({
+  scene, heightAt, position: [startX, 0, startZ], heading: 0.2,
+  body: {
+    kind: 'human', build: 'male', seed: 7, detail: 'medium', beard: false,
+    outfit: { shirt: 'long', jacket: true, trousers: 'long', belt: true, boots: true, backpack: true, hat: 'skiHelmet', goggles: 'forehead' },
+    colors: { jacket: '#b83227', trousers: '#242b38', hat: '#1d222c', boots: '#1f1b18' },
+  },
+});
+
+const weather = createWeather({ scene, camera, sky, type: 'snow', intensity: 0.35, heightAt, darken: false });
+const cam = createFollowCamera({ camera, target: hero, heightAt, dom: renderer.domElement, distance: 4.8, yaw: Math.PI - 0.55, pitch: 0.18 });
+cam.update(0); terrain.update(0, camera);
+
+// 6. Photoreal AgX post-processing stack
+const post = createPost({ renderer, scene, camera, sky, preset: 'photoreal', focus: cam });
+
+const clock = new THREE.Clock(); window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  quality.update();
+  const dt = Math.min(clock.getDelta(), 0.05);
+  hero.update(dt, camera);
+  cam.update(dt);
+  sky.update(dt, camera);
+  terrain.update(dt, camera);
+  foliage.update(dt, camera);
+  weather.update(dt, camera);
+  post.render(dt);
+  window.__frames++;
+});
+</script></body></html>

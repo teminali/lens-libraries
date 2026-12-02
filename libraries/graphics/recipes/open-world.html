@@ -77,9 +77,12 @@ const world = createCollisionWorld({ heightAt });
 world.add(foliage);
 // 4. the player and the jeep (the hero gets in with E; the jeep stays parked until then)
 const audio = createAudio({ wind: 0.35, jungle: 0.5, ocean: 0.4 });
-const hero = createCharacter({ scene, heightAt, position: [start.x, 0, start.z], heading: inland, waterLevel: 0, audio, world });
+const hero = createCharacter({ scene, heightAt, position: [start.x, 0, start.z], heading: inland, waterLevel: 0, audio, world,
+  body: { kind: 'human', build: 'male', seed: 7, detail: 'medium', outfit: { shirt: 'short', trousers: 'long', belt: true, boots: true, backpack: true }, colors: { shirt: '#3a6275', trousers: '#383d46', boots: '#3b291c' } } });
 const jeep = createVehicle({ scene, heightAt, kind: 'jeep', position: [start.x + side.x, 0, start.z + side.z], heading: inland, waterLevel: 0, audio, world });
 const cam = createFollowCamera({ camera, target: hero, heightAt, dom: renderer.domElement, world });
+cam.update(0);
+terrain.update(0, camera); // refine LOD chunks around the starting beach immediately so feet and tires sit flush on frame 1
 const map = createMinimap({ terrain });
 // 5. the picture: post effects take the place of renderer.render
 const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic', focus: cam }); // the lens holds the player sharp

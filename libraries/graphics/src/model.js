@@ -20,12 +20,15 @@
  * clips ({ state: 'Clip name' } to override the automatic mapping), clipSpeeds ({ walk: m/s, run: m/s }: the ground speed of the file's clips; default measured
  * from root motion, else 1.4 / 4.2 scaled by height), mouthMorph / blinkMorph (morph target names), gait ('normal': used by the procedural fallback),
  * draco (decoder path, e.g. 'https://www.gstatic.com/draco/versioned/decoders/1.5.6/' to read Draco-compressed files), meshopt (true: EXT_meshopt_compression),
+ * ktx2 (transcoder path + renderer: { renderer, transcoderPath } to decode KTX2 / Basis Universal GPU-compressed textures), animations (url or array of urls of external
+ * mocap GLB animation packs — e.g. Quaternius Universal Animation Library or Mixamo GLBs — automatically retargeted onto this character's skeleton),
  * loader (your own GLTFLoader), bones ({ standardName: 'File bone name' } to fix a mapping by hand), plan ('biped' | 'quadruped': default read from the
  * skeleton's bind pose, so a four-legged rig walks on four legs).
  * Returned (a Promise of) the body: { object, mesh, meshes, skeleton, bones ({ standardName: Bone }), animator, mixer, clips (names), actions, gltf, height,
  *   kind: 'model', gait, state, update(dt, opts), setState(name, { fade }), play(clipName, { fade: 0.25, loop: false }) (an emote: plays once over the body, returns
- *   its length), mouth(v), blink(), look(point|null), react(kind, dir, strength), die(dir), revive(), hand('left'|'right') -> Object3D, head() -> Bone, dispose() }.
- * Also exported: fromGLTF(gltf, opts) (same, from a GLTF you loaded), mapBones(root) -> { standardName: Bone } (the name mapping alone).
+ *   its length), addAnimations(urlOrGltf) (retargets external mocap clips onto this body live), mouth(v), blink(), look(point|null), react(kind, dir, strength), die(dir), revive(), hand('left'|'right') -> Object3D, head() -> Bone, dispose() }.
+ * Also exported: fromGLTF(gltf, opts) (same, from a GLTF you loaded), mapBones(root) -> { standardName: Bone } (the name mapping alone),
+ * retargetClip(clip, srcBones, dstBones) -> AnimationClip (retargets any humanoid mocap clip between skeletons using bind-pose alignment).
  * Test files (CC0/MIT, three.js examples): https://threejs.org/examples/models/gltf/Soldier.glb, Xbot.glb, RobotExpressive/RobotExpressive.glb.
  */
 import * as THREE from 'three';
@@ -34,16 +37,77 @@ import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { createAnimator } from './animator.js';
 
 const FILES = new Map();
+async function makeLoader(opts = {}) {
+  const loader = opts.loader || new GLTFLoader();
+  if (opts.draco) { const { DRACOLoader } = await import('three/addons/loaders/DRACOLoader.js'); const d = new DRACOLoader(); d.setDecoderPath(typeof opts.draco === 'string' ? opts.draco : 'https://www.gstatic.com/draco/versioned/decoders/1.5.7/'); loader.setDRACOLoader(d); }
+  if (opts.meshopt) { const { MeshoptDecoder } = await import('three/addons/libs/meshopt_decoder.module.js'); loader.setMeshoptDecoder(MeshoptDecoder); }
+  if (opts.ktx2 && opts.ktx2.renderer) {
+    const { KTX2Loader } = await import('three/addons/loaders/KTX2Loader.js');
+    const k = new KTX2Loader().setTranscoderPath(opts.ktx2.transcoderPath || 'https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/basis/').detectSupport(opts.ktx2.renderer);
+    loader.setKTX2Loader(k);
+  }
+  return loader;
+}
 export async function loadModel(url, opts = {}) {
   let p = FILES.get(url);
   if (!p) {
-    const loader = opts.loader || new GLTFLoader();
-    if (opts.draco) { const { DRACOLoader } = await import('three/addons/loaders/DRACOLoader.js'); const d = new DRACOLoader(); d.setDecoderPath(opts.draco); loader.setDRACOLoader(d); }
-    if (opts.meshopt) { const { MeshoptDecoder } = await import('three/addons/libs/meshopt_decoder.module.js'); loader.setMeshoptDecoder(MeshoptDecoder); }
+    const loader = await makeLoader(opts);
     p = loader.loadAsync(url); FILES.set(url, p); p.uses = 0;
   }
   const gltf = await p;
-  return fromGLTF(p.uses++ ? { ...gltf, scene: cloneSkinned(gltf.scene) } : gltf, opts);
+  const body = fromGLTF(p.uses++ ? { ...gltf, scene: cloneSkinned(gltf.scene) } : gltf, opts);
+  if (opts.animations) {
+    const list = Array.isArray(opts.animations) ? opts.animations : [opts.animations];
+    for (const a of list) await body.addAnimations(a, opts);
+  }
+  return body;
+}
+
+/** Retargets a humanoid AnimationClip from a source rig (e.g. Mixamo / Quaternius Universal Animation Library) onto any target rig using bind-pose delta alignment. */
+export function retargetClip(clip, srcBones, dstBones) {
+  const tracks = [], srcByName = {};
+  for (const [std, b] of Object.entries(srcBones)) if (b) srcByName[b.name] = { std, bone: b };
+  const qSrcRest = {}, qDstRest = {}, qSrcWorld = {}, qDstWorld = {};
+  for (const [std, b] of Object.entries(srcBones)) if (b) { qSrcRest[std] = b.quaternion.clone(); qSrcWorld[std] = b.getWorldQuaternion(new THREE.Quaternion()); }
+  for (const [std, b] of Object.entries(dstBones)) if (b) { qDstRest[std] = b.quaternion.clone(); qDstWorld[std] = b.getWorldQuaternion(new THREE.Quaternion()); }
+  const q0 = new THREE.Quaternion(), qDelta = new THREE.Quaternion(), qOut = new THREE.Quaternion(), qParS = new THREE.Quaternion(), qParD = new THREE.Quaternion();
+  for (const tr of clip.tracks) {
+    const dot = tr.name.lastIndexOf('.'); if (dot < 0) continue;
+    const boneName = tr.name.slice(0, dot), prop = tr.name.slice(dot + 1);
+    const info = srcByName[boneName]; if (!info) continue;
+    const dst = dstBones[info.std]; if (!dst) continue;
+    if (prop === 'quaternion') {
+      const vals = new Float32Array(tr.values.length);
+      const rs = qSrcRest[info.std], rd = qDstRest[info.std];
+      const ws = qSrcWorld[info.std], wd = qDstWorld[info.std];
+      // world-space bind alignment: convert source local delta to world delta, then into target bone's local space
+      const ps = info.bone.parent ? info.bone.parent.getWorldQuaternion(qParS) : qParS.identity();
+      const pd = dst.parent ? dst.parent.getWorldQuaternion(qParD) : qParD.identity();
+      const psInv = ps.clone().invert(), pdInv = pd.clone().invert(), rsInv = rs.clone().invert();
+      for (let i = 0; i < vals.length; i += 4) {
+        q0.set(tr.values[i], tr.values[i + 1], tr.values[i + 2], tr.values[i + 3]);
+        // delta in source parent space -> world space -> target parent space -> apply to target rest
+        qDelta.copy(q0).multiply(rsInv);
+        qOut.copy(ps).multiply(qDelta).multiply(psInv);
+        qOut.premultiply(pdInv).multiply(pd).multiply(rd).normalize();
+        vals[i] = qOut.x; vals[i + 1] = qOut.y; vals[i + 2] = qOut.z; vals[i + 3] = qOut.w;
+      }
+      tracks.push(new THREE.QuaternionKeyframeTrack(`${dst.name}.quaternion`, tr.times.slice(), vals));
+    } else if (prop === 'position' && info.std === 'hips') {
+      // preserve vertical hip bob scaled by target/source hip height ratio
+      const sY = Math.max(0.1, info.bone.getWorldPosition(new THREE.Vector3()).y);
+      const dY = Math.max(0.1, dst.getWorldPosition(new THREE.Vector3()).y);
+      const ratio = dY / sY, vals = new Float32Array(tr.values.length);
+      const s0 = info.bone.position, d0 = dst.position;
+      for (let i = 0; i < vals.length; i += 3) {
+        vals[i] = d0.x + (tr.values[i] - s0.x) * ratio;
+        vals[i + 1] = d0.y + (tr.values[i + 1] - s0.y) * ratio;
+        vals[i + 2] = d0.z + (tr.values[i + 2] - s0.z) * ratio;
+      }
+      tracks.push(new THREE.VectorKeyframeTrack(`${dst.name}.position`, tr.times.slice(), vals));
+    }
+  }
+  return new THREE.AnimationClip(clip.name, clip.duration, tracks);
 }
 
 // ---- bone names -------------------------------------------------------------------------------------------------------------------------------------
@@ -128,28 +192,37 @@ export function fromGLTF(gltf, opts = {}) {
   // clips: map to states, strip root drift (the game moves object), measure ground speed
   const mixer = new THREE.AnimationMixer(src), clips = gltf.animations || [], actions = {}, byState = {}, speeds = {};
   const hipsName = bones.hips?.name;
-  for (const c0 of clips) {
-    const c = c0.clone(); let drift = 0;
-    const tr = hipsName && c.tracks.find(t => t.name === hipsName + '.position');
-    if (tr && tr.values.length >= 6) {
-      const par = bones.hips.parent, upL = new THREE.Vector3(0, 1, 0).applyQuaternion(par.getWorldQuaternion(new THREE.Quaternion()).invert()).normalize();
-      const v = tr.values, n = v.length / 3, p0 = new THREE.Vector3(v[0], v[1], v[2]), d = new THREE.Vector3();
-      for (let i = 0; i < n; i++) { d.set(v[i * 3] - p0.x, v[i * 3 + 1] - p0.y, v[i * 3 + 2] - p0.z); d.addScaledVector(upL, -d.dot(upL)); if (i === n - 1) drift = d.length(); v[i * 3] -= d.x; v[i * 3 + 1] -= d.y; v[i * 3 + 2] -= d.z; }
-      const ws = new THREE.Vector3(); par.getWorldScale(ws); drift *= ws.x * sc;
+  const registerClips = (clipList, srcBones = null) => {
+    const newNames = [];
+    for (const c0 of clipList) {
+      const c = srcBones ? retargetClip(c0, srcBones, bones) : c0.clone();
+      if (!c.tracks.length) continue;
+      let drift = 0;
+      const tr = hipsName && c.tracks.find(t => t.name === hipsName + '.position');
+      if (tr && tr.values.length >= 6) {
+        const par = bones.hips.parent, upL = new THREE.Vector3(0, 1, 0).applyQuaternion(par.getWorldQuaternion(new THREE.Quaternion()).invert()).normalize();
+        const v = tr.values, n = v.length / 3, p0 = new THREE.Vector3(v[0], v[1], v[2]), d = new THREE.Vector3();
+        for (let i = 0; i < n; i++) { d.set(v[i * 3] - p0.x, v[i * 3 + 1] - p0.y, v[i * 3 + 2] - p0.z); d.addScaledVector(upL, -d.dot(upL)); if (i === n - 1) drift = d.length(); v[i * 3] -= d.x; v[i * 3 + 1] -= d.y; v[i * 3 + 2] -= d.z; }
+        const ws = new THREE.Vector3(); par.getWorldScale(ws); drift *= ws.x * sc;
+      }
+      const a = mixer.clipAction(c); actions[c.name] = a; a.userData = { drift: drift / Math.max(c.duration, 1e-3) };
+      if (!names.includes(c.name)) names.push(c.name);
+      newNames.push(c.name);
     }
-    const a = mixer.clipAction(c); actions[c.name] = a; a.userData = { drift: drift / Math.max(c.duration, 1e-3) };
-  }
-  const names = Object.keys(actions);
-  for (const [st, res] of Object.entries(STATES)) {
-    if (opts.clips?.[st]) { if (actions[opts.clips[st]]) byState[st] = actions[opts.clips[st]]; continue; }
-    for (const re of res) { const n = names.find(n => re.test(n) && !/_pose$|tpose/i.test(n)); if (n) { byState[st] = actions[n]; break; } }
-  }
+    for (const [st, res] of Object.entries(STATES)) {
+      if (byState[st] && !opts.clips?.[st]) continue;
+      if (opts.clips?.[st]) { if (actions[opts.clips[st]]) byState[st] = actions[opts.clips[st]]; continue; }
+      for (const re of res) { const n = names.find(n => re.test(n) && !/_pose$|tpose/i.test(n)); if (n) { byState[st] = actions[n]; break; } }
+    }
+    for (const s of ['idle', 'walk', 'run']) if (byState[s] && !loco.includes(s)) { loco.push(s); byState[s].play(); byState[s].setEffectiveWeight(0); }
+    for (const s of ['death', 'jump', 'sit', 'hit']) if (byState[s] && s !== 'sit') { byState[s].setLoop(THREE.LoopOnce, 1); byState[s].clampWhenFinished = true; }
+    return newNames;
+  };
+  const names = [], loco = [];
+  registerClips(clips);
   const k = height / 1.75;
   speeds.walk = opts.clipSpeeds?.walk ?? (byState.walk?.userData.drift > 0.3 * k ? byState.walk.userData.drift : 1.4 * k);
   speeds.run = opts.clipSpeeds?.run ?? (byState.run?.userData.drift > 1 * k ? byState.run.userData.drift : 4.2 * k);
-  const loco = ['idle', 'walk', 'run'].filter(s => byState[s]);
-  for (const s of loco) { const a = byState[s]; a.play(); a.setEffectiveWeight(0); }
-  for (const s of ['death', 'jump', 'sit', 'hit']) if (byState[s] && s !== 'sit') { byState[s].setLoop(THREE.LoopOnce, 1); byState[s].clampWhenFinished = true; }
   // morphs
   const morph = (list, want) => { for (const m of meshes) { const d = m.morphTargetDictionary; if (!d) continue; for (const n of (want ? [want] : list)) if (d[n] !== undefined) return { m, i: d[n] }; } return null; };
   const mouthM = morph(MOUTH, opts.mouthMorph), blinkM = morph(BLINK, opts.blinkMorph);
@@ -205,6 +278,18 @@ export function fromGLTF(gltf, opts = {}) {
       animator.update(dt, { ...o, procedural: W.proc, state: st === 'move' || st === 'death' ? o.state : st });
     },
     setState: (n, o) => animator.setState(n, o),
+    async addAnimations(urlOrGltf, loadOpts = {}) {
+      let ag = urlOrGltf;
+      if (typeof urlOrGltf === 'string') {
+        let p = FILES.get(urlOrGltf);
+        if (!p) { const loader = await makeLoader({ ...opts, ...loadOpts }); p = loader.loadAsync(urlOrGltf); FILES.set(urlOrGltf, p); p.uses = 0; }
+        ag = await p;
+      }
+      if (!ag || !ag.animations?.length) return [];
+      ag.scene.updateMatrixWorld(true);
+      const srcBones = mapBones(ag.scene, loadOpts.bones);
+      return registerClips(ag.animations, Object.keys(srcBones).length ? srcBones : null);
+    },
     play(name, o = {}) { const a = actions[name] || byState[name]; if (!a) return 0; a.reset(); a.setLoop(o.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity); a.clampWhenFinished = !o.loop; a.setEffectiveWeight(1); a.fadeIn(o.fade ?? 0.25).play(); emote = a; if (!o.loop) setTimeout(() => a.fadeOut(0.3), Math.max(0, (a.getClip().duration - 0.3) * 1000)); return a.getClip().duration; },
     mouth: v => animator.mouth(v), blink: () => animator.blink(), look: p => { lookTarget = p || null; },
     react: (kind, dir, s) => { animator.react(kind, dir, s); if (kind !== 'flinch' && byState.hit && !animator.dead && (s ?? 0.6) > 0.8) body.play(byState.hit.getClip().name); },

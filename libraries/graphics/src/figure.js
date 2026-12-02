@@ -19,10 +19,10 @@
  * object.y follows it unless snap is false), snap (true), kind ('human' | 'heavy' | 'thin' | 'child' | 'elder' | 'creature' | 'undead' | 'drowned' | 'robot' |
  * 'clockwork' | 'quadruped'), build ('male' | 'female' | 'neutral' | 0..1 femininity: default seeded), seed (1: face, proportions and colours vary with it),
  * height (m: kind default, e.g. human 1.78 / 1.66, child 1.2, quadruped 0.8 at the shoulder), shoulders, hips, head, limbs (thickness), arms, legs (length),
- * belly (0..1), muscle (0..1), hunch (0..1), bloat (0..1) (all multipliers default 1 except the 0..1 ones), hair ('short' | 'long' | 'bun' | 'bald'), beard (bool),
- * outfit ({ shirt: 'long' | 'short' | false, trousers: 'long' | 'shorts' | false, coat: bool | 'long', robe: bool, boots: bool, hood: bool, hat: 'brim' | 'cap' |
- * 'top' | 'helmet' | false, armour: 'chest' | 'shoulders' | 'full' | false, held: 'lantern' | 'torch' | 'sword' | 'staff' | false (right hand), ragged: 0..1 }:
- * unset parts follow the kind), colors ({ skin, hair, eyes, lips, shirt, coat, trousers, boots, hat, metal, accent, fur, glow }), wet (0..1 sheen, drowned 0.8),
+ * belly (0..1), muscle (0..1), hunch (0..1), bloat (0..1) (all multipliers default 1 except the 0..1 ones), hair ('short' | 'long' | 'bun' | 'ponytail' | 'bald'), beard (bool),
+ * outfit ({ shirt: 'long' | 'short' | false, trousers: 'long' | 'shorts' | false, jacket: bool, coat: bool | 'long', robe: bool, belt: bool, boots: bool, backpack: bool, hood: bool,
+ * hat: 'brim' | 'cap' | 'top' | 'helmet' | 'beanie' | 'skiHelmet' | false, goggles: bool, armour: 'chest' | 'shoulders' | 'full' | false, held: 'lantern' | 'torch' | 'sword' | 'staff' | false (right hand), ragged: 0..1 }:
+ * unset parts follow the kind), colors ({ skin, hair, eyes, lips, shirt, jacket, coat, trousers, boots, hat, belt, metal, accent, fur, glow }), wet (0..1 sheen, drowned 0.8),
  * detail ('high' (~90-110k triangles: fine face, mouth and fingers; ~0.6 s to build) | 'medium' (~55-70k, ~0.3 s) | 'low' (~15-20k, mitten hands, ~0.1 s: crowds)), gait ('normal' | 'shamble' | 'sneak' | 'march' | 'limp' |
  * 'crawl'), shadows (true), light (false: the held lantern/torch casts a point light).
  * Returned (the body interface character.js and model.js share): { object (move this), mesh (SkinnedMesh), skeleton, bones ({ standardName: Bone }), animator,
@@ -276,8 +276,11 @@ function resolve(o) {
   const of = o.outfit || {}, people = S.plan === 'biped', rag = of.ragged ?? (kind === 'undead' ? 0.9 : kind === 'drowned' ? 0.7 : kind === 'creature' ? 1 : 0);
   S.outfit = people ? {
     shirt: of.shirt ?? (kind === 'creature' ? false : pick(['long', 'long', 'short'])), trousers: of.trousers ?? (kind === 'creature' ? 'shorts' : 'long'),
-    coat: of.coat ?? (kind === 'elder' && R() < 0.6), robe: of.robe ?? false, boots: of.boots ?? (kind !== 'undead' && kind !== 'drowned' && kind !== 'creature'),
-    hood: of.hood ?? false, hat: of.hat ?? false, armour: of.armour ?? false, held: of.held ?? false, ragged: rag,
+    jacket: of.jacket ?? false, coat: of.coat ?? (kind === 'elder' && R() < 0.6), robe: of.robe ?? false,
+    belt: of.belt ?? (kind !== 'creature' && kind !== 'undead' && kind !== 'drowned'),
+    boots: of.boots ?? (kind !== 'undead' && kind !== 'drowned' && kind !== 'creature'),
+    backpack: of.backpack ?? false, hood: of.hood ?? false, hat: of.hat ?? false, goggles: of.goggles ?? false,
+    armour: of.armour ?? false, held: of.held ?? false, ragged: rag,
   } : { held: of.held ?? false, ragged: 0, hat: kind !== 'quadruped' ? of.hat ?? false : false, armour: of.armour ?? false };
   const c = o.colors || {}, skin0 = kind === 'undead' ? pick(['#9aa38a', '#8e9a8a', '#a7a08a']) : kind === 'drowned' ? '#a9b8bb' : kind === 'creature' ? pick(['#6f7a5c', '#5d6b6e', '#7a6458']) : pick(SKINS);
   S.colors = {
@@ -285,6 +288,7 @@ function resolve(o) {
     lips: c.lips || null, shirt: c.shirt || pick(['#d9d2c3', '#8a9bb0', '#a33c32', '#e3e0d5', '#5a6b4e', '#c4a46a']), coat: c.coat || pick(CLOTH), trousers: c.trousers || pick(['#2e3440', '#4a3d2f', '#3b4a3a', '#55504a', '#22262e']),
     boots: c.boots || pick(['#2b1f17', '#3d2b1d', '#1e1e1e']), hat: c.hat || pick(['#2a241e', '#3b3026', '#5a4a35']), metal: c.metal || (S.brass ? '#b5893f' : '#9ba2a8'),
     accent: c.accent || '#a8802e', fur: c.fur || pick(['#6d655c', '#4a4038', '#8a7a66', '#2f2b28']), glow: c.glow || (kind === 'robot' ? '#4fd8ff' : '#ffb347'),
+    jacket: c.jacket || c.coat || pick(['#27496d', '#9e2a2b', '#2d4739', '#b86b28', '#343a40', '#4a3b2c']), belt: c.belt || '#382518',
   };
   return S;
 }
@@ -294,14 +298,19 @@ function build(S) {
   const bones = [], bi = {}, paints = [], props = [], anchors = {}, regions = [], marks = {};
   const bone = (name, parent, p) => { bi[name] = bones.length; bones.push({ name, parent, p: p.clone() }); return bones.length - 1; };
   const L = {
-    skin: layer(S.colors.skin, 0.5, { det: [0.35, 0, 0, 0], cn: S.rot ? 0.22 : 0.07, wet: S.wet * 0.8 }), lips: layer(S.colors.lips || new THREE.Color(S.colors.skin).lerp(new THREE.Color(S.rot ? '#5d5a66' : '#b0605a'), S.rot ? 0.5 : 0.35).getStyle(), 0.38, { det: [0.6, 0, 0, 0], wet: 0.4 }),
-    mouth: layer('#4a1b1e', 0.5, { det: [0, 0, 0, 0], cn: 0, wet: 0.6 }), nail: layer(new THREE.Color(S.colors.skin).lerp(new THREE.Color('#f0d0c8'), 0.5).getStyle(), 0.3, { det: [0, 0, 0, 0], wet: 0.3 }),
-    claw: layer('#2a2420', 0.35, { det: [0, 0, 1, 0] }), hair: layer(S.colors.hair, 0.6, { det: [0, 0, 0, 1], cn: 0.1, cf: 40 }),
-    shirt: layer(S.colors.shirt, 0.85, { det: [0, 1, 0, 0], cn: 0.05 }), trousers: layer(S.colors.trousers, 0.85, { det: [0, 1, 0, 0] }), coat: layer(S.colors.coat, 0.82, { det: [0, 0.7, 0.3, 0] }),
-    boots: layer(S.colors.boots, 0.45, { det: [0, 0, 1, 0], cn: 0.08 }), sole: layer('#151210', 0.8, { det: [0, 0, 1, 0] }), hat: layer(S.colors.hat, 0.85, { det: [0, 0.4, 0.4, 0] }),
-    metal: layer(S.colors.metal, 0.32, { metal: 1, det: [0, 0, 0.3, 0], cn: 0.1, cf: 9 }), dark: layer('#2a2c30', 0.5, { metal: 0.7, det: [0, 0, 0.5, 0] }),
-    glow: layer(S.colors.glow, 0.3, { emis: 3, det: [0, 0, 0, 0], cn: 0 }), leather: layer('#4a3322', 0.55, { det: [0, 0, 1, 0] }),
-    barnacle: layer('#cfc8b8', 0.9, { det: [1, 0, 1, 0], cn: 0.25, cf: 60 }), fur: layer(S.colors.fur, 0.75, { det: [0, 0, 0, 1], cn: 0.12, cf: 12 }),
+    skin: layer(S.colors.skin, 0.62, { det: [0.35, 0, 0, 0], cn: S.rot ? 0.2 : 0.045, cf: 14, wet: S.wet * 0.75 }),
+    lips: layer(S.colors.lips || new THREE.Color(S.colors.skin).lerp(new THREE.Color(S.rot ? '#5d5a66' : '#a4524e'), S.rot ? 0.45 : 0.32).getStyle(), 0.48, { det: [0.35, 0, 0, 0], cn: 0.03, wet: 0.16 }),
+    mouth: layer('#3a1418', 0.55, { det: [0, 0, 0, 0], cn: 0, wet: 0.45 }), nail: layer(new THREE.Color(S.colors.skin).lerp(new THREE.Color('#f0d0c8'), 0.45).getStyle(), 0.34, { det: [0, 0, 0, 0], wet: 0.25 }),
+    claw: layer('#2a2420', 0.35, { det: [0, 0, 1, 0] }), hair: layer(S.colors.hair, 0.54, { det: [0, 0, 0, 1], cn: 0.12, cf: 42 }),
+    shirt: layer(S.colors.shirt, 0.88, { det: [0, 1, 0, 0], cn: 0.04 }), trousers: layer(S.colors.trousers, 0.86, { det: [0, 1, 0, 0], cn: 0.045 }),
+    jacket: layer(S.colors.jacket, 0.64, { det: [0, 0.75, 0.25, 0], cn: 0.035, wet: 0.08 }),
+    coat: layer(S.colors.coat, 0.82, { det: [0, 0.7, 0.3, 0], cn: 0.04 }),
+    boots: layer(S.colors.boots, 0.44, { det: [0, 0, 1, 0], cn: 0.07 }), sole: layer('#151210', 0.82, { det: [0, 0, 1, 0] }),
+    hat: layer(S.colors.hat, 0.8, { det: [0, 0.45, 0.35, 0] }), helmet: layer(S.colors.hat, 0.26, { det: [0, 0, 0.15, 0], wet: 0.55 }),
+    lens: layer('#1b2e44', 0.06, { metal: 0.35, det: [0, 0, 0, 0], wet: 0.95, cn: 0 }),
+    metal: layer(S.colors.metal, 0.3, { metal: 1, det: [0, 0, 0.25, 0], cn: 0.08, cf: 9 }), dark: layer('#2a2c30', 0.48, { metal: 0.65, det: [0, 0, 0.4, 0] }),
+    glow: layer(S.colors.glow, 0.3, { emis: 3, det: [0, 0, 0, 0], cn: 0 }), leather: layer(S.colors.belt, 0.5, { det: [0, 0, 1, 0], cn: 0.06 }),
+    barnacle: layer('#cfc8b8', 0.9, { det: [1, 0, 1, 0], cn: 0.25, cf: 60 }), fur: layer(S.colors.fur, 0.72, { det: [0, 0, 0, 1], cn: 0.12, cf: 12 }),
     nose: layer('#1d1a19', 0.3, { det: [1, 0, 0, 0], wet: 0.6 }),
   };
   if (S.plan === 'quad') quadruped(S, { bone, bi, L, paints, props, anchors, regions, marks });
@@ -400,25 +409,25 @@ function face(S, J, ctx) {
     if (gaunt > 0.2) ell(H((0.069 - 0.011 * gaunt) * s, -0.04, 0.04), Rr(0.012, 0.02, 0.018), qh, o({ sub: true, k: 0.016 }));   // hollow cheek: a dent in the side of the face under the cheekbone, deeper the gaunter
     else ell(H(0.033 * s, -0.034, 0.06), Rr(0.016 * F.cheek * fb, 0.017, 0.012), qh, o({ k: 0.02 }));                   // soft cheek
     ell(H(0.042 * s * jaw, -0.058, -0.002), Rr(0.016, 0.028, 0.024), qW(0, 0.3 * s, 0), o({ k: 0.018 }));                // jaw angle
-    // brow ridge
-    cone(H(0.048 * s, 0.024, 0.075), H(0.012 * s, 0.028, 0.088), 0.006 * hs * (0.6 + 0.4 * F.brow) * (1.1 - 0.35 * fem), 0.0072 * hs * (0.6 + 0.5 * F.brow) * (1.1 - 0.4 * fem) * (mon ? 1.6 : 1), o({ k: 0.016 }));
-    // eye socket and the eye, its lids
-    const er = 0.0122 * hs * F.eyes * (S.youth ? 1.06 : 1), ec = H(0.0315 * s, 0.006, 0.0745);
-    ell(H(0.032 * s, 0.0055, 0.084), Rr(0.0158 * F.eyes, 0.0064 * F.eyes * (S.youth ? 1.15 : 1), 0.012), qW(0, 0.3 * s, -0.06 * s), o({ sub: true, k: rot ? 0.008 : 0.004, l: 'skin' }));
-    if (rot || mon) ell(H(0.032 * s, 0.006, 0.08), Rr(0.02, 0.014, 0.014), qh, o({ sub: true, k: 0.01 }));
-    cone(H(0.046 * s, 0.0125, 0.077), H(0.02 * s, 0.0135, 0.0855), 0.0024 * hs, 0.0028 * hs, o({ k: 0.004 }));          // lid crease fold
+    // brow ridge (refined human anatomy: subtle arch instead of protruding shelf)
+    cone(H(0.044 * s, 0.023, 0.072), H(0.011 * s, 0.0255, 0.0815), 0.0042 * hs * (0.65 + 0.35 * F.brow) * (1.05 - 0.35 * fem), 0.005 * hs * (0.65 + 0.4 * F.brow) * (1.05 - 0.4 * fem) * (mon ? 1.7 : 1), o({ k: 0.014 }));
+    // eye socket and the eye, its lids (recessed naturally into orbital cavity)
+    const er = 0.0114 * hs * F.eyes * (S.youth ? 1.05 : 1), ec = H(0.0305 * s, 0.006, 0.0725);
+    ell(H(0.031 * s, 0.0055, 0.0835), Rr(0.0148 * F.eyes, 0.0058 * F.eyes * (S.youth ? 1.12 : 1), 0.013), qW(0, 0.28 * s, -0.05 * s), o({ sub: true, k: rot ? 0.008 : 0.004, l: 'skin' }));
+    if (rot || mon) ell(H(0.031 * s, 0.006, 0.08), Rr(0.02, 0.014, 0.014), qh, o({ sub: true, k: 0.01 }));
+    cone(H(0.044 * s, 0.013, 0.075), H(0.019 * s, 0.014, 0.0825), 0.002 * hs, 0.0024 * hs, o({ k: 0.004 }));          // lid crease fold
     const eid = bone('eye' + (s > 0 ? 'L' : 'R'), 'head', ec), lid = bone('lid' + (s > 0 ? 'L' : 'R'), 'head', ec);
     eyeProps(props, ec, er, eid, lid, bi.head, S, qh);
     // ear
     const ear = H(0.073 * s, -0.004, -0.01);
     if (mon) cone(ear, H(0.11 * s, 0.035, -0.03), 0.014 * hs, 0.002, o({ k: 0.006 }));
     else { ell(ear, Rr(0.011, 0.029 * (S.age ? 1.12 : 1), 0.018), qW(-0.15, 0.35 * s, 0.15 * s), o({ k: 0.006 })); ell(H(0.08 * s, 0.0, -0.005), Rr(0.006, 0.014, 0.008), qW(0, 0.35 * s, 0), o({ sub: true, k: 0.003 })); }
-    // nose wing
-    ell(H(0.0112 * s * F.noseW, -0.031, 0.096), Rr(0.0072 * F.noseW, 0.0064, 0.0074), qh, o({ k: 0.005 }));
-    // brows and eye shadow painted onto the skin
-    if (!rot) paints.push({ c: H(0.03 * s, 0.028, 0.09), r: Rr(0.021, 0.0042 + 0.002 * (1 - fem), 0.02), q: qW(0, 0, -0.16 * s), color: new THREE.Color(S.colors.hair).multiplyScalar(0.75), amt: 0.85, l: 'skin', n: 0.4 });
-    paints.push({ c: ec.clone().add(V(0, 0.003, 0.01).applyQuaternion(qh)), r: Rr(0.02, 0.013, 0.02), color: new THREE.Color(rot ? '#3a3236' : '#7a4c44'), amt: rot ? 0.7 : 0.2, l: 'skin' });
-    paints.push({ c: H(0.042 * s, -0.026, 0.068), r: Rr(0.024, 0.018, 0.02), color: new THREE.Color(rot ? '#55606a' : '#d07060'), amt: rot ? 0.25 : 0.05 + 0.06 * fem, l: 'skin' });
+    // nose wing (slimmer, natural nostril flare)
+    ell(H(0.0094 * s * F.noseW, -0.0295, 0.0915), Rr(0.0056 * F.noseW, 0.0048, 0.0058), qh, o({ k: 0.0045 }));
+    // brows, soft orbital shading, and natural cheek warmth
+    if (!rot) paints.push({ c: H(0.03 * s, 0.0245, 0.084), r: Rr(0.02, 0.0036 + 0.0018 * (1 - fem), 0.018), q: qW(0, 0, -0.14 * s), color: new THREE.Color(S.colors.hair).multiplyScalar(0.68), amt: 0.82, l: 'skin', n: 0.35 });
+    paints.push({ c: ec.clone().add(V(0, 0.003, 0.01).applyQuaternion(qh)), r: Rr(0.019, 0.012, 0.019), color: new THREE.Color(rot ? '#3a3236' : '#6c423a'), amt: rot ? 0.68 : 0.22, l: 'skin' });
+    paints.push({ c: H(0.04 * s, -0.024, 0.068), r: Rr(0.024, 0.018, 0.02), color: new THREE.Color(rot ? '#55606a' : '#c86858'), amt: rot ? 0.25 : 0.04 + 0.055 * fem, l: 'skin' });
   }
   ell(H(0, -0.062, 0.03), Rr(0.049 * jaw * fb, 0.034, 0.062), qh, o({ k: 0.016 }));                          // jaw
   ell(H(0, -0.088, 0.071), Rr(0.02 * (1 + 0.2 * (1 - fem)), 0.017, 0.016 * F.chin), qh, o({ k: 0.014 }));     // chin
@@ -426,69 +435,81 @@ function face(S, J, ctx) {
   // nose
   const nl = F.nose * (S.youth ? 0.75 : 1) * (S.age ? 1.1 : 1);
   if (!(rot && S.kind === 'undead')) {
-    cone(H(0, 0.02, 0.089), H(0, -0.019 * nl, 0.089 + 0.021 * nl), 0.0058 * hs, 0.0072 * hs * F.noseW, o({ k: 0.008 }));
-    ell(H(0, -0.024 * nl, 0.087 + 0.02 * nl), Rr(0.0092 * F.noseW, 0.0088, 0.0086), qh, o({ k: 0.006 }));
+    cone(H(0, 0.019, 0.085), H(0, -0.019 * nl, 0.085 + 0.021 * nl), 0.005 * hs, 0.0062 * hs * F.noseW, o({ k: 0.0075 }));
+    ell(H(0, -0.0235 * nl, 0.0835 + 0.02 * nl), Rr(0.0076 * F.noseW, 0.0072, 0.0074), qh, o({ k: 0.0055 }));
   } else ell(H(0, -0.024, 0.1), Rr(0.009, 0.013, 0.012), qh, o({ sub: true, k: 0.005, l: 'mouth' }));
   for (const s of [1, -1]) { // nostrils: shallow dents, darkened (not holes)
-    const nc = H(0.0058 * s, -0.0335 * nl, 0.095 + 0.006 * nl); ell(nc, Rr(0.0026, 0.0016, 0.0018), qh, o({ sub: true, k: 0.0025 }));
-    paints.push({ c: nc, r: Rr(0.0034, 0.0022, 0.004), q: qh, color: new THREE.Color('#2a1614'), amt: 0.75 });
+    const nc = H(0.0052 * s, -0.0315 * nl, 0.091 + 0.006 * nl); ell(nc, Rr(0.0023, 0.0014, 0.0016), qh, o({ sub: true, k: 0.0022 }));
+    paints.push({ c: nc, r: Rr(0.003, 0.002, 0.0036), q: qh, color: new THREE.Color('#2a1614'), amt: 0.72 });
   }
-  // lips and the mouth slit (dark inside), teeth and tongue as parts
-  const lf = F.lips * (1 + 0.25 * fem) * (rot ? 0.55 : 1) * (S.age ? 0.85 : 1), mw = mw0;
+  // lips and the mouth slit (tighter closed seam so teeth show when talking, not as a resting slit)
+  const lf = F.lips * (0.86 + 0.22 * fem) * (rot ? 0.55 : 1) * (S.age ? 0.85 : 1), mw = mw0;
   for (const s of [1, -1]) {
-    cone(H(0.021 * s, my + 0.0025, 0.088), H(0.004 * s, my + 0.0042, 0.0985), 0.0034 * hs * lf, 0.0056 * hs * lf, o({ l: 'lips', k: 0.004 }));
-    cone(H(0.019 * s, my - 0.0028, 0.087), H(0.003 * s, my - 0.0054, 0.0965), 0.0038 * hs * lf, 0.0066 * hs * lf, o({ l: 'lips', k: 0.004 }));
+    cone(H(0.02 * s, my + 0.002, 0.086), H(0.0038 * s, my + 0.0036, 0.0955), 0.0028 * hs * lf, 0.0046 * hs * lf, o({ l: 'lips', k: 0.0036 }));
+    cone(H(0.0185 * s, my - 0.0022, 0.085), H(0.003 * s, my - 0.0044, 0.094), 0.0032 * hs * lf, 0.0054 * hs * lf, o({ l: 'lips', k: 0.0036 }));
   }
-  ell(H(0, my + 0.0042, 0.0995), Rr(0.006, 0.0038, 0.0038), qh, o({ l: 'lips', k: 0.004 }));                  // upper lip bow
-  ell(H(0, my, 0.09), Rr(mw, 0.0015 + (rot ? 0.002 : 0), 0.019), qh, o({ sub: true, k: 0.003, l: 'mouth' }));
+  ell(H(0, my + 0.0036, 0.0965), Rr(0.0052, 0.003, 0.0032), qh, o({ l: 'lips', k: 0.0036 }));                  // upper lip bow
+  ell(H(0, my, 0.089), Rr(mw * 0.94, 0.00075 + (rot ? 0.0018 : 0), 0.016), qh, o({ sub: true, k: 0.0025, l: 'mouth' }));
   teethProps(props, H, hs, my, mw, bi, S, qh);
   if (S.beard) {
-    ell(H(0, -0.066, 0.045), Rr(0.062 * jaw, 0.048, 0.06), qh, o({ g: 1, l: 'hair', grow: 0.004, noise: [0.0025, 70], clips: [plane(V(0, 1, 0).applyQuaternion(qh), H(0, -0.028, 0))] }));
-    ell(H(0, my, 0.1), Rr(0.03, 0.017, 0.03), qh, o({ g: 1, sub: true, k: 0.004 }));
+    ell(H(0, -0.065, 0.042), Rr(0.053 * jaw, 0.041, 0.052), qh, o({ g: 1, l: 'hair', grow: 0.0024, noise: [0.0016, 80], clips: [plane(V(0, 1, 0).applyQuaternion(qh), H(0, -0.032, 0))] }));
+    ell(H(0, -0.086, 0.066), Rr(0.028 * jaw, 0.022, 0.024), qh, o({ g: 1, l: 'hair', k: 0.012, noise: [0.0015, 85] }));
+    ell(H(0, my, 0.096), Rr(0.023, 0.0105, 0.021), qh, o({ g: 1, sub: true, k: 0.007 }));
   }
-  hairCap(S, J, o, H, Rr, qh, qW);
+  hairCap(S, J, o, H, Rr, qh, qW, bi.head);
 }
 const plane = (n, p, noise = 0) => [n.x, n.y, n.z, n.dot(p), noise];   // keeps the side where n.(x - p) < 0
 
-function hairCap(S, J, o, H, Rr, qh, qW) {
+function hairCap(S, J, o, H, Rr, qh, qW, headBone) {
   if (S.hair === 'bald') return;
-  const cr = S.youth ? 1.06 : 1, hp = { g: 1, l: 'hair', k: 0.006, noise: [0.0018, 85] };
-  const n = V(0, -1, 0.42).normalize().applyQuaternion(qh);   // hairline: forehead high, nape low
-  ell(H(0, 0.03, -0.014), Rr(0.079 * cr, 0.094 * cr, 0.103 * cr), qh, o({ ...hp, clips: [plane(n, H(0, 0.03, 0.06))] }));
-  for (const s of [1, -1]) ell(H(0.066 * s, 0.012, -0.012), Rr(0.017, 0.04, 0.05), qh, o({ ...hp, clips: [plane(V(0, -1, 0).applyQuaternion(qh), H(0, -0.012, 0))] }));
+  const cr = S.youth ? 1.06 : 1, hp = { g: 1, l: 'hair', k: 0.008, noise: [0.0014, 95], w: headBone };
+  const n = V(0, -1, 0.44).normalize().applyQuaternion(qh);   // hairline: forehead high, nape low
+  ell(H(0, 0.032, -0.014), Rr(0.078 * cr, 0.094 * cr, 0.102 * cr), qh, o({ ...hp, clips: [plane(n, H(0, 0.032, 0.058))] }));
+  // subtle natural front crown volume (hugs the skull cleanly without protruding past the forehead)
+  ell(H(0.006, 0.052, 0.002), Rr(0.066 * cr, 0.028 * cr, 0.054 * cr), qW(-0.08, 0.06, -0.04), o({ ...hp, k: 0.016, clips: [plane(V(0, -1, 0.42).normalize().applyQuaternion(qh), H(0, 0.036, 0.058))] }));
+  for (const s of [1, -1]) ell(H(0.064 * s, 0.012, -0.014), Rr(0.015, 0.038, 0.046), qh, o({ ...hp, clips: [plane(V(0, -1, 0).applyQuaternion(qh), H(0, -0.014, 0))] }));
   if (S.hair === 'long') {
-    ell(H(0, -0.05, -0.065), Rr(0.082, 0.13, 0.055), qW(-0.15, 0, 0), o({ ...hp, k: 0.02, w: o().w }));
-    for (const s of [1, -1]) ell(H(0.071 * s, -0.035, -0.035), Rr(0.02, 0.085, 0.042), qW(0, 0, 0.1 * s), o({ ...hp, k: 0.02 }));
+    ell(H(0, -0.048, -0.064), Rr(0.078, 0.135, 0.048), qW(-0.12, 0, 0), o({ ...hp, k: 0.018 }));
+    for (const s of [1, -1]) {
+      ell(H(0.062 * s, -0.028, -0.032), Rr(0.017, 0.088, 0.038), qW(0.05, 0, 0.06 * s), o({ ...hp, k: 0.016 }));
+      cone(H(0.058 * s, 0.005, -0.024), H(0.052 * s, -0.115, -0.03), 0.015 * J.hs, 0.009 * J.hs, o({ ...hp, k: 0.012 }));
+    }
   }
-  if (S.hair === 'bun') ell(H(0, 0.075, -0.085), Rr(0.034, 0.032, 0.034), qh, o({ ...hp, k: 0.01 }));
+  if (S.hair === 'bun') ell(H(0, 0.068, -0.092), Rr(0.032, 0.03, 0.032), qh, o({ ...hp, k: 0.01 }));
+  if (S.hair === 'ponytail') cone(H(0, 0.042, -0.094), H(0, -0.11, -0.128), 0.02 * J.hs, 0.011 * J.hs, o({ ...hp, k: 0.012 }));
 }
 
 // eyes (iris, pupil, sclera), lids that close over them; skinned to eye / lid / head bones
 function eyeProps(props, c, r, eye, lid, head, S, qh) {
   const g = new THREE.SphereGeometry(r, 40, 28); g.rotateX(Math.PI / 2);
   const p = g.attributes.position, col = new Float32Array(p.count * 3), iris = new THREE.Color(S.colors.eyes), cc = new THREE.Color();
-  const pup = S.kind === 'drowned' ? 0.12 : S.kind === 'creature' ? 0.1 : S.kind === 'quadruped' ? 0.32 : 0.2, irr = S.kind === 'quadruped' ? 1.05 : 0.5;
+  const pup = S.kind === 'drowned' ? 0.12 : S.kind === 'creature' ? 0.1 : S.kind === 'quadruped' ? 0.32 : 0.19, irr = S.kind === 'quadruped' ? 1.02 : 0.46;
   for (let i = 0; i < p.count; i++) {
     const th = Math.acos(clamp(p.getZ(i) / r, -1, 1)), a = Math.atan2(p.getY(i), p.getX(i));
-    if (th < pup && S.kind !== 'drowned') cc.setRGB(0.01, 0.01, 0.012);
-    else if (th < irr) { const t = th / irr; cc.copy(iris).multiplyScalar(0.55 + 0.6 * (1 - t) + 0.25 * Math.sin(a * 23) * Math.sin(a * 7 + 1)); if (t > 0.88) cc.multiplyScalar(0.35); }
-    else cc.setRGB(0.86, 0.84, 0.8).lerp(new THREE.Color(0.75, 0.45, 0.42), sstep(1.1, 1.8, th) * 0.5);
+    if (th < pup && S.kind !== 'drowned') cc.setRGB(0.008, 0.008, 0.01);
+    else if (th < irr) {
+      const t = (th - pup) / Math.max(1e-4, irr - pup);
+      const fiber = 0.72 + 0.36 * (1 - t) + 0.22 * Math.sin(a * 27) * Math.sin(a * 9 + 1.3);
+      cc.copy(iris).multiplyScalar(fiber);
+      if (t < 0.22) cc.lerp(new THREE.Color(0.65, 0.45, 0.25), 0.22 * (1 - t / 0.22)); // subtle warm inner collarette
+      if (t > 0.82) cc.multiplyScalar(lerp(1, 0.26, (t - 0.82) / 0.18));               // dark limbal ring
+    } else cc.setRGB(0.84, 0.82, 0.79).lerp(new THREE.Color(0.72, 0.46, 0.44), sstep(0.95, 1.75, th) * 0.48);
     col.set([cc.r, cc.g, cc.b], i * 3);
   }
   g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.applyQuaternion(qh); g.translate(c.x, c.y, c.z);
-  props.push({ geo: g, bone: eye, mat: [0.06, 0, S.kind === 'creature' ? 1.4 : 0, 1] });
-  // upper lid (rotates down to blink) and the lower lid
-  const lidG = (t0, t1) => { const q = new THREE.SphereGeometry(r * 1.1, 32, 16, -0.25, Math.PI + 0.5, t0, t1 - t0); return q; };
-  const up = lidG(0, 1.24), lo = lidG(2.12, Math.PI * 0.97), sk = new THREE.Color(S.colors.skin).multiplyScalar(0.93), lash = new THREE.Color(S.kind === 'undead' ? '#3a2d30' : '#1a1210');
-  for (const [geo, t0, t1, b, edge] of [[up, 0, 1.24, lid, 1.24], [lo, 2.12, Math.PI * 0.97, head, 2.12]]) {
+  props.push({ geo: g, bone: eye, mat: [0.03, 0, S.kind === 'creature' ? 1.4 : 0, 1], ao: 0.94 });
+  // upper lid (rotates down to blink) and the lower lid — hug the eyeball tightly for natural expression
+  const lidG = (t0, t1) => new THREE.SphereGeometry(r * 1.06, 32, 16, -0.25, Math.PI + 0.5, t0, t1 - t0);
+  const up = lidG(0, 1.3), lo = lidG(2.02, Math.PI * 0.96), sk = new THREE.Color(S.colors.skin).multiplyScalar(0.92), lash = new THREE.Color(S.kind === 'undead' ? '#3a2d30' : '#18100d');
+  for (const [geo, t0, t1, b, edge] of [[up, 0, 1.3, lid, 1.3], [lo, 2.02, Math.PI * 0.96, head, 2.02]]) {
     const q = geo.attributes.position, cl = new Float32Array(q.count * 3);
-    for (let i = 0; i < q.count; i++) { const th = Math.acos(clamp(q.getY(i) / (r * 1.1), -1, 1)); const e = 1 - sstep(0, b === lid ? 0.2 : 0.12, Math.abs(th - edge)); cc.copy(sk).lerp(lash, e * (b === lid ? 0.92 : 0.5)); cl.set([cc.r, cc.g, cc.b], i * 3); }
+    for (let i = 0; i < q.count; i++) { const th = Math.acos(clamp(q.getY(i) / (r * 1.06), -1, 1)); const e = 1 - sstep(0, b === lid ? 0.18 : 0.1, Math.abs(th - edge)); cc.copy(sk).lerp(lash, e * (b === lid ? 0.88 : 0.4)); cl.set([cc.r, cc.g, cc.b], i * 3); }
     geo.setAttribute('color', new THREE.BufferAttribute(cl, 3)); geo.applyQuaternion(qh); geo.translate(c.x, c.y, c.z);
-    props.push({ geo, bone: b, mat: [0.5, 0, 0, 0.15] });
+    props.push({ geo, bone: b, mat: [0.58, 0, 0, 0.08], ao: 0.88 });
   }
-  if (S.kind !== 'robot') { // lashes: a dark fringe standing off the upper lid edge
-    const lg = new THREE.SphereGeometry(r * 1.16, 32, 2, -0.05, Math.PI + 0.1, 1.17, 0.13), lc = new Float32Array(lg.attributes.position.count * 3).fill(0.025);
-    lg.setAttribute('color', new THREE.BufferAttribute(lc, 3)); lg.applyQuaternion(qh); lg.translate(c.x, c.y, c.z); props.push({ geo: lg, bone: lid, mat: [0.7, 0, 0, 0] });
+  if (S.kind !== 'robot') { // lashes: a subtle dark fringe hugging the upper lid edge
+    const lg = new THREE.SphereGeometry(r * 1.11, 32, 2, -0.05, Math.PI + 0.1, 1.24, 0.11), lc = new Float32Array(lg.attributes.position.count * 3).fill(0.02);
+    lg.setAttribute('color', new THREE.BufferAttribute(lc, 3)); lg.applyQuaternion(qh); lg.translate(c.x, c.y, c.z); props.push({ geo: lg, bone: lid, mat: [0.7, 0, 0, 0], ao: 0.85 });
   }
 }
 function arcSlab(cx, cy, cz, rx, rz, a0, a1, hgt, th, seg, q, origin, colorFn) {
@@ -502,15 +523,15 @@ function arcSlab(cx, cy, cz, rx, rz, a0, a1, hgt, th, seg, q, origin, colorFn) {
   g.translate(-origin.x, -origin.y, -origin.z); g.applyQuaternion(q); g.translate(origin.x, origin.y, origin.z); g.computeVertexNormals(); return g;
 }
 function teethProps(props, H, hs, my, mw, bi, S, qh) {
-  const o = H(0, 0, 0), tooth = (S.rot ? '#b8ad8a' : S.kind === 'creature' ? '#d8cfa8' : '#eee8dc');
-  const fn = (cc, t) => { cc.set(tooth).multiplyScalar(0.85 + 0.15 * Math.abs(Math.cos(t * Math.PI * 9))); };
-  for (const [y, b, z] of [[my + 0.0036, bi.head, 0.0845], [my - 0.0116, bi.jaw, 0.083]]) {
+  const o = H(0, 0, 0), tooth = (S.rot ? '#b8ad8a' : S.kind === 'creature' ? '#d8cfa8' : '#ece5d8');
+  const fn = (cc, t) => { cc.set(tooth).multiplyScalar(0.84 + 0.16 * Math.abs(Math.cos(t * Math.PI * 9))); };
+  for (const [y, b, z] of [[my + 0.0028, bi.head, 0.079], [my - 0.011, bi.jaw, 0.0775]]) {
     const c = H(0, y, z);
-    props.push({ geo: arcSlab(c.x, c.y, c.z, mw * 0.8 * hs, 0.02 * hs, -1.15, 1.15, 0.008 * hs * (S.kind === 'creature' ? 1.4 : 1), 0.18, 14, qh, o, fn), bone: b, mat: [0.25, 0, 0, 0.5] });
+    props.push({ geo: arcSlab(c.x, c.y, c.z, mw * 0.78 * hs, 0.019 * hs, -1.15, 1.15, 0.0078 * hs * (S.kind === 'creature' ? 1.4 : 1), 0.18, 14, qh, o, fn), bone: b, mat: [0.24, 0, 0, 0.45], ao: 0.65 });
   }
-  const tg = new THREE.SphereGeometry(1, 14, 8); tg.scale(0.016 * hs, 0.005 * hs, 0.021 * hs); const t = H(0, my - 0.008, 0.074);
-  tg.applyQuaternion(qh); tg.translate(t.x, t.y, t.z); const c = new Float32Array(tg.attributes.position.count * 3).fill(0); for (let i = 0; i < c.length; i += 3) { c[i] = 0.45; c[i + 1] = 0.16; c[i + 2] = 0.17; }
-  tg.setAttribute('color', new THREE.BufferAttribute(c, 3)); props.push({ geo: tg, bone: bi.jaw, mat: [0.4, 0, 0, 0.7] });
+  const tg = new THREE.SphereGeometry(1, 14, 8); tg.scale(0.015 * hs, 0.0048 * hs, 0.02 * hs); const t = H(0, my - 0.008, 0.07);
+  tg.applyQuaternion(qh); tg.translate(t.x, t.y, t.z); const c = new Float32Array(tg.attributes.position.count * 3).fill(0); for (let i = 0; i < c.length; i += 3) { c[i] = 0.42; c[i + 1] = 0.15; c[i + 2] = 0.16; }
+  tg.setAttribute('color', new THREE.BufferAttribute(c, 3)); props.push({ geo: tg, bone: bi.jaw, mat: [0.42, 0, 0, 0.65], ao: 0.55 });
 }
 
 function biped(S, ctx) {
@@ -543,8 +564,8 @@ function biped(S, ctx) {
     const sd = J.side[s];
     if (fem > 0.5) ell(C(0.058 * s, 0.045, 0.072), V(0.058, 0.056, 0.052).multiplyScalar(0.85 + 0.3 * (S.seed % 3) / 3), J.qc.clone().multiply(qE(0.25, 0.25 * s, 0)), T({ zone: 'chest', k: 0.03 }));
     else ell(C(0.056 * s, 0.072, 0.058), V(0.068, 0.052, 0.034 + 0.012 * mus), J.qc.clone().multiply(qE(0.15, 0.2 * s, 0)), T({ zone: 'chest', k: 0.035 }));
-    cone(C(0.035 * s, 0.205, -0.03), sd.shJ.clone().add(V(0, 0.022, 0)), 0.046 + 0.01 * mus, 0.042, { w: armsW[s], k: 0.04, zone: 'chest', side: s });    // trapezius
-    ell(sd.shJ.clone().add(V(0.01 * s, -0.022, 0.003)), V(0.054, 0.072, 0.057).multiplyScalar(lm * (1 + 0.1 * mus) + f2 * 0.12), qAlign(sd.d), { w: armsW[s], k: 0.03, zone: 'upperArm', side: s }); // deltoid
+    cone(C(0.035 * s, 0.195, -0.028), sd.shJ.clone().add(V(0, 0.014, 0)), 0.042 + 0.008 * mus, 0.038, { w: armsW[s], k: 0.045, zone: 'chest', side: s });    // trapezius
+    ell(sd.shJ.clone().add(V(0.006 * s, -0.024, 0.003)), V(0.048, 0.068, 0.052).multiplyScalar(lm * (1 + 0.09 * mus) + f2 * 0.12), qAlign(sd.d), { w: armsW[s], k: 0.036, zone: 'upperArm', side: s }); // deltoid
   }
   cone(J.neck.clone().add(V(0, -0.03, 0)), J.head.clone().add(V(0, 0.015, 0.008)), 0.06 * (1 - 0.13 * fem) * (1 + fat * 0.25) * (S.youth ? 0.85 : 1), 0.05 * (1 - 0.12 * fem), { w: torsoW, k: 0.04, zone: 'neck' });
   // limbs
@@ -599,13 +620,36 @@ function dress(S, J, ctx, W) {
     if (P.zone === 'foreArm' && O.shirt !== 'long') continue;
     over(P, { g: 3, l: 'shirt', grow: 0.0075, k: 0.025, noise: wr(), clips: [plane(neckN, neckP.clone().addScaledVector(neckN, 0.04)), plane(dn, V(0, J.legL + (O.trousers ? 0.06 : -0.02), 0), rag * 0.05), ...sleeve(P, O.shirt)] });
   }
-  if (O.shirt) ell(neckP.clone().add(V(0, 0.01, 0.012).applyQuaternion(J.qc)), V(0.068, 0.05, 0.062), J.qc, { g: 3, sub: true, k: 0.01, l: 'shirt' });   // neckline
+  if (O.shirt) {
+    ell(neckP.clone().add(V(0, 0.01, 0.012).applyQuaternion(J.qc)), V(0.068, 0.05, 0.062), J.qc, { g: 3, sub: true, k: 0.01, l: 'shirt' });   // neckline
+    // subtle crew-neck collar rim so shirt meets skin cleanly
+    ell(neckP.clone().add(V(0, 0.002, -0.003).applyQuaternion(J.qc)), V(0.071, 0.018, 0.066), J.qc, { g: 3, l: 'shirt', w: W.torsoW, k: 0.008, shell: 0.005 });
+  }
+  if (O.jacket && !O.coat && !O.robe) {
+    for (const P of zones(['pelvis', 'abdomen', 'chest', 'upperArm', 'foreArm'])) over(P, { g: 4, l: 'jacket', grow: 0.015, k: 0.026, noise: [0.0018 + 0.003 * rag, 28], clips: [plane(neckN, neckP.clone().addScaledVector(neckN, 0.042)), plane(dn, V(0, J.legL + 0.01, 0), rag * 0.04), ...sleeve(P, 'long')] });
+    // padded stand-up collar (field / alpine jacket)
+    ell(neckP.clone().add(V(0, 0.022, -0.006).applyQuaternion(J.qc)), V(0.082, 0.038, 0.074), J.qc, { g: 4, l: 'jacket', w: W.torsoW, k: 0.016, shell: 0.009, clips: [plane(neckN, neckP.clone().addScaledVector(neckN, 0.056))] });
+    // centre zipper seam + dark chest accent strip
+    cone(W.C(0, 0.16, 0.118), J.hips.clone().add(V(0, 0.02, 0.112)), 0.006, 0.006, { g: 4, l: 'dark', w: W.torsoW, k: 0.004 });
+  }
+  if (O.belt && O.trousers && !O.robe && !O.coat) {
+    // leather belt + metal buckle at the waistline: crisp visual separation between torso and trousers
+    const by = J.legL + 0.085, bw = 0.156 * J.hip + S.fat * 0.036, bd = 0.112 + S.fat * 0.024;
+    ell(V(0, by, -0.002), V(bw, 0.024, bd), null, { g: 3, l: 'leather', w: W.pelvisW, k: 0.006 });
+    rbox(V(0, by, bd + 0.002), V(0.024, 0.018, 0.009), null, 0.004, { g: 3, l: 'metal', w: W.pelvisW, k: 0.003 });
+  }
   if (O.coat || O.robe) {
     for (const P of zones(['pelvis', 'abdomen', 'chest', 'upperArm', 'foreArm'])) over(P, { g: 4, l: 'coat', grow: 0.016, k: 0.03, noise: [0.0025 + 0.005 * rag, 22], clips: [plane(neckN, neckP.clone().addScaledVector(neckN, 0.02)), ...sleeve(P, 'long')] });
     const bot = O.robe ? J.ankY + 0.02 : O.coat === 'long' ? J.kneeY - 0.12 : J.kneeY + 0.08;
     const skirtW = (x, y, z, add) => { const t = sstep(J.legL + 0.02, J.kneeY, y) * 0.8, sl = sstep(-0.06, 0.06, x); add(bi.hips, 1 - t); add(bi.thighL, t * sl); add(bi.thighR, t * (1 - sl)); };
     cone(J.hips.clone().add(V(0, 0.06, -0.005)), V(0, bot - 0.05, -0.03), 0.17 * J.hip + S.fat * 0.04, 0.2 + (O.robe ? 0.06 : 0.04), { g: 4, l: 'coat', w: skirtW, k: 0.04, noise: [0.004 + 0.006 * rag, 16], clips: [plane(dn, V(0, bot, 0), rag * 0.06)] });
     ell(neckP.clone().add(V(0, 0.015, -0.01)), V(0.085, 0.04, 0.078), J.qc, { g: 4, l: 'coat', w: W.torsoW, k: 0.02, shell: 0.006, clips: [plane(neckN, neckP.clone().addScaledVector(neckN, 0.055))] }); // collar
+  }
+  if (O.backpack) {
+    const bp = W.C(0, -0.02, -0.175);
+    rbox(bp, V(0.135, 0.2, 0.075), J.qc, 0.038, { g: 8, l: 'leather', w: W.torsoW, k: 0.014, noise: [0.0012, 35] });
+    rbox(W.C(0, 0.12, -0.185), V(0.125, 0.065, 0.072), J.qc, 0.025, { g: 8, l: 'dark', w: W.torsoW, k: 0.01 });
+    for (const s of [1, -1]) cone(W.C(0.095 * s, 0.15, -0.05), W.C(0.105 * s, -0.12, 0.09), 0.018, 0.016, { g: 8, l: 'dark', w: W.torsoW, k: 0.008 });
   }
   if (O.boots) {
     for (const P of zones(['shin', 'foot'])) over(P, { g: 2, l: 'boots', grow: P.zone === 'foot' ? 0.011 : 0.009, k: 0.02, noise: [0.0008, 30], clips: [plane(up, V(0, J.kneeY - 0.09, 0))] });
@@ -620,9 +664,21 @@ function dress(S, J, ctx, W) {
   if (O.hat) {
     const top = O.hat === 'top';
     if (O.hat === 'helmet') { ell(H(0, 0.03, -0.012), V(0.092, 0.105, 0.112).multiplyScalar(hs), qh, { ...headO, g: 6, l: 'metal', k: 0.004, clips: [plane(V(0, -1, 0).applyQuaternion(qh), H(0, -0.03, 0))] }); ell(H(0, -0.005, 0.1), V(0.06, 0.04, 0.06).multiplyScalar(hs), qh, { g: 6, sub: true, k: 0.006, l: 'metal' }); }
-    else if (O.hat === 'cap') { ell(H(0, 0.05, -0.008), V(0.082, 0.07, 0.1).multiplyScalar(hs), qh, { ...headO, g: 6, l: 'hat', k: 0.006, clips: [plane(V(0, -1, 0).applyQuaternion(qh), H(0, 0.035, 0))] }); ell(H(0, 0.04, 0.09), V(0.07, 0.006, 0.05).multiplyScalar(hs), qh.clone().multiply(qE(0.15, 0, 0)), { ...headO, g: 6, l: 'hat', k: 0.004 }); }
+    else if (O.hat === 'skiHelmet') {
+      ell(H(0, 0.036, -0.012), V(0.096, 0.104, 0.114).multiplyScalar(hs), qh, { ...headO, g: 6, l: 'helmet', k: 0.008, clips: [plane(V(0, -1, 0.35).normalize().applyQuaternion(qh), H(0, 0.015, 0.055))] });
+      ell(H(0, 0.05, 0.07), V(0.076, 0.012, 0.045).multiplyScalar(hs), qh.clone().multiply(qE(0.12, 0, 0)), { ...headO, g: 6, l: 'helmet', k: 0.005 });
+    } else if (O.hat === 'beanie') {
+      ell(H(0, 0.046, -0.014), V(0.088, 0.092, 0.106).multiplyScalar(hs), qh, { ...headO, g: 6, l: 'hat', k: 0.008, noise: [0.0014, 70], clips: [plane(V(0, -1, 0.35).normalize().applyQuaternion(qh), H(0, 0.028, 0.05))] });
+      ell(H(0, 0.132, -0.028), V(0.028, 0.026, 0.028).multiplyScalar(hs), qh, { ...headO, g: 6, l: 'hat', k: 0.008, noise: [0.0025, 90] });
+    } else if (O.hat === 'cap') { ell(H(0, 0.05, -0.008), V(0.082, 0.07, 0.1).multiplyScalar(hs), qh, { ...headO, g: 6, l: 'hat', k: 0.006, clips: [plane(V(0, -1, 0).applyQuaternion(qh), H(0, 0.035, 0))] }); ell(H(0, 0.04, 0.09), V(0.07, 0.006, 0.05).multiplyScalar(hs), qh.clone().multiply(qE(0.15, 0, 0)), { ...headO, g: 6, l: 'hat', k: 0.004 }); }
     else { ell(H(0, 0.055, -0.006), V(top ? 0.13 : 0.155, 0.007, top ? 0.14 : 0.165).multiplyScalar(hs), qh, { ...headO, g: 6, l: 'hat', k: 0.006 });
       (top ? rbox : ell)(H(0, top ? 0.12 : 0.085, -0.008), V(0.075, top ? 0.07 : 0.055, 0.085).multiplyScalar(hs), qh, top ? 0.02 : { ...headO, g: 6, l: 'hat', k: 0.01, clips: [plane(V(0, -1, 0).applyQuaternion(qh), H(0, 0.05, 0))] }, ...(top ? [{ ...headO, g: 6, l: 'hat', k: 0.01 }] : [])); }
+  }
+  if (O.goggles) {
+    const gy = O.goggles === 'forehead' ? 0.046 : 0.008, gz = O.goggles === 'forehead' ? 0.082 : 0.084;
+    rbox(H(0, gy, gz), V(0.068, 0.024, 0.018).multiplyScalar(hs), qh, 0.01 * hs, { ...headO, g: 9, l: 'dark', k: 0.004 });
+    rbox(H(0, gy, gz + 0.008), V(0.058, 0.018, 0.014).multiplyScalar(hs), qh, 0.008 * hs, { ...headO, g: 9, l: 'lens', k: 0.003 });
+    ell(H(0, gy, -0.008), V(0.088, 0.014, 0.104).multiplyScalar(hs), qh, { ...headO, g: 9, l: 'dark', k: 0.004, shell: 0.004 });
   }
   if (O.armour) {
     const A = { g: 7, l: 'metal', k: 0.004, noise: [0.0005, 30] };
@@ -793,10 +849,10 @@ function meshPlan(plan, S) {
   return { pos: outPos, idx: outIdx, vmeta, ng };
 }
 
-// per-vertex data: project onto the surface, normal from the field, skin weights and material from the shapes nearby
+// per-vertex data: project onto the surface, normal & ambient occlusion from the field, skin weights and material from the shapes nearby
 function vertexData(plan, S, M) {
   const { prims } = plan, nb = plan.bones.length, n = M.pos.length / 3, L = plan.layers, lnames = Object.keys(L);
-  const pos = new Float32Array(M.pos), nor = new Float32Array(n * 3), col = new Float32Array(n * 3), mat = new Float32Array(n * 4), det = new Float32Array(n * 4);
+  const pos = new Float32Array(M.pos), nor = new Float32Array(n * 3), col = new Float32Array(n * 3), mat = new Float32Array(n * 4), det = new Float32Array(n * 4), ao = new Float32Array(n).fill(1);
   const si = new Uint16Array(n * 4), sw = new Float32Array(n * 4), acc = new Float32Array(nb), lw = new Float32Array(lnames.length), lix = {};
   lnames.forEach((k, i) => (lix[k] = i));
   const touched = []; const add = (b, w) => { if (b < 0 || b >= nb || !(w > 0)) return; if (acc[b] === 0) touched.push(b); acc[b] += w; };
@@ -813,8 +869,16 @@ function vertexData(plan, S, M) {
     pos[v * 3] = x; pos[v * 3 + 1] = y; pos[v * 3 + 2] = z;
     const df = fieldL(x, y, z, Ls, M.ng);
     // the normal of the exact surface, not of the region's offset one: where a finer region (mouth, head, hands) overlaps its parent both shade alike (no ring)
+    let nx = 0, ny = 1, nz = 0;
     { const gx = fieldL(x + e, y, z, Ls, M.ng) - df, gy = fieldL(x, y + e, z, Ls, M.ng) - df, gz = fieldL(x, y, z + e, Ls, M.ng) - df, gl = Math.hypot(gx, gy, gz) || 1;
-      nor[v * 3] = gx / gl; nor[v * 3 + 1] = gy / gl; nor[v * 3 + 2] = gz / gl; }
+      nx = gx / gl; ny = gy / gl; nz = gz / gl;
+      nor[v * 3] = nx; nor[v * 3 + 1] = ny; nor[v * 3 + 2] = nz; }
+    // baked SDF ambient occlusion: 3 taps along the normal darken eye sockets, nostrils, collar creases, armpits, waist and fingers
+    { const d1 = fieldL(x + nx * 0.008, y + ny * 0.008, z + nz * 0.008, Ls, M.ng);
+      const d2 = fieldL(x + nx * 0.024, y + ny * 0.024, z + nz * 0.024, Ls, M.ng);
+      const d3 = fieldL(x + nx * 0.055, y + ny * 0.055, z + nz * 0.055, Ls, M.ng);
+      const occ = Math.max(0, (0.008 - d1) / 0.008) * 0.45 + Math.max(0, (0.024 - d2) / 0.024) * 0.35 + Math.max(0, (0.055 - d3) / 0.055) * 0.28;
+      ao[v] = clamp(1 - occ * 0.78, 0.28, 1); }
     // weights + layers
     let dmin = Infinity; const ds = [];
     for (const P of Ls.a) { if (x < P.x0 || x > P.x1 || y < P.y0 || y > P.y1 || z < P.z0 || z > P.z1) { ds.push(null); continue; } const d = primD(P, x, y, z); ds.push(d); if (d < dmin) dmin = d; }
@@ -854,7 +918,7 @@ function vertexData(plan, S, M) {
     }
     col.set([tc.r, tc.g, tc.b], v * 3); mat.set([r, m, em, wt], v * 4); det.set([d0, d1, d2, d3], v * 4);
   }
-  return { pos, nor, col, mat, det, si, sw };
+  return { pos, nor, col, mat, det, ao, si, sw };
 }
 
 function makeGeometry(plan, S) {
@@ -864,26 +928,27 @@ function makeGeometry(plan, S) {
   // props (eyes, lids, teeth, tongue, seaweed): rigid on their bone
   const pn = plan.props.reduce((s, p) => s + p.geo.attributes.position.count, 0), base = D.pos.length / 3, tot = base + pn;
   const A = (src, k, T = Float32Array) => { const a = new T(tot * k); a.set(src); return a; };
-  const pos = A(D.pos, 3), nor = A(D.nor, 3), col = A(D.col, 3), mat = A(D.mat, 4), det = A(D.det, 4), si = A(D.si, 4, Uint16Array), sw = A(D.sw, 4);
+  const pos = A(D.pos, 3), nor = A(D.nor, 3), col = A(D.col, 3), mat = A(D.mat, 4), det = A(D.det, 4), ao = A(D.ao, 1), si = A(D.si, 4, Uint16Array), sw = A(D.sw, 4);
   let o = base; const idx = M.idx.slice();
   for (const p of plan.props) {
     const G = p.geo; if (!G.attributes.normal) G.computeVertexNormals();
-    const P = G.attributes.position, N = G.attributes.normal, Cc = G.attributes.color;
+    const P = G.attributes.position, N = G.attributes.normal, Cc = G.attributes.color, pao = p.ao ?? 1;
     for (let i = 0; i < P.count; i++) {
       const v = o + i; pos.set([P.getX(i), P.getY(i), P.getZ(i)], v * 3); nor.set([N.getX(i), N.getY(i), N.getZ(i)], v * 3);
-      col.set(Cc ? [Cc.getX(i), Cc.getY(i), Cc.getZ(i)] : [0.5, 0.5, 0.5], v * 3); mat.set(p.mat, v * 4); det.set([0.3, 0, 0, 0], v * 4); si[v * 4] = p.bone; sw[v * 4] = 1;
+      col.set(Cc ? [Cc.getX(i), Cc.getY(i), Cc.getZ(i)] : [0.5, 0.5, 0.5], v * 3); mat.set(p.mat, v * 4); det.set([0.12, 0, 0, 0], v * 4); ao[v] = pao; si[v * 4] = p.bone; sw[v * 4] = 1;
     }
     if (G.index) for (let i = 0; i < G.index.count; i++) idx.push(o + G.index.getX(i)); else for (let i = 0; i < P.count; i++) idx.push(o + i);
     o += P.count;
   }
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.setAttribute('aMat', new THREE.BufferAttribute(mat, 4)); g.setAttribute('aDet', new THREE.BufferAttribute(det, 4));
+  g.setAttribute('aAO', new THREE.BufferAttribute(ao, 1));
   g.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
   g.setIndex(tot > 65535 ? new THREE.BufferAttribute(new Uint32Array(idx), 1) : new THREE.BufferAttribute(new Uint16Array(idx), 1));
   return g;
 }
 
-// ---- material: one physically based material; colour, roughness, metal, glow and wetness per vertex; tiling micro-detail by triplanar bump -------------
+// ---- material: one physically based material; colour, roughness, metal, glow, wetness & SDF AO per vertex; skin SSS + vertical hair sheen + triplanar micro-detail -------------
 let DETAIL = null;
 function detailTexture() {
   if (DETAIL) return DETAIL;
@@ -893,11 +958,13 @@ function detailTexture() {
   };
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
     const u = x / N, v = y / N, i = (x + y * N) * 4;
-    const pores = 0.55 + 0.35 * pn(u, v, 16) - 0.45 * Math.pow(pn(u, v, 64), 6) * 3 + 0.12 * pn(u, v, 128);
-    const tu = u * 24, tv = v * 24, warp = ((Math.floor(tu) + Math.floor(tv)) & 1) ? Math.sin(Math.PI * (tv % 1)) : Math.sin(Math.PI * (tu % 1));
+    const pores = 0.52 + 0.2 * pn(u, v, 16) - 0.16 * Math.pow(pn(u, v, 64), 5) * 2.2 + 0.08 * pn(u, v, 128);
+    const tu = u * 28, tv = v * 28, warp = ((Math.floor(tu) + Math.floor(tv)) & 1) ? Math.sin(Math.PI * (tv % 1)) : Math.sin(Math.PI * (tu % 1));
     const weave = 0.3 + 0.55 * warp + 0.15 * pn(u, v, 32);
-    const grain = 1 - Math.abs(pn(u, v, 24) * 2 - 1) * 0.7 - 0.2 * pn(u, v, 64);
-    const strands = 0.3 + 0.5 * pn(u * 0.125, v, 64) + 0.2 * pn(u, v * 0.125, 32);
+    const grain = 1 - Math.abs(pn(u, v, 24) * 2 - 1) * 0.65 - 0.18 * pn(u, v, 64);
+    // vertical flowing strands along Y (high frequency across u, long smooth streaks along v)
+    const wave = 0.015 * Math.sin(v * Math.PI * 4);
+    const strands = 0.24 + 0.52 * pn((u + wave + 1) % 1, v * 0.125, 64) + 0.24 * pn((u - wave + 1) % 1, v * 0.25, 32);
     data[i] = clamp(pores, 0, 1) * 255; data[i + 1] = clamp(weave, 0, 1) * 255; data[i + 2] = clamp(grain, 0, 1) * 255; data[i + 3] = clamp(strands, 0, 1) * 255;
   }
   DETAIL = new THREE.DataTexture(data, N, N, THREE.RGBAFormat); DETAIL.wrapS = DETAIL.wrapT = THREE.RepeatWrapping; DETAIL.magFilter = THREE.LinearFilter;
@@ -905,24 +972,25 @@ function detailTexture() {
   return DETAIL;
 }
 export function figureMaterial(o = {}) {
-  const m = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 1, metalness: 1, clearcoat: 0.0001, clearcoatRoughness: 0.12, sheen: o.sheen ?? 0.25, sheenRoughness: 0.6, sheenColor: new THREE.Color(0.35, 0.3, 0.28) });
+  const m = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 1, metalness: 1, clearcoat: 0.0001, clearcoatRoughness: 0.12, sheen: o.sheen ?? 0.28, sheenRoughness: 0.58, sheenColor: new THREE.Color(0.35, 0.3, 0.28) });
   const tex = detailTexture();
   m.onBeforeCompile = sh => {
-    sh.uniforms.uDet = { value: tex }; sh.uniforms.uBump = { value: o.bump ?? 0.8 }; sh.uniforms.uTexScale = { value: o.texScale ?? 20 };
-    sh.vertexShader = 'attribute vec4 aMat; attribute vec4 aDet; varying vec4 vMat; varying vec4 vDet; varying vec3 vTri; varying vec3 vTriN; uniform float uTexScale;\n' + sh.vertexShader
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMat = aMat; vDet = aDet; vTri = position * uTexScale; vTriN = normal;');
-    sh.fragmentShader = 'varying vec4 vMat; varying vec4 vDet; varying vec3 vTri; varying vec3 vTriN; uniform sampler2D uDet; uniform float uBump; float fH;\n' +
-      'vec4 figTri(vec3 p, vec3 n){ vec3 w = pow(abs(n), vec3(4.0)); w /= (w.x + w.y + w.z + 1e-5); return texture2D(uDet, p.yz) * w.x + texture2D(uDet, p.zx) * w.y + texture2D(uDet, p.xy) * w.z; }\n' +
+    sh.uniforms.uDet = { value: tex }; sh.uniforms.uBump = { value: o.bump ?? 0.72 }; sh.uniforms.uTexScale = { value: o.texScale ?? 20 };
+    sh.vertexShader = 'attribute vec4 aMat; attribute vec4 aDet; attribute float aAO; varying vec4 vMat; varying vec4 vDet; varying float vAO; varying vec3 vTri; varying vec3 vTriN; uniform float uTexScale;\n' + sh.vertexShader
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMat = aMat; vDet = aDet; vAO = aAO; vTri = position * uTexScale; vTriN = normal;');
+    sh.fragmentShader = 'varying vec4 vMat; varying vec4 vDet; varying float vAO; varying vec3 vTri; varying vec3 vTriN; uniform sampler2D uDet; uniform float uBump; float fH;\n' +
+      'vec4 figTri(vec3 p, vec3 n){ vec3 w = pow(abs(n), vec3(4.0)); w /= (w.x + w.y + w.z + 1e-5); return texture2D(uDet, vec2(p.z, p.y)) * w.x + texture2D(uDet, p.xz) * w.y + texture2D(uDet, p.xy) * w.z; }\n' +
       'vec3 figBump(vec3 sp, vec3 sn, vec2 dh, float fd){ vec3 sx = normalize(dFdx(sp)), sy = normalize(dFdy(sp)); vec3 r1 = cross(sy, sn), r2 = cross(sn, sx); float det = dot(sx, r1) * fd; vec3 g = sign(det) * (dh.x * r1 + dh.y * r2); return normalize(abs(det) * sn - g); }\n' +
       sh.fragmentShader
-        .replace('#include <color_fragment>', '#include <color_fragment>\nvec3 tN = normalize(vTriN); fH = dot(figTri(vTri, tN), vDet); float fHx = dot(figTri(vTri + dFdx(vTri), tN), vDet), fHy = dot(figTri(vTri + dFdy(vTri), tN), vDet);\nfloat fFade = clamp(1.0 - length(fwidth(vTri)) * 4.0, 0.0, 1.0); diffuseColor.rgb *= 1.0 + (fH - 0.5) * 0.14 * (0.4 + 0.6 * fFade);')
-        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(vMat.x * (0.8 + 0.4 * fH), 0.04, 1.0);')
+        .replace('#include <color_fragment>', '#include <color_fragment>\nvec3 tN = normalize(vTriN); fH = dot(figTri(vTri, tN), vDet); float fHx = dot(figTri(vTri + dFdx(vTri), tN), vDet), fHy = dot(figTri(vTri + dFdy(vTri), tN), vDet);\nfloat fFade = clamp(1.0 - length(fwidth(vTri)) * 4.0, 0.0, 1.0); float fSkinMask = smoothstep(0.08, 0.35, vDet.x) * (1.0 - vMat.y); diffuseColor.rgb *= 1.0 + (fH - 0.5) * mix(0.14, 0.05, fSkinMask) * (0.4 + 0.6 * fFade);')
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(vMat.x * mix(0.84 + 0.34 * fH, 0.94 + 0.14 * fH, fSkinMask), 0.03, 1.0);')
         .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = vMat.y;')
-        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = figBump(-vViewPosition, normal, vec2(fHx - fH, fHy - fH) * uBump * fFade * (1.0 - vMat.y * 0.7), faceDirection);')
+        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = figBump(-vViewPosition, normal, vec2(fHx - fH, fHy - fH) * uBump * mix(1.0, 0.28, fSkinMask) * fFade * (1.0 - vMat.y * 0.7), faceDirection);')
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vMat.z;')
-        .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n#ifdef USE_CLEARCOAT\nmaterial.clearcoat = vMat.w;\n#endif\n#ifdef USE_SHEEN\nmaterial.sheenColor *= (vDet.y + vDet.w);\n#endif');
+        .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n#ifdef USE_CLEARCOAT\nmaterial.clearcoat = vMat.w;\nmaterial.clearcoatRoughness = mix(0.24, 0.025, smoothstep(0.6, 0.95, vMat.w));\n#endif\n#ifdef USE_SHEEN\nmaterial.sheenColor *= (vDet.y * 0.85 + vDet.w * 1.15);\n#endif')
+        .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n{\n  float fAo = clamp(vAO, 0.25, 1.0);\n  reflectedLight.indirectDiffuse *= fAo;\n  reflectedLight.indirectSpecular *= mix(1.0, fAo, 0.65);\n  reflectedLight.directDiffuse *= mix(1.0, fAo, 0.3);\n  if (fSkinMask > 0.01) {\n    float ndv = clamp(dot(normal, geometryViewDir), 0.0, 1.0);\n    float rim = pow(1.0 - ndv, 3.0);\n    float dirL = dot(reflectedLight.directDiffuse, vec3(0.2126, 0.7152, 0.0722));\n    vec3 sssCol = vec3(0.92, 0.32, 0.16) * (diffuseColor.rgb * 0.85 + vec3(0.06, 0.018, 0.01));\n    float termBand = smoothstep(0.0, 0.42, dirL) * (1.0 - smoothstep(0.32, 1.15, dirL));\n    reflectedLight.directDiffuse += sssCol * (termBand * 0.3 + rim * (0.14 * dirL + 0.055)) * fSkinMask * fAo;\n    reflectedLight.indirectDiffuse *= mix(vec3(1.0), vec3(1.05, 0.97, 0.94), fSkinMask * 0.45);\n  }\n  float fHairMask = smoothstep(0.2, 0.7, vDet.w);\n  if (fHairMask > 0.01) {\n    float ndv = clamp(dot(normal, geometryViewDir), 0.0, 1.0);\n    float kSpec = pow(clamp(1.0 - abs(ndv - 0.55) * 2.1, 0.0, 1.0), 4.5);\n    reflectedLight.directSpecular += (diffuseColor.rgb * 0.5 + vec3(0.1)) * kSpec * 0.22 * fHairMask * fAo;\n  }\n}');
   };
-  m.customProgramCacheKey = () => 'lens-figure-1';
+  m.customProgramCacheKey = () => 'lens-figure-2';
   return m;
 }
 

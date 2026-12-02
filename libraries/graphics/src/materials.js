@@ -246,18 +246,20 @@ void surf(vec2 uv, out vec3 A, out float H, out float R, out float M, out vec3 E
   float f1 = ridged(uv, 6., 5); vec4 c = cell(uv * 18., vec2(18.));
   float cry = smoothstep(0.75, 0.95, f1) + 0.4 * smoothstep(0.08, 0.0, c.y - c.x);
   A = mix(uC2, uC1, 0.5 + 0.5 * clamp(cry, 0., 1.)); H = 0.4 + 0.4 * cry; R = 0.55 - 0.2 * cry;
-#elif KIND == 22 // snow: soft drifts, blue in the hollows, sparkle grains
-  float b = fb(uv, 3., 5), g = h21(floor(uv * uRes));
-  H = 0.4 + 0.45 * b; A = mix(uC2, uC1, smoothstep(0.25, 0.7, H)); float sp = step(0.985, g);
-  R = 0.75 - sp * 0.5;
+#elif KIND == 22 // snow: soft wind-sculpted drifts, cool blue hollows, sunlit crystal sparkle grains
+  float b = fb(uv, 3., 5), dr = fbm(uv, vec2(2., 7.), 4), g = h21(floor(uv * uRes)), g2 = h21(floor(uv * uRes * 0.5) + 19.3);
+  H = 0.35 + 0.4 * b + 0.2 * dr;
+  A = mix(uC2, uC1, smoothstep(0.2, 0.72, H)) * (0.96 + 0.06 * dr);
+  float sp = max(step(0.988, g), step(0.992, g2) * 0.7);
+  R = 0.68 - sp * 0.58;
 #elif KIND == 23 // mud: lumps, wet hollows with standing water
   float b = fb(uv, 4., 6), f = fb(uv, 30., 3);
   H = 0.35 + 0.45 * b + 0.1 * f; float wet = smoothstep(0.5, 0.35, H);
   A = mix(uC1, uC2, wet * 0.8 + 0.2 * f) * (0.85 + 0.2 * fb(uv, 8., 3)); R = mix(0.9, 0.18, wet);
-#elif KIND == 24 // skin: pores, mottling, faint redness
-  vec4 c = cell(uv * 60., vec2(60.)); float pore = smoothstep(0.18, 0.05, c.x);
-  float m = fb(uv, 4., 4), red = smoothstep(0.55, 0.8, fb(uv + 0.6, 3., 4));
-  A = mix(uC1, uC2, red * 0.35) * (0.95 + 0.08 * m) * (1. - pore * 0.12); H = 0.55 - pore * 0.3 + 0.1 * fb(uv, 40., 3); R = 0.5 + 0.12 * m + pore * 0.15;
+#elif KIND == 24 // skin: fine pores, subtle sub-dermal warmth, natural roughness
+  vec4 c = cell(uv * 72., vec2(72.)); float pore = smoothstep(0.16, 0.05, c.x);
+  float m = fb(uv, 4., 4), red = smoothstep(0.48, 0.82, fb(uv + 0.6, 3., 4));
+  A = mix(uC1, uC2, red * 0.26) * (0.96 + 0.06 * m) * (1. - pore * 0.06); H = 0.54 - pore * 0.16 + 0.08 * fb(uv, 40., 3); R = 0.58 + 0.12 * m + pore * 0.08;
 #elif KIND == 25 // emissive panel: dark housings with light cells, some off, a few flickering-dim
   vec2 p = uv * vec2(4., 4.); vec2 i = floor(p), f = fract(p);
   float on = step(0.25, h21(i + 2.)), dim = 0.5 + 0.5 * h21(i + 8.);
@@ -317,7 +319,8 @@ void main(){
     float s = uNS * uRes / 128.;
     float dx = (h(vec2(1, 0)) - h(vec2(-1, 0))) * 0.75 + (h(vec2(2, 0)) - h(vec2(-2, 0))) * 0.125;
     float dy = (h(vec2(0, 1)) - h(vec2(0, -1))) * 0.75 + (h(vec2(0, 2)) - h(vec2(0, -2))) * 0.125;
-    gl_FragColor = vec4(normalize(vec3(-dx * s, -dy * s, 1.)) * 0.5 + 0.5, 1.); return;
+    // pack height in alpha so Parallax Occlusion Mapping (POM) needs zero extra textures
+    gl_FragColor = vec4(normalize(vec3(-dx * s, -dy * s, 1.)) * 0.5 + 0.5, clamp(h(vec2(0.)), 0., 1.)); return;
   }
   vec4 c = texture2D(uH, vUv); float o = 0.; float r = uRes / 128.;
   for (int i = 0; i < 12; i++) { float a = float(i) * 2.39996; float rad = r * (1.5 + float(i) * 0.9); o += max(0., h(vec2(cos(a), sin(a)) * rad) - c.r); }
@@ -349,9 +352,38 @@ varying vec3 vLgM0, vLgM1, vLgM2;
 uniform vec4 uLgA;   // dirt, soot, grime, variation
 uniform vec4 uLgB;   // edgeWear, groundY, panels (m), rivets
 uniform vec3 uLgWl, uLgWg; // local and global weather: wet, snow, frost
-uniform float uLgSize, uLgNS;
+uniform float uLgSize, uLgNS, uLgPom;
 #ifdef LG_TRI
 uniform sampler2D lgAlb, lgNrm, lgOrm, lgEmi;
+#endif
+#ifdef LG_POM
+vec2 lgPomUv(vec2 uv, vec3 viewDirW, vec3 nW, sampler2D hTex) {
+  vec3 dp1 = dFdx(vLgW), dp2 = dFdy(vLgW);
+  vec2 duv1 = dFdx(uv), duv2 = dFdy(uv);
+  vec3 dp2perp = cross(dp2, nW), dp1perp = cross(nW, dp1);
+  vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+  vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+  float invMax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-8);
+  vec3 V = normalize(vec3(dot(viewDirW, T * invMax), dot(viewDirW, B * invMax), max(abs(dot(viewDirW, nW)), 0.18)));
+  float distFade = 1.0 - smoothstep(12.0, 42.0, length(cameraPosition - vLgW));
+  float depth = uLgPom * distFade;
+  if (depth < 0.0005) return uv;
+  const int STEPS = 8;
+  float layerD = 1.0 / float(STEPS), curD = 0.0;
+  vec2 deltaUv = (V.xy / V.z) * depth / float(STEPS);
+  vec2 curUv = uv;
+  float h = 1.0 - texture2D(hTex, curUv).a;
+  for (int i = 0; i < STEPS; i++) {
+    if (curD >= h) break;
+    curUv -= deltaUv;
+    h = 1.0 - texture2D(hTex, curUv).a;
+    curD += layerD;
+  }
+  vec2 prevUv = curUv + deltaUv;
+  float afterD = h - curD, beforeD = (1.0 - texture2D(hTex, prevUv).a) - (curD - layerD);
+  float w = clamp(afterD / (afterD - beforeD + 1e-5), 0.0, 1.0);
+  return mix(curUv, prevUv, w);
+}
 #endif
 float lgH3(vec3 p){ p = fract(p * 0.3183099 + .1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float lgN3(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3. - 2. * f);
@@ -531,15 +563,19 @@ export function createMaterials(opts = {}) {
     const q = { ...DEF, ...p };
     const size = (lib ? lib[3] : 1) * (p.scale ?? 1);
     const rep = mapping === 'meters' ? [1 / size, 1 / size] : (p.repeat ? (Array.isArray(p.repeat) ? p.repeat : [p.repeat, p.repeat]) : [p.scale ?? 1, p.scale ?? 1]);
+    const POM_KINDS = new Set([2, 4, 6, 17, 22, 23, 26, 27]);
+    const pomAmt = !tri && !(o.pixel || p.pixel) && mat.normalMap
+      ? (typeof p.parallax === 'number' ? p.parallax : (p.parallax === false ? 0 : (lib && POM_KINDS.has(lib[0]) ? 0.024 : 0)))
+      : 0;
     const u = {
       uLgA: { value: new THREE.Vector4(q.dirt, q.soot, q.grime, (o.pixel || p.pixel) ? 0 : q.variation) },
       uLgB: { value: new THREE.Vector4(q.edgeWear, q.groundY, q.panels || 1, q.rivets ? 1 : 0) },
       uLgWl: { value: new THREE.Vector3(p.weather?.wet || 0, p.weather?.snow || 0, p.weather?.frost || 0) }, uLgWg: globalWeather,
-      uLgRepeat: { value: new THREE.Vector2(rep[0], rep[1]) }, uLgSize: { value: size }, uLgNS: { value: p.normalScale ?? 1 },
+      uLgRepeat: { value: new THREE.Vector2(rep[0], rep[1]) }, uLgSize: { value: size }, uLgNS: { value: p.normalScale ?? 1 }, uLgPom: { value: pomAmt },
       lgAlb: { value: tri ? tex.map : null }, lgNrm: { value: tri ? tex.normalMap : null }, lgOrm: { value: tri ? tex.ormMap : null }, lgEmi: { value: tri ? tex.emissiveMap : null },
     };
     const anti = !!(lib && lib[5].includes('a') && !(o.pixel || p.pixel));
-    mat.defines = { ...(mat.defines || {}), ...(tri ? { LG_TRI: '' } : {}), ...(mapping === 'object' && tri ? { LG_OBJ: '' } : {}), ...(q.panels ? { LG_PANELS: '' } : {}), ...(anti ? { LG_ANTI: '' } : {}) };
+    mat.defines = { ...(mat.defines || {}), ...(tri ? { LG_TRI: '' } : {}), ...(mapping === 'object' && tri ? { LG_OBJ: '' } : {}), ...(q.panels ? { LG_PANELS: '' } : {}), ...(anti ? { LG_ANTI: '' } : {}), ...(pomAmt > 0 ? { LG_POM: '' } : {}) };
     const prev = mat.onBeforeCompile;
     mat.onBeforeCompile = (sh, r) => {
       if (prev && prev !== mat.onBeforeCompile) prev(sh, r);
@@ -548,19 +584,28 @@ export function createMaterials(opts = {}) {
         .replace('#include <skinning_vertex>', '#include <skinning_vertex>\n' + LIVE_VERT)
         .replace('#include <uv_vertex>', '#include <uv_vertex>\n' + UV_SCALE);
       let f = LIVE_FRAG_PARS + sh.fragmentShader;
+      const pomChunk = pomAmt > 0 ? '#if defined(LG_POM) && defined(USE_NORMALMAP)\nvec2 lgPomOff = lgPomUv(vNormalMapUv, normalize(cameraPosition - vLgW), normalize(vLgN), normalMap) - vNormalMapUv;\n#endif\n' : '';
       if (tri) {
         f = f.replace('#include <map_fragment>', TRI_PREP + TRI_MAP)
           .replace('#include <roughnessmap_fragment>', TRI_ROUGH).replace('#include <metalnessmap_fragment>', TRI_METAL)
           .replace('#include <normal_fragment_maps>', TRI_NORMAL);
-      } else if (anti) {
-        f = f.replace('#include <map_fragment>', '#ifdef USE_MAP\n diffuseColor *= lgTex(map, vMapUv);\n#endif');
+      } else {
+        if (pomAmt > 0) {
+          f = f.replace('#include <map_fragment>', pomChunk + (anti
+            ? '#ifdef USE_MAP\n diffuseColor *= lgTex(map, vMapUv + lgPomOff);\n#endif'
+            : '#ifdef USE_MAP\n diffuseColor *= texture2D(map, vMapUv + lgPomOff);\n#endif'))
+            .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = roughness;\n#ifdef USE_ROUGHNESSMAP\n roughnessFactor *= texture2D(roughnessMap, vRoughnessMapUv + lgPomOff).g;\n#endif')
+            .replace('#include <normal_fragment_maps>', THREE.ShaderChunk.normal_fragment_maps.replaceAll('vNormalMapUv', '(vNormalMapUv + lgPomOff)'));
+        } else if (anti) {
+          f = f.replace('#include <map_fragment>', '#ifdef USE_MAP\n diffuseColor *= lgTex(map, vMapUv);\n#endif');
+        }
       }
       f = f.replace('void main() {', 'float lgAoOut = 1.0;\nvoid main() {')
         .replace('#include <emissivemap_fragment>', () => (tri && tex.emissiveMap ? TRI_EMIT : '#include <emissivemap_fragment>') + '\n' + LIVE_FRAG)
         .replace('#include <aomap_fragment>', tri ? '#include <aomap_fragment>\n reflectedLight.indirectDiffuse *= lgAoOut; reflectedLight.indirectSpecular *= mix(1., lgAoOut, 0.6);' : '#include <aomap_fragment>');
       sh.fragmentShader = f;
     };
-    const ck = `lg|${tri ? mapping : 'uv'}|${q.panels ? 1 : 0}|${anti ? 1 : 0}|${tex && tex.emissiveMap ? 1 : 0}`;
+    const ck = `lg|${tri ? mapping : 'uv'}|${q.panels ? 1 : 0}|${anti ? 1 : 0}|${pomAmt > 0 ? 1 : 0}|${tex && tex.emissiveMap ? 1 : 0}`;
     const prevKey = mat.customProgramCacheKey && mat.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey ? mat.customProgramCacheKey.bind(mat) : () => '';
     mat.customProgramCacheKey = () => prevKey() + ck;
     mat.userData.lens = { uniforms: u, opts: p };

@@ -17,10 +17,12 @@
  * stars (true), nebula (true), shootingStars (true), moonPhase (0..1: 0 new, 0.5 full, 0.5), nightLight (how readable the night is: 1; 0 physically dark,
  * 2 a bright game night), fog (true: scene.fog = FogExp2 in the horizon's colour), fogDensity (0.00018), radius (4000),
  * shadows (true: the key light casts shadows; set shadowTarget to the object the camera follows so the shadow box moves with it), shadowSize (120),
+ * csm (false, or { camera, cascades: 3, maxFar: 220, shadowMapSize: 2048 } to upgrade the sun to Cascaded Shadow Maps for crisp close + far shadows),
  * envMap (true: scene.environment from this sky, refreshed when the sun or the clouds move enough, one cube face a frame so it never stalls a frame).
  * Quality: registers the knob 'shadows' (map 2048 -> 512, reach 1 -> 0.5) with settings.js createQuality.
  * Returned: { dome, sunLight (the key light: sun or moon), hemiLight, sunDirection, moonDirection, lightDirection (where the key light comes from now: use it for
  *   speculars and glints), moonLight (0..1 how much the moon lights now), fogColor, time, setTime(h), setMoonPhase(p), setNightLight(v), setClouds(c),
+ *   setEnvHDR(pmremTexture) (override scene.environment with a real HDRI while keeping dynamic sun/fog), setupMaterial(mat) (wire a material to CSM if enabled),
  *   update(dt, camera), isNight(), envScene (add a mesh to have it in the env map), refreshEnv(force | 'now'), dispose() }.
  */
 import * as THREE from 'three';
@@ -56,23 +58,35 @@ float noise(vec3 x) {
 }
 float fbm(vec3 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * noise(p); p *= 2.03; a *= 0.5; } return s; }
 
-// single scattering along the view ray through a thin atmosphere (Rayleigh + Mie), a few samples: cheap, and right in hue at noon and dusk
-const vec3 BR = vec3(5.8e-3, 13.5e-3, 33.1e-3);
-const float BM = 21e-3;
+// single scattering along the view ray through a thin atmosphere (Rayleigh + Mie): azure zenith, smooth warm/alpine horizon without clipping white
+const vec3 BR = vec3(5.5e-3, 13.0e-3, 31.8e-3);
+const float BM = 14e-3;
 vec3 atmosphere(vec3 d, vec3 s) {
   float mu = dot(d, s);
   float pr = 3.0 / (16.0 * 3.14159) * (1.0 + mu * mu);
-  float g = 0.76; float pm = 3.0 / (8.0 * 3.14159) * ((1.0 - g*g) * (1.0 + mu*mu)) / ((2.0 + g*g) * pow(1.0 + g*g - 2.0*g*mu, 1.5));
-  float up = max(d.y, 0.0) + 0.02;
-  float odR = 8.0 / up; float odM = 1.2 / up;                // optical depth of the view ray
-  float sunUp = max(s.y, -0.1) + 0.12 + 0.45 * max(d.y, 0.0); // light seen higher up was scattered higher, where the sun's path through the air is short: the zenith stays blue at sunset
-  float sR = 8.0 / sunUp; float sM = 1.2 / sunUp;            // and of the sun's light reaching it
-  vec3 ext = exp(-(BR * sR + BM * sM) * 2.0);                // what is left of sunlight: green and blue die first, so a low sun is orange then red
+  float g = 0.78; float pm = 3.0 / (8.0 * 3.14159) * ((1.0 - g*g) * (1.0 + mu*mu)) / ((2.0 + g*g) * pow(1.0 + g*g - 2.0*g*mu, 1.5));
+  float up = max(d.y, 0.0) + 0.045;
+  float odR = 7.4 / up; float odM = 1.05 / up;                 // optical depth of the view ray (smooth horizon roll-off)
+  float sunUp = max(s.y, -0.1) + 0.14 + 0.48 * max(d.y, 0.0); // light seen higher up was scattered higher: zenith stays deep blue at sunset
+  float sR = 7.4 / sunUp; float sM = 1.05 / sunUp;
+  vec3 ext = exp(-(BR * sR + BM * sM) * 1.9);
   vec3 inR = BR * pr * odR; vec3 inM = vec3(BM) * pm * odM;
-  vec3 col = (inR + inM) * ext * 22.0 * (1.0 - exp(-(BR * odR + BM * odM)));
-  col *= smoothstep(-0.32, -0.06, s.y);                       // twilight ends (sun 18 degrees down): no afterglow left at the horizon all night
-  col += vec3(0.002, 0.003, 0.007) * (1.0 - smoothstep(-0.2, 0.15, s.y)); // the night's own faint blue
+  vec3 col = (inR + inM) * ext * 19.5 * (1.0 - exp(-(BR * odR + BM * odM)));
+  // subtle crisp sky lift near zenith by day so noon sky feels airy & photographic rather than navy
+  float dayF = smoothstep(0.0, 0.45, s.y);
+  col += vec3(0.03, 0.075, 0.145) * dayF * (0.25 + 0.75 * smoothstep(0.0, 0.75, max(d.y, 0.0)));
+  col *= smoothstep(-0.32, -0.06, s.y);
+  col += vec3(0.002, 0.003, 0.007) * (1.0 - smoothstep(-0.2, 0.15, s.y));
   return col;
+}
+float cloudDensity(vec2 uv, float cover, float t) {
+  vec2 w = uv * 1.15 + vec2(t * 0.0035, t * 0.0018);
+  float base = fbm(vec3(w, t * 0.008));
+  float billow = fbm(vec3(uv * 2.6 - vec2(t * 0.0055, -t * 0.001), 3.7));
+  float detail = noise(vec3(uv * 6.2 + vec2(t * 0.009, 0.0), 7.2));
+  float raw = base * 0.68 + billow * 0.28 + detail * 0.08;
+  float thr = 1.0 - cover * 0.85;
+  return smoothstep(thr, thr + 0.34, raw);
 }
 
 void main() {
@@ -124,18 +138,34 @@ void main() {
   // the moonlit sky: the same scattering as the day, from the moon and very faint (blue, brightest low and toward the moon)
   if (uMoonSky > 0.0) col += atmosphere(vec3(d.x, max(d.y, -0.05), d.z), normalize(uMoon)) * uMoonSky;
 
-  // two cloud layers, projected on a dome above: drift with time, lit by the sun's colour, dark at night
+  // volumetric-lit cumulus layer + high wispy cirrus: 3-tap sun-direction optical depth gives bright lit tops, cool sky-shadowed bases & silver linings
   if (uCloud > 0.0 && d.y > 0.0) {
-    vec2 uv = d.xz / (d.y + 0.08);
-    float c1 = fbm(vec3(uv * 1.3 + vec2(uTime * 0.004, uTime * 0.002), uTime * 0.01));
-    float c2 = fbm(vec3(uv * 3.1 - vec2(uTime * 0.007, 0.0), 4.0));
-    float cover = smoothstep(1.0 - uCloud, 1.0 - uCloud + 0.35, c1 * 0.75 + c2 * 0.35);
-    float edge = smoothstep(0.0, 0.25, d.y);
-    vec3 lit = mix(vec3(1.0, 0.62, 0.42), vec3(1.0), smoothstep(0.0, 0.35, s.y)) * (0.35 + 0.75 * day);
-    lit = mix(lit, vec3(0.5, 0.58, 0.78) * (0.35 + 0.65 * uMoonLit), dark);   // after twilight the clouds are lit by the moon (cool grey), not by a sunset
-    vec3 shade = mix(lit * 0.55, lit, smoothstep(0.3, 0.9, c2));
-    shade += vec3(1.0, 0.85, 0.7) * pow(max(mu, 0.0), 8.0) * 0.5 * day; // silver lining toward the sun
-    col = mix(col, shade * mix(0.04 + 0.12 * uMoonLit, 1.0, day), cover * edge * 0.95);
+    vec2 uv = d.xz / (d.y + 0.11);
+    float dens = cloudDensity(uv, uCloud, uTime);
+    float edge = smoothstep(0.0, 0.22, d.y);
+    if (dens > 0.002) {
+      vec2 sunStep = s.xz / (max(s.y, 0.12) + 0.35);
+      float occ = cloudDensity(uv + sunStep * 0.06, uCloud, uTime) * 0.55
+                + cloudDensity(uv + sunStep * 0.15, uCloud, uTime) * 0.35
+                + cloudDensity(uv + sunStep * 0.28, uCloud, uTime) * 0.25;
+      float trans = exp(-occ * 2.1);                                           // Beer-Lambert self-shadowing
+      float powder = 1.0 - exp(-dens * 3.8);                                   // bright fluffy edges
+      float hg = 0.25 + 0.75 * pow(max(mu, 0.0), 6.0) + 1.1 * pow(max(mu, 0.0), 32.0);
+      vec3 sunCol = mix(vec3(1.0, 0.56, 0.34), vec3(1.04, 1.01, 0.96), smoothstep(0.0, 0.35, s.y));
+      vec3 ambCol = mix(vec3(0.32, 0.38, 0.52), vec3(0.46, 0.58, 0.74), smoothstep(0.0, 0.4, s.y));
+      vec3 cDay = ambCol * (0.65 + 0.35 * (1.0 - dens * 0.45)) + sunCol * trans * (0.82 + 0.38 * powder) + sunCol * trans * hg * 0.35;
+      vec3 cNight = vec3(0.12, 0.16, 0.24) * (0.25 + 0.75 * uMoonLit);
+      vec3 cloudCol = mix(cNight, cDay, day);
+      // aerial perspective: distant low-horizon clouds blend smoothly into atmospheric haze
+      vec3 horiz = atmosphere(normalize(vec3(d.x, 0.04, d.z)), s);
+      cloudCol = mix(horiz, cloudCol, smoothstep(0.02, 0.28, d.y));
+      col = mix(col, cloudCol, dens * edge * 0.96);
+    }
+    // high-altitude wispy cirrus streaks
+    vec2 cuv = d.xz / (d.y + 0.22) * 0.65 + vec2(uTime * 0.0018, -uTime * 0.0009);
+    float cir = smoothstep(0.62, 0.86, fbm(vec3(cuv * vec2(1.0, 2.4), 11.3))) * uCloud * 0.32 * smoothstep(0.08, 0.45, d.y);
+    vec3 cirCol = mix(vec3(0.18, 0.22, 0.32) * (0.3 + 0.7 * uMoonLit), mix(vec3(1.0, 0.72, 0.52), vec3(0.96, 0.98, 1.0), smoothstep(0.0, 0.3, s.y)), day);
+    col = mix(col, cirCol, cir);
   }
 
   // below the horizon: the haze colour, so the dome never shows a seam under the sea
@@ -192,10 +222,33 @@ export function createSky(opts = {}) {
   if (o.shadows) {
     sunLight.castShadow = true;
     setShadow(2048, 1);
-    sunLight.shadow.bias = -0.0004; sunLight.shadow.normalBias = 0.6;
-    renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
+    sunLight.shadow.bias = -0.0003;
+    sunLight.shadow.normalBias = Math.min(0.18, Math.max(0.018, o.shadowSize * 0.0012)); // scaled to frustum: eliminates Peter-Panning detached shadows
+    sunLight.shadow.radius = 2.5;
+    renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     // what the quality manager (settings.js createQuality) may take: map size, then reach
     shadowKnob = registerKnob({ name: 'shadows', order: 30, levels: [[2048, 1], [2048, 0.75], [1024, 0.75], [1024, 0.55], [512, 0.5]], apply: (v) => setShadow(v[0], v[1]) });
+  }
+  // optional Cascaded Shadow Maps (csm: true or { camera, cascades: 3, maxFar: 220, shadowMapSize: 2048 })
+  let csm = null, csmReady = false;
+  const csmMats = [];
+  if (o.shadows && o.csm) {
+    const co = typeof o.csm === 'object' ? o.csm : {};
+    const csmCam = co.camera || o.camera;
+    if (csmCam) {
+      import('three/addons/csm/CSM.js').then(({ CSM }) => {
+        csm = new CSM({
+          maxFar: co.maxFar ?? 220, cascades: co.cascades ?? 3, mode: co.mode || 'practical',
+          parent: scene, shadowMapSize: co.shadowMapSize ?? 2048, lightDirection: new THREE.Vector3(0, -1, 0),
+          lightIntensity: sunLight.intensity, shadowBias: -0.00025, camera: csmCam,
+        });
+        csm.fade = true;
+        sunLight.visible = false; // CSM lights take over directional lighting + shadows
+        for (const m of csmMats) csm.setupMaterial(m);
+        api.csm = csm;
+        csmReady = true;
+      }).catch(() => {});
+    }
   }
   scene.add(sunLight, sunLight.target);
   const hemiLight = new THREE.HemisphereLight(0x9ec9ff, 0x3b4a2c, 0.6);
@@ -220,7 +273,8 @@ export function createSky(opts = {}) {
     renderer.xr.enabled = false; renderer.setRenderTarget(cubeRT, i); renderer.render(envScene, cubeCam.children[i]);
     renderer.xr.enabled = xr; renderer.setRenderTarget(prev, face, lvl);
   };
-  const envBlur = () => { envTarget = pmrem.fromCubemap(cubeRT.texture, envTarget); if (scene.environment !== envTarget.texture) scene.environment = envTarget.texture; };
+  let customEnv = null;
+  const envBlur = () => { envTarget = pmrem.fromCubemap(cubeRT.texture, envTarget); if (!customEnv && scene.environment !== envTarget.texture) scene.environment = envTarget.texture; };
   /** Ask for a new environment map: when the sun or clouds moved enough, or always with force = true; it is built over the next 7 frames. 'now' builds it at once. */
   function refreshEnv(force) {
     if (!pmrem) return;
@@ -286,9 +340,21 @@ export function createSky(opts = {}) {
         sunLight.target.position.copy(target.position);
         sunLight.position.copy(target.position).addScaledVector(lightDirection, shadowReach * 3);
       }
+      if (csm) {
+        csm.lightDirection.copy(lightDirection).negate();
+        for (const l of csm.lights) { l.color.copy(sunLight.color); l.intensity = sunLight.intensity / Math.max(1, csm.lights.length * 0.55); }
+        csm.update();
+      }
       envTick();
       if (meteors) meteors.update(dt, camera, api.isNight());
     },
+    /** Optional CSM instance (when created with { csm: true, camera }). */
+    csm: null,
+    /** Wire a material to Cascaded Shadow Maps when CSM is enabled (safe no-op otherwise). */
+    setupMaterial(mat) { if (!mat) return mat; if (csmReady && csm) csm.setupMaterial(mat); else csmMats.push(mat); return mat; },
+    /** Use an external HDRI environment texture (e.g. from assets.js loadHDRI) for reflections & IBL; pass null to return to the procedural sky PMREM. */
+    setEnvironment(tex) { customEnv = !!tex; if (tex) scene.environment = tex; else refreshEnv('now'); return api; },
+    setEnvHDR(tex) { return api.setEnvironment(tex); },
     /** The scene the environment map is rendered from (the dome): add a mesh here (a weather deck) to have it lit and reflected; refreshEnv(true) renders it again now. */
     envScene,
     refreshEnv,
@@ -298,7 +364,7 @@ export function createSky(opts = {}) {
     setMoonPhase(p) { uniforms.uMoonPhase.value = ((p % 1) + 1) % 1; return api.setTime(api.time); },
     /** How readable the night is: 1 default, 0 physically dark, 2 a bright game night. */
     setNightLight(v) { o.nightLight = Math.max(0, v); return api.setTime(api.time); },
-    dispose() { scene.remove(dome, sunLight, sunLight.target, hemiLight); dome.geometry.dispose(); mat.dispose(); if (envTarget) envTarget.dispose(); if (cubeRT) cubeRT.dispose(); if (pmrem) pmrem.dispose(); if (meteors) meteors.dispose(); if (shadowKnob) shadowKnob.off(); },
+    dispose() { if (csm) csm.dispose(); scene.remove(dome, sunLight, sunLight.target, hemiLight); dome.geometry.dispose(); mat.dispose(); if (envTarget) envTarget.dispose(); if (cubeRT) cubeRT.dispose(); if (pmrem) pmrem.dispose(); if (meteors) meteors.dispose(); if (shadowKnob) shadowKnob.off(); },
   };
 
   // shooting stars: a few streaks at a time, at random moments of the night, high in the sky
