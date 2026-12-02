@@ -1,27 +1,40 @@
 /**
- * lens-graphics/assets.js: hybrid CC0 real-world asset loader (Poly Haven HDRIs & photoscanned PBR materials, AmbientCG textures, rigged glTF characters + mocap packs) with automatic offline fallback to lens-graphics procedural parts, for three.js r160 and later.
+ * lens-graphics/assets.js: hybrid CC0 real-world asset loader (Poly Haven HDRIs, photoscanned PBR materials, and 522+ Megascans-grade 3D props;
+ * AmbientCG textures; bundled UE5-grade rigged .glb mannequins + 46-clip CC0 mocap library + studio glTF characters) with automatic offline fallback
+ * to lens-graphics procedural parts, for three.js r160 and later.
  *
- * Gives games real Blender / Unreal-level lighting (16-bit CC0 HDRIs), real photoscanned PBR textures (albedo, normal, roughness, AO, displacement), and
- * studio-rigged .glb characters without requiring API keys — while guaranteeing zero broken screens when offline by falling back seamlessly to sky.js,
- * materials.js, and figure.js.
+ * Gives games real Unreal / Blender-level lighting (16-bit CC0 HDRIs), real photoscanned PBR textures & 3D environment props (boulders, cliffs,
+ * fir trees, barrels, lanterns, crates), and studio-rigged .glb characters + mocap without API keys — while guaranteeing zero broken screens when
+ * offline by falling back seamlessly to sky.js, materials.js, and figure.js.
  *
- *   import { loadHDRI, loadPBR, loadCharacter } from 'lens-graphics/assets.js';
- *   const env = await loadHDRI('alpine_snow', { renderer, scene, sky });             // real 2K CC0 Poly Haven HDRI; keeps sky.js PMREM if offline
- *   const rockMat = await loadPBR('granite_rock', { renderer, materials, repeat: 4 });// real photoscanned PBR; falls back to materials.get('stone') if offline
- *   const heroBody = await loadCharacter('soldier', { scene, height: 1.8, heightAt });// real rigged .glb; falls back to sculpted figure.js if offline
+ *   import { loadHDRI, loadPBR, loadProp, scatterProps, loadCharacter, loadMocap } from 'lens-graphics/assets.js';
+ *   const env = await loadHDRI('alpine_snow', { renderer, scene, sky });                 // real 2K CC0 Poly Haven HDRI; keeps sky.js PMREM if offline
+ *   const rockMat = await loadPBR('granite_rock', { renderer, materials, repeat: 4 });   // real photoscanned PBR; falls back to materials.get('stone')
+ *   const boulder = await loadProp('boulder', { scene, position: [4, 0, -6], sky });     // real CC0 Poly Haven 3D photoscan; procedural fallback offline
+ *   const manny = await loadCharacter('ue5_manny', { scene, height: 1.82, heightAt });   // bundled UE5 mannequin + 46-clip CC0 mocap automatically attached
  *
  * Exports:
- *   HDRI_PRESETS, PBR_PRESETS, CHARACTER_PRESETS — curated CC0/MIT preset maps
+ *   HDRI_PRESETS, PBR_PRESETS, PROP_PRESETS, CHARACTER_PRESETS, MOCAP_URL
  *   loadHDRI(presetOrUrl, { renderer, scene?, sky?, resolution?: '1k'|'2k'|'4k', background?: false, timeout?: 6000 }) -> Promise<{ texture, envMap, fallback, dispose }>
- *   loadPBR(presetOrId, { renderer?, materials?, resolution?: '1k'|'2k', repeat?: 1, parallax?, fallback?: 'stone', timeout?: 6000 }) -> Promise<MeshStandardMaterial>
- *   loadCharacter(presetOrUrl, { scene?, height?, heightAt?, animations?, fallbackFigure?, timeout?: 8000, ...modelOpts }) -> Promise<Body>
+ *   loadPBR(presetOrId, { renderer?, materials?, resolution?: '1k'|'2k', repeat?: 1, fallback?: 'stone', timeout?: 6000 }) -> Promise<MeshStandardMaterial>
+ *   loadProp(presetOrId, { scene?, resolution?: '1k'|'2k', position?, rotation?, scale?, heightAt?, shadows?: true, sky?, materials?, timeout?: 9000 }) -> Promise<{ object, meshes, fallback, dispose }>
+ *   scatterProps(presetOrId, points, opts?) -> Promise<{ group, items, fallback, dispose }>
+ *   loadCharacter(presetOrUrl, { scene?, height?, heightAt?, mocap?: true, animations?, fallbackFigure?, timeout?: 9000, ...modelOpts }) -> Promise<Body>
+ *   loadMocap(body, url?: MOCAP_URL, opts?) -> Promise<string[]>
  *   searchPolyHaven(type?: 'textures'|'hdris'|'models', query?: '', limit?: 12) -> Promise<Array<{ id, name, categories, tags }>>
  *   searchAmbientCG(query?: '', limit?: 12) -> Promise<Array<{ id, name, tags, preview }>>
  */
 import * as THREE from 'three';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { loadModel } from './model.js';
 import { createFigure } from './figure.js';
+
+function localAsset(rel) {
+  try { return new URL(rel, import.meta.url).href; } catch (_) { return rel; }
+}
+
+export const MOCAP_URL = localAsset('../assets/anims/universal_mocap.glb');
 
 export const HDRI_PRESETS = {
   alpine_snow: 'kloppenheim_06_puresky',
@@ -48,14 +61,38 @@ export const PBR_PRESETS = {
   concrete_wall: { id: 'concrete_wall_008', fallback: 'concrete' },
 };
 
+export const PROP_PRESETS = {
+  boulder: { id: 'boulder_01', fallback: 'rock', maxDim: 2.6 },
+  cliff: { id: 'coastal_cliff_01', fallback: 'rock', maxDim: 11.0 },
+  cliff_tall: { id: 'coastal_cliff_02', fallback: 'rock', maxDim: 13.0 },
+  coast_rock: { id: 'coast_rocks_01', fallback: 'rock', maxDim: 2.0 },
+  barrel: { id: 'Barrel_01', fallback: 'barrel', maxDim: 0.98 },
+  metal_barrel: { id: 'Barrel_02', fallback: 'barrel', maxDim: 0.98 },
+  lantern: { id: 'Lantern_01', fallback: 'lantern', maxDim: 0.44 },
+  fir_tree: { id: 'fir_tree_01', fallback: 'tree', maxDim: 6.2 },
+  island_tree: { id: 'island_tree_01', fallback: 'tree', maxDim: 5.5 },
+  fern: { id: 'fern_02', fallback: 'fern', maxDim: 0.95 },
+  grass_clump: { id: 'grass_medium_01', fallback: 'fern', maxDim: 0.75 },
+  dead_trunk: { id: 'dead_tree_trunk', fallback: 'log', maxDim: 3.2 },
+  crate: { id: 'cardboard_box_01', fallback: 'crate', maxDim: 0.9 },
+  cart: { id: 'CoffeeCart_01', fallback: 'crate', maxDim: 2.2 },
+  covered_car: { id: 'covered_car', fallback: 'crate', maxDim: 4.5 },
+};
+
 export const CHARACTER_PRESETS = {
-  soldier: { url: 'https://threejs.org/examples/models/gltf/Soldier.glb', fallback: { kind: 'human', build: 'male', seed: 9, outfit: { jacket: true, trousers: 'long', boots: true, belt: true } } },
-  xbot: { url: 'https://threejs.org/examples/models/gltf/Xbot.glb', fallback: { kind: 'robot', seed: 1 } },
-  robot: { url: 'https://threejs.org/examples/models/gltf/RobotExpressive/RobotExpressive.glb', fallback: { kind: 'robot', seed: 2 } },
+  ue5_manny: { url: localAsset('../assets/models/ue5_manny.glb'), mocap: true, fallback: { kind: 'human', build: 'male', seed: 1, outfit: { jacket: true, trousers: 'long', boots: true } } },
+  ue5_quinn: { url: localAsset('../assets/models/ue5_quinn.glb'), mocap: true, fallback: { kind: 'human', build: 'female', seed: 2, outfit: { jacket: true, trousers: 'long', boots: true } } },
+  ue5_training: { url: localAsset('../assets/models/ue5_training.glb'), mocap: true, fallback: { kind: 'human', build: 'male', seed: 3 } },
+  universal_mannequin: { url: MOCAP_URL, mocap: false, fallback: { kind: 'human', build: 'male', seed: 4 } },
+  soldier: { url: 'https://threejs.org/examples/models/gltf/Soldier.glb', mocap: false, fallback: { kind: 'human', build: 'male', seed: 9, outfit: { jacket: true, trousers: 'long', boots: true, belt: true } } },
+  michelle: { url: 'https://threejs.org/examples/models/gltf/Michelle.glb', mocap: true, fallback: { kind: 'human', build: 'female', seed: 7, hair: 'ponytail', outfit: { jacket: true, trousers: 'long', boots: true } } },
+  xbot: { url: 'https://threejs.org/examples/models/gltf/Xbot.glb', mocap: false, fallback: { kind: 'robot', seed: 1 } },
+  robot: { url: 'https://threejs.org/examples/models/gltf/RobotExpressive/RobotExpressive.glb', mocap: false, fallback: { kind: 'robot', seed: 2 } },
 };
 
 const HDRI_CACHE = new Map();
 const PBR_CACHE = new Map();
+const PROP_CACHE = new Map();
 
 function withTimeout(promise, ms = 6000) {
   let id;
@@ -165,6 +202,7 @@ export async function loadPBR(presetOrId, opts = {}) {
     if (opts.materials && typeof opts.materials.enhance === 'function') {
       opts.materials.enhance(mat, { variation: opts.variation ?? 0.2, dirt: opts.dirt ?? 0.1, grime: opts.grime ?? 0.25, weather: opts.weather });
     }
+    if (opts.sky && typeof opts.sky.setupMaterial === 'function') opts.sky.setupMaterial(mat);
     mat.name = `ph-${spec.id}`;
     mat.userData.source = { provider: 'polyhaven', id: spec.id, resolution, fallback: false };
     PBR_CACHE.set(key, mat);
@@ -181,16 +219,221 @@ export async function loadPBR(presetOrId, opts = {}) {
   }
 }
 
+function buildFallbackProp(kind, materials) {
+  const g = new THREE.Group();
+  const mat = (name, col, r = 0.8, m = 0) => {
+    if (materials?.get && ['stone', 'wood', 'bark', 'planks', 'metal_brushed', 'cobble', 'concrete'].includes(name)) {
+      return materials.get(name);
+    }
+    return new THREE.MeshStandardMaterial({ color: col, roughness: r, metalness: m });
+  };
+  if (kind === 'rock') {
+    const geo = new THREE.DodecahedronGeometry(0.9, 2);
+    const p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      const n = 1 + 0.18 * Math.sin(x * 3.1 + z * 2.4) * Math.cos(y * 2.7);
+      p.setXYZ(i, x * n * 1.15, Math.max(-0.2, y * n * 0.82), z * n);
+    }
+    geo.computeVertexNormals();
+    const m = new THREE.Mesh(geo, mat('stone', 0x6f7378, 0.88));
+    m.position.y = 0.45; g.add(m);
+  } else if (kind === 'barrel') {
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.3, 0.92, 16), mat('wood', 0x6e472b, 0.78));
+    body.position.y = 0.46; g.add(body);
+    const bandMat = mat('metal_brushed', 0x3b3e42, 0.4, 0.85);
+    for (const y of [0.16, 0.46, 0.76]) { const b = new THREE.Mesh(new THREE.TorusGeometry(0.322, 0.018, 6, 18), bandMat); b.rotation.x = Math.PI / 2; b.position.y = y; g.add(b); }
+  } else if (kind === 'lantern') {
+    const mMat = mat('metal_brushed', 0x2a2d33, 0.45, 0.8);
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.08, 12), mMat);
+    base.position.y = 0.04; g.add(base);
+    const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.2, 10), new THREE.MeshStandardMaterial({ color: 0xffd280, emissive: 0xff9a30, emissiveIntensity: 2.2, roughness: 0.2 }));
+    glass.position.y = 0.18; g.add(glass);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.1, 12), mMat);
+    cap.position.y = 0.32; g.add(cap);
+  } else if (kind === 'tree') {
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.24, 4.2, 10), mat('bark', 0x453121, 0.94));
+    trunk.position.y = 2.1; g.add(trunk);
+    const leaf = new THREE.MeshStandardMaterial({ color: 0x243b24, roughness: 0.88, flatShading: true });
+    for (let i = 0; i < 6; i++) {
+      const tiers = 7;
+      for (let b = 0; b < tiers; b++) {
+        const a = (b / tiers) * Math.PI * 2 + i * 0.55;
+        const r = (1.65 - i * 0.22) * (0.85 + 0.2 * Math.sin(b * 2.1));
+        const frond = new THREE.Mesh(new THREE.ConeGeometry(r * 0.42, r * 1.15, 5), leaf);
+        frond.position.set(Math.cos(a) * r * 0.35, 1.85 + i * 0.68, Math.sin(a) * r * 0.35);
+        frond.rotation.set(0, -a, -1.18);
+        g.add(frond);
+      }
+    }
+  } else if (kind === 'fern') {
+    const leaf = mat('foliage', 0x2f5a2b, 0.78);
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2;
+      const f = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.85, 5), leaf);
+      f.position.set(Math.cos(a) * 0.24, 0.22, Math.sin(a) * 0.24);
+      f.rotation.set(0.9, -a, 0); g.add(f);
+    }
+  } else if (kind === 'log') {
+    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 2.4, 12), mat('bark', 0x4e3928, 0.92));
+    log.rotation.z = Math.PI / 2; log.position.y = 0.22; g.add(log);
+  } else {
+    const box = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.9, 0.9), mat('planks', 0x8a643d, 0.82));
+    box.position.y = 0.45; g.add(box);
+  }
+  return g;
+}
+
+function placeProp(obj, opts) {
+  if (opts.scale != null) {
+    if (Array.isArray(opts.scale)) obj.scale.set(opts.scale[0], opts.scale[1], opts.scale[2]);
+    else obj.scale.setScalar(opts.scale);
+  }
+  if (opts.rotation) {
+    if (Array.isArray(opts.rotation)) obj.rotation.set(opts.rotation[0], opts.rotation[1], opts.rotation[2]);
+    else if (typeof opts.rotation === 'number') obj.rotation.y = opts.rotation;
+  }
+  if (opts.position) {
+    if (Array.isArray(opts.position)) obj.position.set(opts.position[0], opts.position[1], opts.position[2]);
+    else obj.position.copy(opts.position);
+  }
+  if (opts.heightAt) obj.position.y = opts.heightAt(obj.position.x, obj.position.z) + (opts.yOffset || 0);
+  const meshes = [];
+  obj.traverse((n) => {
+    if (n.isMesh) {
+      meshes.push(n);
+      n.castShadow = opts.shadows !== false;
+      n.receiveShadow = opts.shadows !== false;
+      if (opts.sky && typeof opts.sky.setupMaterial === 'function') {
+        const ms = Array.isArray(n.material) ? n.material : [n.material];
+        for (const m of ms) if (m) opts.sky.setupMaterial(m);
+      }
+    }
+  });
+  if (opts.scene) opts.scene.add(obj);
+  return meshes;
+}
+
 /**
- * Loads a studio-rigged .glb character (curated preset or custom URL) via model.js with optional external mocap animation retargeting.
+ * Loads a real CC0 photoscanned 3D model from Poly Haven (or any .glb/.gltf URL), caches the source asset,
+ * grounds its base to y = 0, hooks CSM shadows if sky is passed, and falls back to a procedural PBR prop offline.
+ */
+export async function loadProp(presetOrId, opts = {}) {
+  const spec = PROP_PRESETS[presetOrId] || { id: presetOrId, fallback: opts.fallback || 'rock', scale: 1 };
+  const resolution = opts.resolution || '1k';
+  const timeout = opts.timeout ?? 20000;
+  const isUrl = /^https?:\/\/|^\.?\/|^data:/.test(spec.id);
+  const url = isUrl ? spec.id : `https://dl.polyhaven.org/file/ph-assets/Models/gltf/${resolution}/${spec.id}/${spec.id}_${resolution}.gltf`;
+  const key = `${url}|${resolution}`;
+
+  try {
+    let proto = PROP_CACHE.get(key);
+    if (!proto) {
+      let entryUrl = url;
+      const includeMap = new Map();
+      if (!isUrl) {
+        const files = await fetchJson(`https://api.polyhaven.com/files/${encodeURIComponent(spec.id)}`, timeout);
+        const block = files?.gltf?.[resolution]?.gltf || files?.gltf?.['1k']?.gltf;
+        if (block?.url) {
+          entryUrl = block.url;
+          for (const [rel, info] of Object.entries(block.include || {})) {
+            if (info?.url) {
+              includeMap.set(rel, info.url);
+              includeMap.set(rel.split('/').pop(), info.url);
+            }
+          }
+        }
+      }
+      const mgr = new THREE.LoadingManager();
+      if (includeMap.size) {
+        const basePrefix = entryUrl.slice(0, entryUrl.lastIndexOf('/') + 1);
+        mgr.setURLModifier((u) => {
+          const rel = u.startsWith(basePrefix) ? u.slice(basePrefix.length) : u;
+          return includeMap.get(rel) || includeMap.get(rel.split('/').pop()) || u;
+        });
+      }
+      const loader = new GLTFLoader(mgr);
+      loader.setCrossOrigin('anonymous');
+      const gltf = await withTimeout(loader.loadAsync(entryUrl), timeout);
+      const wrap = new THREE.Group();
+      wrap.name = `prop-${spec.id}`;
+      const src = gltf.scene;
+      wrap.add(src);
+      wrap.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(src);
+      const sz = new THREE.Vector3(); box.getSize(sz);
+      const curMax = Math.max(sz.x, sz.y, sz.z, 1e-4);
+      const targetMax = opts.maxDim ?? spec.maxDim;
+      if (targetMax) {
+        src.scale.multiplyScalar(targetMax / curMax);
+        wrap.updateMatrixWorld(true);
+        box.setFromObject(src);
+      }
+      src.position.y -= box.min.y;
+      const cx = (box.min.x + box.max.x) * 0.5, cz = (box.min.z + box.max.z) * 0.5;
+      src.position.x -= cx; src.position.z -= cz;
+      proto = wrap;
+      PROP_CACHE.set(key, proto);
+    }
+    const obj = proto.clone(true);
+    const meshes = placeProp(obj, opts);
+    return { object: obj, meshes, url, fallback: false, dispose() { obj.removeFromParent(); } };
+  } catch (err) {
+    const obj = buildFallbackProp(opts.fallback || spec.fallback || 'rock', opts.materials);
+    obj.name = `prop-fallback-${spec.id}`;
+    const meshes = placeProp(obj, opts);
+    return { object: obj, meshes, url, fallback: true, error: err, dispose() { obj.removeFromParent(); } };
+  }
+}
+
+/** Loads one photoscanned 3D prop once and scatters clones across an array of { x, y?, z, scale?, rotY?, yOffset? } points. */
+export async function scatterProps(presetOrId, points = [], opts = {}) {
+  const group = new THREE.Group();
+  group.name = `scatter-${presetOrId}`;
+  if (opts.scene) opts.scene.add(group);
+  const first = await loadProp(presetOrId, { ...opts, scene: null });
+  const items = [];
+  for (const pt of points) {
+    const clone = items.length === 0 ? first.object : first.object.clone(true);
+    const pos = [pt.x ?? 0, pt.y ?? 0, pt.z ?? 0];
+    const scale = pt.scale != null ? pt.scale : (opts.scale ?? 1);
+    const rot = pt.rotY != null ? pt.rotY : (pt.rotation ?? 0);
+    placeProp(clone, { ...opts, scene: group, position: pos, scale, rotation: rot, yOffset: pt.yOffset ?? opts.yOffset ?? 0 });
+    items.push(clone);
+  }
+  return { group, items, fallback: first.fallback, dispose() { group.removeFromParent(); } };
+}
+
+/** Retargets the bundled 46-clip CC0 Universal Mocap Library (or a custom animation .glb) onto any lens-graphics model body. */
+export async function loadMocap(body, url = MOCAP_URL, opts = {}) {
+  if (!body || typeof body.addAnimations !== 'function') return [];
+  try {
+    return await withTimeout(body.addAnimations(url, opts), opts.timeout ?? 9000);
+  } catch (_) {
+    return [];
+  }
+}
+
+/**
+ * Loads a studio-rigged .glb character (bundled UE5 mannequin, curated preset, or custom URL) via model.js,
+ * automatically attaching the 46-clip CC0 mocap library when configured (`mocap !== false`).
  * Falls back cleanly to a sculpted HD figure.js character when offline or when a remote URL cannot be reached.
  */
 export async function loadCharacter(presetOrUrl, opts = {}) {
   const preset = CHARACTER_PRESETS[presetOrUrl];
   const url = preset ? preset.url : presetOrUrl;
-  const timeout = opts.timeout ?? 8000;
+  const timeout = opts.timeout ?? 20000;
   try {
     const body = await withTimeout(loadModel(url, opts), timeout);
+    if ((preset?.mocap && opts.mocap !== false) || opts.mocap === true) {
+      await loadMocap(body, typeof opts.mocap === 'string' ? opts.mocap : MOCAP_URL, opts);
+    }
+    if (opts.sky && typeof opts.sky.setupMaterial === 'function') {
+      for (const m of body.meshes || []) {
+        const ms = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mat of ms) if (mat) opts.sky.setupMaterial(mat);
+      }
+    }
     body.source = { provider: preset ? 'preset' : 'url', url, fallback: false };
     return body;
   } catch (err) {

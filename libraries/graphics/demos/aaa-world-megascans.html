@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Lens Engine — AAA Photoscanned Megascans World Showcase</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #12100e; font-family: system-ui, -apple-system, sans-serif; color: #f4eee8; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #hud {
+    position: fixed; top: 14px; left: 14px; z-index: 10;
+    background: rgba(15, 14, 12, 0.72); backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,0.12); border-radius: 12px;
+    padding: 11px 14px; font-size: 12px; line-height: 1.45; max-width: 360px;
+  }
+  #hud b { color: #f6b25c; letter-spacing: 0.04em; }
+  .btns { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .btns button {
+    background: rgba(255,255,255,0.08); color: #f4eee8; border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 7px; padding: 4px 9px; font-size: 11px; cursor: pointer; font-weight: 600;
+  }
+  .btns button.active, .btns button:hover { background: #e8963e; border-color: #ffbe75; color: #12100e; }
+  #status { margin-top: 6px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; color: #f8d49a; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+    "lens-graphics/": "../src/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="hud">
+  <div><b>LENS ENGINE · AAA MEGASCANS WORLD</b></div>
+  <div style="opacity:.82;margin-top:2px;">Real CC0 Poly Haven Photoscanned 3D Cliffs, Boulders, Fir Trees, Lantern & Barrels · 2K HDRI · CSM · AgX</div>
+  <div class="btns" id="shotBtns">
+    <button data-shot="hero">1 · Hero Trail</button>
+    <button data-shot="outpost">2 · Lantern Outpost</button>
+    <button data-shot="vista">3 · Canyon Vista</button>
+  </div>
+  <div id="status">Streaming 2K CC0 HDRI, photoscanned 3D props & rigged hero…</div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createSky } from 'lens-graphics/sky.js';
+import { createMaterials } from 'lens-graphics/materials.js';
+import { createTerrain, createHeightfield } from 'lens-graphics/terrain.js';
+import { createFoliage, alpineRules } from 'lens-graphics/foliage.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createCharacter } from 'lens-graphics/character.js';
+import { createTraversal } from 'lens-graphics/traversal.js';
+import { loadHDRI, loadProp, scatterProps, loadCharacter } from 'lens-graphics/assets.js';
+
+const params = new URLSearchParams(location.search);
+let shot = params.get('shot') || 'hero';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.15, 500);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+// Golden-hour volumetric sky + Cascaded Shadow Maps (CSM)
+const sky = createSky({ renderer, scene, time: 16.6, clouds: 0.52, csm: { camera, cascades: 3, maxFar: 180, shadowMapSize: 2048 } });
+const materials = createMaterials({ renderer });
+
+// Terrain valley with realistic relief + natural elevated clearing pad on a forested mountain ridge
+const rawField = createHeightfield({ preset: 'mountains', size: 1000, maxHeight: 72, seed: 11, snowLine: 55 });
+const baseY = rawField.heightAt(0, 0);
+const shapedHeight = (x, z) => {
+  const d = Math.hypot(x, z);
+  const t = Math.max(0, Math.min(1, (d - 6.0) / 14));
+  const s = t * t * (3 - 2 * t);
+  return baseY + (rawField.heightAt(x, z) - baseY) * s;
+};
+const terrain = createTerrain({
+  renderer, scene, camera, preset: 'mountains', size: 1000, snowLine: baseY + 18, water: false, height: shapedHeight,
+});
+const heightAt = terrain.heightAt;
+
+// Wind-swaying pine & highland foliage framing the outpost and ridge
+const rules = alpineRules({ highland: -100, snowLine: baseY + 20 }).map((r) => ({
+  ...r,
+  density: (r.density || 1) * 1.6,
+  where: (x, z, h, s, b) => Math.hypot(x, z) > 7.0 && s < 0.75,
+}));
+const foliage = createFoliage({
+  renderer, scene, heightAt, area: 140, rules, density: 1.0, snow: 0.04, seed: 7,
+});
+
+// Load real 2K Poly Haven Golden-Hour HDRI + hook CSM into terrain's built-in triplanar splat material
+const hdriRes = await loadHDRI('golden_hour', { renderer, scene, sky, resolution: '2k', timeout: 15000 });
+terrain.mesh.traverse((m) => {
+  if (m.isMesh && m.material) sky.setupMaterial(m.material);
+});
+
+// Stream real CC0 Poly Haven Photoscanned 3D Environment Props in parallel!
+const [cliffs, boulders, rocks, ferns, trunks, barrels, crates, lantern, soldierBody, mannyBody] = await Promise.all([
+  scatterProps('cliff', [
+    { x: -16, z: -18, scale: 1.0, rotY: 0.4, yOffset: -0.9 },
+    { x: 17, z: -20, scale: 1.1, rotY: -1.1, yOffset: -1.0 },
+  ], { scene, heightAt, sky, materials, timeout: 15000 }),
+  scatterProps('boulder', [
+    { x: -5.8, z: -4.8, scale: 0.9, rotY: 0.6, yOffset: -0.15 },
+    { x: 6.4, z: -4.5, scale: 0.85, rotY: 2.1, yOffset: -0.15 },
+    { x: -8.5, z: 2.5, scale: 1.0, rotY: 1.3, yOffset: -0.2 },
+    { x: 8.5, z: 3.5, scale: 0.8, rotY: 0.2, yOffset: -0.12 },
+    { x: 0.5, z: -10.5, scale: 1.05, rotY: 2.8, yOffset: -0.18 },
+  ], { scene, heightAt, sky, materials, timeout: 15000 }),
+  scatterProps('coast_rock', [
+    { x: -3.4, z: -2.0, scale: 0.58, rotY: 0.4, yOffset: -0.05 },
+    { x: 4.5, z: -1.1, scale: 0.62, rotY: 1.7, yOffset: -0.05 },
+    { x: -1.8, z: -6.4, scale: 0.72, rotY: 2.6, yOffset: -0.08 },
+  ], { scene, heightAt, sky, materials, timeout: 15000 }),
+  scatterProps('fern', [
+    { x: -3.2, z: -3.1, scale: 1.2, rotY: 0.4 },
+    { x: -3.8, z: -2.0, scale: 1.05, rotY: 1.8 },
+    { x: 4.2, z: -2.9, scale: 1.25, rotY: 2.3 },
+    { x: 4.8, z: -1.7, scale: 1.1, rotY: 0.7 },
+    { x: -2.0, z: -4.8, scale: 1.15, rotY: 1.2 },
+    { x: 2.3, z: -4.6, scale: 1.05, rotY: 2.9 },
+  ], { scene, heightAt, sky, materials, timeout: 15000 }),
+  scatterProps('dead_trunk', [
+    { x: -5.4, z: -6.5, scale: 0.95, rotY: 0.85, yOffset: -0.05 },
+    { x: 5.8, z: -5.4, scale: 0.85, rotY: -0.65, yOffset: -0.05 },
+  ], { scene, heightAt, sky, materials, timeout: 15000 }),
+  scatterProps('barrel', [
+    { x: 2.65, z: -2.55, scale: 1.05, rotY: 0.5 },
+    { x: 3.45, z: -2.25, scale: 1.02, rotY: 1.8 },
+  ], { scene, heightAt, sky, materials, timeout: 15000 }),
+  loadProp('crate', { scene, position: [3.05, 0, -3.35], scale: 1.05, rotation: 0.35, heightAt, sky, materials, timeout: 15000 }),
+  loadProp('lantern', { scene, position: [2.65, 0, -2.55], scale: 1.05, rotation: 0.2, heightAt, yOffset: 0.96, sky, materials, timeout: 15000 }),
+  loadCharacter('soldier', { scene: null, height: 1.82, snap: false, sky }),
+  loadCharacter('ue5_manny', { scene, position: [1.45, 0, -1.75], heading: -0.52, height: 1.82, heightAt, sky, mocap: true }),
+]);
+
+// Warm flickering outpost lantern light
+const lanternY = heightAt(2.65, -2.55) + 1.15;
+const lanternLight = new THREE.PointLight(0xffa44c, 4.8, 12, 1.6);
+lanternLight.position.set(2.65, lanternY, -2.55);
+scene.add(lanternLight);
+
+// Volumetric sunlit soft circular bokeh dust motes
+const dustCanvas = document.createElement('canvas'); dustCanvas.width = dustCanvas.height = 64;
+const dctx = dustCanvas.getContext('2d');
+const dg = dctx.createRadialGradient(32, 32, 0, 32, 32, 30);
+dg.addColorStop(0, 'rgba(255,244,210,1)');
+dg.addColorStop(0.35, 'rgba(255,220,160,0.45)');
+dg.addColorStop(1, 'rgba(255,200,120,0)');
+dctx.fillStyle = dg; dctx.fillRect(0, 0, 64, 64);
+const dustTex = new THREE.CanvasTexture(dustCanvas);
+
+const dustCount = 260;
+const dustPos = new Float32Array(dustCount * 3);
+for (let i = 0; i < dustCount; i++) {
+  const x = (Math.random() - 0.5) * 32;
+  const z = (Math.random() - 0.5) * 32;
+  dustPos[i * 3] = x;
+  dustPos[i * 3 + 1] = heightAt(x, z) + 0.5 + Math.random() * 4.8;
+  dustPos[i * 3 + 2] = z;
+}
+const dustGeo = new THREE.BufferGeometry();
+dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+const dustMat = new THREE.PointsMaterial({ map: dustTex, color: 0xffe4b2, size: 0.14, transparent: true, opacity: 0.65, depthWrite: false, blending: THREE.AdditiveBlending });
+const dust = new THREE.Points(dustGeo, dustMat);
+scene.add(dust);
+
+// Wire playable hero & traversal
+const hero = createCharacter({ scene, body: soldierBody, heightAt, position: [-0.35, 0, -0.4], heading: 0.32 });
+const traversal = createTraversal({ scene, hero, obstacles: [...barrels.items, crates.object], debugTrajectory: false });
+
+const post = createPost({ renderer, scene, camera, sky, preset: 'photoreal', motionBlur: 0.2, focus: hero.object });
+
+const statusEl = document.getElementById('status');
+const realCount = [cliffs, boulders, rocks, ferns, trunks, barrels, crates, lantern].filter((x) => !x.fallback).length;
+statusEl.textContent = `HDRI: ${hdriRes.fallback ? 'Sky PMREM' : 'Poly Haven 2K'} · ${realCount}/8 Real Photoscanned 3D Sets Loaded · WASD to explore`;
+
+function setShot(name) {
+  shot = name;
+  for (const b of document.querySelectorAll('#shotBtns button')) b.classList.toggle('active', b.dataset.shot === name);
+  const y0 = heightAt(0, 0);
+  if (name === 'hero') {
+    camera.position.set(0.35, y0 + 2.05, 4.35);
+    controls.target.set(0.55, y0 + 1.25, -1.2);
+  } else if (name === 'outpost') {
+    camera.position.set(5.4, y0 + 1.95, 1.45);
+    controls.target.set(2.3, y0 + 1.0, -2.55);
+  } else {
+    camera.position.set(-10.5, y0 + 6.4, 12.2);
+    controls.target.set(0.0, y0 + 1.8, -5.5);
+  }
+  controls.update();
+  post.resetExposure();
+}
+
+for (const b of document.querySelectorAll('#shotBtns button')) b.addEventListener('click', () => setShot(b.dataset.shot));
+setShot(shot);
+
+const clock = new THREE.Clock();
+let tAcc = 0, frames = 0;
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, clock.getDelta());
+  tAcc += dt;
+  lanternLight.intensity = 4.5 + Math.sin(tAcc * 9.3) * 0.45 + Math.cos(tAcc * 14.7) * 0.25;
+  dust.rotation.y = tAcc * 0.012;
+  hero.update(dt, camera);
+  traversal.update(dt);
+  mannyBody.update(dt, { speed: 0, lookAt: camera.position });
+  controls.update();
+  foliage.update(dt, camera);
+  terrain.update(dt, camera);
+  sky.update(dt, camera);
+  post.render(dt);
+  if (++frames === 12) window.__ready = true;
+}
+animate();
+
+window.game = { setShot, hero, mannyBody, traversal };
+</script>
+</body>
+</html>

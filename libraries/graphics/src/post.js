@@ -51,15 +51,15 @@ let GTAOPass = null; // newer three only: fall back to SAO when it is missing
 try { ({ GTAOPass } = await import('three/addons/postprocessing/GTAOPass.js')); } catch (e) { GTAOPass = null; }
 
 const PRESETS = {
-  cinematic: { toneMapping: 'aces', ao: 1, bloom: { strength: 0.45, radius: 0.35, threshold: 1.6 }, godRays: 0.9, dof: 'auto', autoExposure: true,
+  cinematic: { toneMapping: 'aces', ao: 1, bloom: { strength: 0.45, radius: 0.35, threshold: 1.6 }, godRays: 0.9, dof: 'auto', motionBlur: 0.22, autoExposure: true,
     grade: { lift: [0.0, 0.004, 0.012], gamma: [1, 1, 1.02], gain: [1.04, 1.0, 0.95], saturation: 1.06, contrast: 1.08 }, vignette: 0.34, grain: 0.03, chromaticAberration: 0.0015, aa: 'smaa' },
-  photoreal: { toneMapping: 'agx', ao: 0.9, bloom: { strength: 0.28, radius: 0.32, threshold: 1.8 }, godRays: 0.55, dof: 'auto', autoExposure: true,
+  photoreal: { toneMapping: 'agx', ao: 0.9, bloom: { strength: 0.28, radius: 0.32, threshold: 1.8 }, godRays: 0.55, dof: 'auto', motionBlur: 0.25, autoExposure: true,
     grade: { lift: [0.0, 0.002, 0.006], gamma: [1, 1, 1], gain: [1.02, 1.0, 0.98], saturation: 1.04, contrast: 1.05 }, vignette: 0.18, grain: 0.008, chromaticAberration: 0, aa: 'smaa' },
-  clean: { toneMapping: 'neutral', ao: 0.8, bloom: { strength: 0.25, radius: 0.3, threshold: 2 }, godRays: 0.45, dof: false, autoExposure: true,
+  clean: { toneMapping: 'neutral', ao: 0.8, bloom: { strength: 0.25, radius: 0.3, threshold: 2 }, godRays: 0.45, dof: false, motionBlur: 0, autoExposure: true,
     grade: { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1], saturation: 1.0, contrast: 1.02 }, vignette: 0.12, grain: 0, chromaticAberration: 0, aa: 'smaa' },
-  stylised: { toneMapping: 'aces', ao: 1, bloom: { strength: 0.6, radius: 0.45, threshold: 1.4 }, godRays: 1.3, dof: false, autoExposure: true,
+  stylised: { toneMapping: 'aces', ao: 1, bloom: { strength: 0.6, radius: 0.45, threshold: 1.4 }, godRays: 1.3, dof: false, motionBlur: 0, autoExposure: true,
     grade: { lift: [0.02, 0.0, 0.035], gamma: [1, 1.02, 1], gain: [1.08, 1.02, 0.96], saturation: 1.35, contrast: 1.15 }, vignette: 0.42, grain: 0, chromaticAberration: 0, aa: 'smaa' },
-  performance: { toneMapping: 'aces', ao: 0, bloom: { strength: 0.4, radius: 0.35, threshold: 1.6 }, godRays: 0, dof: false, autoExposure: true,
+  performance: { toneMapping: 'aces', ao: 0, bloom: { strength: 0.4, radius: 0.35, threshold: 1.6 }, godRays: 0, dof: false, motionBlur: 0, autoExposure: true,
     grade: { lift: [0, 0.003, 0.008], gamma: [1, 1, 1], gain: [1.02, 1, 0.97], saturation: 1.05, contrast: 1.05 }, vignette: 0.25, grain: 0, chromaticAberration: 0, aa: 'fxaa', maxTier: 'low' },
 };
 // what each tier costs: scene MSAA (only below 1.5 pixels per CSS pixel: on a dense screen SMAA does the edges for a fraction of the cost), AO resolution scale
@@ -275,6 +275,30 @@ void main(){
   gl_FragColor = vec4(acc / ws, c0.a);
 }`;
 
+// camera-velocity motion blur: reconstructs world position from the depth buffer and reprojects it through the previous frame's view-projection matrix,
+// blurring along screen-space velocity (zero extra scene passes; naturally zero when the camera is still)
+const MBLUR_FRAG = /* glsl */`
+uniform sampler2D tDiffuse, tDepth; uniform mat4 uInvVP, uPrevVP; uniform float uStrength; varying vec2 vUv;
+void main(){
+  vec4 c0 = texture2D(tDiffuse, vUv);
+  float d = texture2D(tDepth, vUv).x;
+  if (d >= 0.999999 || uStrength <= 0.001) { gl_FragColor = c0; return; }
+  vec4 clip = vec4(vUv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+  vec4 world = uInvVP * clip; world /= max(abs(world.w), 1e-5) * sign(world.w + 1e-9);
+  vec4 prev = uPrevVP * world;
+  vec2 prevUv = (prev.xy / max(abs(prev.w), 1e-5)) * 0.5 + 0.5;
+  vec2 vel = (vUv - prevUv) * uStrength;
+  float mag = length(vel);
+  if (mag < 0.0005) { gl_FragColor = c0; return; }
+  vel *= min(mag, 0.032) / mag;
+  vec3 acc = c0.rgb;
+  for (int i = 1; i < 7; i++) {
+    float t = (float(i) / 6.0 - 0.5);
+    acc += texture2D(tDiffuse, clamp(vUv + vel * t, vec2(0.001), vec2(0.999))).rgb;
+  }
+  gl_FragColor = vec4(acc / 7.0, c0.a);
+}`;
+
 // the last pass, on display values: chromatic aberration, lift/gamma/gain, contrast, saturation, vignette, grain, and a dither that keeps skies free of bands
 const FINAL = {
   uniforms: { tDiffuse: { value: null }, uLift: { value: new THREE.Vector3() }, uGamma: { value: new THREE.Vector3(1, 1, 1) }, uGain: { value: new THREE.Vector3(1, 1, 1) },
@@ -309,7 +333,7 @@ export function createPost(opts = {}) {
   if (!renderer || !scene || !camera) throw new Error('createPost needs { renderer, scene, camera }');
   const o = { preset: 'cinematic', quality: 'auto', targetFps: 50, autoResize: true, ...opts };
   const userFx = {}; // effect options the caller set: they win over any preset
-  for (const k of ['toneMapping', 'ao', 'aoRadius', 'bloom', 'godRays', 'dof', 'autoExposure', 'grade', 'vignette', 'grain', 'chromaticAberration', 'aa']) if (k in opts) userFx[k] = opts[k];
+  for (const k of ['toneMapping', 'ao', 'aoRadius', 'bloom', 'godRays', 'dof', 'motionBlur', 'autoExposure', 'grade', 'vignette', 'grain', 'chromaticAberration', 'aa']) if (k in opts) userFx[k] = opts[k];
   const fx = {};
   let W = 1, H = 1, tierName = o.quality === 'auto' ? 'high' : o.quality, tier = TIERS[tierName];
   const sunDir = o.sky ? o.sky.sunDirection : (o.sunDirection || new THREE.Vector3(0.4, 0.5, 0.3).normalize());
@@ -336,7 +360,9 @@ void main(){
   const fxaa = new ShaderPass(FXAAShader);
   const final = new ShaderPass(FINAL);
   const exposure = new ExposurePass();
-  let ao = null, smaa = null, dof = null;
+  let ao = null, smaa = null, dof = null, mblur = null;
+  const prevVP = new THREE.Matrix4(), curVP = new THREE.Matrix4(), invVP = new THREE.Matrix4();
+  let hasPrevVP = false;
   // what the quality manager (settings.js createQuality) may take, cheapest loss first: AO resolution then AO; shafts, then SMAA for FXAA and no depth of field;
   // then the internal resolution
   const kn = { ao: 1, post: 0, res: 1 };
@@ -364,6 +390,11 @@ void main(){
     const p = new ShaderPass({ uniforms: { tDiffuse: { value: null }, tDepth: { value: null }, uFocus: { value: 10 }, uRange: { value: 3 }, uMaxBlur: { value: 0.006 },
       uNear: { value: 0 }, uAspect: { value: 1 }, cameraNear: { value: 0.1 }, cameraFar: { value: 1000 } }, vertexShader: QUAD_VERT, fragmentShader: DOF_FRAG });
     p.uniforms.tDepth.value = scenePass.depthTexture; // set after: ShaderPass clones its uniforms, and a depth texture must not be cloned
+    return p;
+  }
+  function makeMBlur() {
+    const p = new ShaderPass({ uniforms: { tDiffuse: { value: null }, tDepth: { value: null }, uInvVP: { value: new THREE.Matrix4() }, uPrevVP: { value: new THREE.Matrix4() }, uStrength: { value: 0.25 } }, vertexShader: QUAD_VERT, fragmentShader: MBLUR_FRAG });
+    p.uniforms.tDepth.value = scenePass.depthTexture;
     return p;
   }
   // where the lens focuses: a number, a camera rig with focusDistance (camera.js), something with a position (the player), or a function, read every frame
@@ -397,6 +428,9 @@ void main(){
     const dofWanted = dofOn() && kn.post < 2;
     if (dofWanted && !dof) dof = makeDof();
     if (dof) { const d = typeof fx.dof === 'object' && fx.dof ? fx.dof : {}; const u = dof.uniforms; u.uRange.value = d.range ?? 3; u.uMaxBlur.value = d.maxblur ?? 0.006; u.uNear.value = d.near ?? 0; }
+    const mbWanted = (+fx.motionBlur || 0) > 0 && kn.post < 2;
+    if (mbWanted && !mblur) mblur = makeMBlur();
+    if (mblur) mblur.uniforms.uStrength.value = +fx.motionBlur || 0;
     const ae = fx.autoExposure; exposure.set(ae && typeof ae === 'object' ? ae : {});
     const aa = fx.aa === 'smaa' && kn.post >= 2 ? 'fxaa' : fx.aa;
     if (aa === 'smaa' && !smaa) smaa = new SMAAPass(2, 2);
@@ -407,7 +441,7 @@ void main(){
     const aaPass = aa === 'smaa' ? smaa : aa === 'fxaa' ? fxaa : null;
     scenePass.split = aoOn;
     composer.passes = [scenePass, aoOn ? ao : null, aoOn ? seeThrough : null, fx.autoExposure ? exposure : null, fx.godRays > 0 && kn.post < 2 ? rays : null,
-      b.strength !== 0 && fx.bloom !== false ? bloom : null, dofWanted ? dof : null, output, aaPass, final].filter(Boolean);
+      b.strength !== 0 && fx.bloom !== false ? bloom : null, mbWanted ? mblur : null, dofWanted ? dof : null, output, aaPass, final].filter(Boolean);
     resize();
   }
 
@@ -449,10 +483,19 @@ void main(){
         focusNow = focusNow < 0 ? want : focusNow + (want - focusNow) * (1 - Math.exp(-dt * 6));   // the lens racks over, never pops
         const u = dof.uniforms; u.uFocus.value = Math.max(0.1, focusNow); u.cameraNear.value = camera.near; u.cameraFar.value = camera.far;
       }
+      if (mblur && composer.passes.includes(mblur)) {
+        camera.updateMatrixWorld();
+        curVP.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        invVP.copy(curVP).invert();
+        if (!hasPrevVP) { prevVP.copy(curVP); hasPrevVP = true; }
+        mblur.uniforms.uInvVP.value.copy(invVP);
+        mblur.uniforms.uPrevVP.value.copy(prevVP);
+      }
       exposure.dt = dt;
       final.uniforms.uTime.value += dt;
       monitor(dt);
       composer.render(dt);
+      if (mblur && composer.passes.includes(mblur)) prevVP.copy(curVP);
     },
     setSize(w, h) {
       W = w; H = h;
@@ -476,13 +519,13 @@ void main(){
     /** Focus the depth of field: a distance, a camera rig with focusDistance, an object (the player) or a function; null stops ('auto' dof turns off). */
     setFocus(f) { focusSrc = f ?? null; applyFx(); return api; },
     /** Snap the eye adaptation to the current picture (after a cut or a teleport) instead of easing into it. */
-    resetExposure() { exposure.reset = true; return api; },
+    resetExposure() { exposure.reset = true; hasPrevVP = false; return api; },
     /** The 1x1 target holding the adapted log luminance (for a debug read: exposure = clamp((key / exp(value)) ^ strength, min, max)). */
     get adaptation() { return exposure.adapted; },
     dispose() {
       for (const k of knobs) k.off();
       if (o.autoResize) window.removeEventListener('resize', onResize);
-      for (const p of [scenePass, seeThrough, rays, bloom, output, fxaa, final, exposure, ao, smaa, dof]) if (p && p.dispose) p.dispose();
+      for (const p of [scenePass, seeThrough, rays, bloom, output, fxaa, final, exposure, ao, smaa, dof, mblur]) if (p && p.dispose) p.dispose();
       composer.renderTarget1.dispose(); composer.renderTarget2.dispose();
     },
   };

@@ -63,13 +63,27 @@ export async function loadModel(url, opts = {}) {
   return body;
 }
 
-/** Retargets a humanoid AnimationClip from a source rig (e.g. Mixamo / Quaternius Universal Animation Library) onto any target rig using bind-pose delta alignment. */
+/** Computes a canonical character-space basis (left, up, forward) from mapped humanoid bones so retargeting is invariant to rig facing or world heading. */
+function rigBasis(bones) {
+  const wp = (n) => bones[n] ? bones[n].getWorldPosition(new THREE.Vector3()) : null;
+  const hips = wp('hips'), head = wp('head') || wp('neck');
+  const aL = wp('upperArmL') || wp('thighL'), aR = wp('upperArmR') || wp('thighR');
+  if (!hips || !head || !aL || !aR) return new THREE.Quaternion();
+  const up = head.clone().sub(hips).normalize();
+  const left = aL.clone().sub(aR); left.addScaledVector(up, -left.dot(up)).normalize();
+  const fwd = new THREE.Vector3().crossVectors(left, up).normalize();
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(left, up, fwd));
+}
+
+/** Retargets a humanoid AnimationClip from a source rig (e.g. Mixamo / Quaternius Universal Animation Library) onto any target rig using canonical bind-pose alignment. */
 export function retargetClip(clip, srcBones, dstBones) {
   const tracks = [], srcByName = {};
   for (const [std, b] of Object.entries(srcBones)) if (b) srcByName[b.name] = { std, bone: b };
-  const qSrcRest = {}, qDstRest = {}, qSrcWorld = {}, qDstWorld = {};
-  for (const [std, b] of Object.entries(srcBones)) if (b) { qSrcRest[std] = b.quaternion.clone(); qSrcWorld[std] = b.getWorldQuaternion(new THREE.Quaternion()); }
-  for (const [std, b] of Object.entries(dstBones)) if (b) { qDstRest[std] = b.quaternion.clone(); qDstWorld[std] = b.getWorldQuaternion(new THREE.Quaternion()); }
+  const qSrcBasisInv = rigBasis(srcBones).invert();
+  const qDstBasisInv = rigBasis(dstBones).invert();
+  const qSrcRest = {}, qDstRest = {};
+  for (const [std, b] of Object.entries(srcBones)) if (b) qSrcRest[std] = b.quaternion.clone();
+  for (const [std, b] of Object.entries(dstBones)) if (b) qDstRest[std] = b.quaternion.clone();
   const q0 = new THREE.Quaternion(), qDelta = new THREE.Quaternion(), qOut = new THREE.Quaternion(), qParS = new THREE.Quaternion(), qParD = new THREE.Quaternion();
   for (const tr of clip.tracks) {
     const dot = tr.name.lastIndexOf('.'); if (dot < 0) continue;
@@ -79,14 +93,12 @@ export function retargetClip(clip, srcBones, dstBones) {
     if (prop === 'quaternion') {
       const vals = new Float32Array(tr.values.length);
       const rs = qSrcRest[info.std], rd = qDstRest[info.std];
-      const ws = qSrcWorld[info.std], wd = qDstWorld[info.std];
-      // world-space bind alignment: convert source local delta to world delta, then into target bone's local space
-      const ps = info.bone.parent ? info.bone.parent.getWorldQuaternion(qParS) : qParS.identity();
-      const pd = dst.parent ? dst.parent.getWorldQuaternion(qParD) : qParD.identity();
+      // Canonical character-space bind alignment (invariant to world heading & source/target rig orientation)
+      const ps = (info.bone.parent ? info.bone.parent.getWorldQuaternion(qParS) : qParS.identity()).clone().premultiply(qSrcBasisInv);
+      const pd = (dst.parent ? dst.parent.getWorldQuaternion(qParD) : qParD.identity()).clone().premultiply(qDstBasisInv);
       const psInv = ps.clone().invert(), pdInv = pd.clone().invert(), rsInv = rs.clone().invert();
       for (let i = 0; i < vals.length; i += 4) {
         q0.set(tr.values[i], tr.values[i + 1], tr.values[i + 2], tr.values[i + 3]);
-        // delta in source parent space -> world space -> target parent space -> apply to target rest
         qDelta.copy(q0).multiply(rsInv);
         qOut.copy(ps).multiply(qDelta).multiply(psInv);
         qOut.premultiply(pdInv).multiply(pd).multiply(rd).normalize();
@@ -164,9 +176,17 @@ function count(o) { let n = 0; o.traverse(() => n++); return n; }
 
 // ---- clips ---------------------------------------------------------------------------------------------------------------------------------------------
 const STATES = {
-  idle: [/^idle$/i, /idle/i, /breath/i, /^stand(ing)?$/i], walk: [/^walk(ing)?$/i, /walk(?!.*jump)/i], run: [/^run(ning)?$/i, /run|jog|sprint/i],
-  jump: [/^jump$/i, /jump/i], fall: [/fall/i], swim: [/swim/i], sit: [/^sit(ting)?$/i, /sit/i], crawl: [/crawl/i], sneak: [/sneak(?!_pose)/i],
-  death: [/death|dying|^die/i], hit: [/hit|hurt|damage|react/i],
+  idle: [/^idle(_loop)?$/i, /idle/i, /breath/i, /^stand(ing)?$/i],
+  walk: [/^walk(_loop|ing)?$/i, /walk(?!.*jump)/i],
+  run: [/^run(_loop|ning)?$/i, /^sprint(_loop)?$/i, /^jog_fwd/i, /run|jog|sprint/i],
+  jump: [/^jump(_start)?$/i, /jump(?!.*land)/i],
+  fall: [/fall|jump_loop/i],
+  swim: [/swim/i],
+  sit: [/^sit(ting)?(_idle|_loop)?$/i, /sit/i],
+  crawl: [/crawl/i],
+  sneak: [/sneak(?!_pose)|crouch_fwd|crouch_idle/i],
+  death: [/death|dying|^die/i],
+  hit: [/hit|hurt|damage|react/i],
 };
 const MOUTH = ['jawOpen', 'mouthOpen', 'MouthOpen', 'mouth_open', 'viseme_aa', 'viseme_AA', 'aa', 'A', 'vrc.v_aa', 'Fcl_MTH_A', 'open'];
 const BLINK = ['eyeBlink', 'eyesClosed', 'blink', 'Blink', 'Fcl_EYE_Close', 'vrc.blink', 'eyeBlinkLeft', 'eyeBlinkRight', 'eyeBlink_L', 'eyeBlink_R'];
