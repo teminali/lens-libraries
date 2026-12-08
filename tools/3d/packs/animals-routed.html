@@ -1,0 +1,81 @@
+<!doctype html><html><head><meta charset="utf-8"><title>animals.js on the pack bodies</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#20242a}canvas{display:block}#tag{position:fixed;left:8px;top:6px;font:12px monospace;color:#fff;text-shadow:0 1px 2px #000;white-space:pre}</style>
+</head><body><div id="tag"></div>
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/","lens-graphics/":"/gfx/src/"}}</script>
+<script type="module">
+// createAnimal as a game calls it, now on the pack bodies. ?shot=line|poses|breeds|move|close|herd (&t=seconds run first: brains on, close up)
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { createAnimal, createWildlife } from 'lens-graphics/animals.js';
+import { createPeople } from 'lens-graphics/people.js';
+const q = new URLSearchParams(location.search), shot = q.get('shot') || 'line';
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.AgXToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#9fb4c8'); scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.55;
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.05, 300);
+const sun = new THREE.DirectionalLight('#fff1dc', 2.6); sun.position.set(6, 10, 9); sun.castShadow = true; sun.shadow.mapSize.set(4096, 4096); Object.assign(sun.shadow.camera, { left: -14, right: 14, top: 10, bottom: -6 }); scene.add(sun, new THREE.HemisphereLight('#cfe0f0', '#6b5a48', 0.5));
+const ground = new THREE.Mesh(new THREE.CircleGeometry(150, 64), new THREE.MeshStandardMaterial({ color: '#7d8a62', roughness: 0.95 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const flat = () => 0, all = [], H = -Math.PI / 2 + 0.6;
+const add = (o) => { const a = createAnimal({ scene, heightAt: flat, brain: false, heading: H, seed: 3, ...o }); all.push(a); return a; };
+let people = null;
+if (shot === 'line' || shot === 'close') {
+  [['horse', 'bay', -9], ['horse', 'grey', -6.6], ['donkey', null, -4.4], ['cow', 'hereford', -2.2], ['bull', null, 0.4], ['alpaca', null, 2.8], ['stag', null, 5], ['deer', 'doe', 7.2]]
+    .forEach(([species, breed, x]) => add({ species, breed: breed || undefined, position: [x, 0, 0] }));
+  [['wolf', 'grey', -3.2], ['husky', null, -1.8], ['fox', null, 1.2], ['shiba', null, 2.4]].forEach(([species, breed, x]) => add({ species, breed: breed || undefined, position: [x, 0, 3] }));
+  people = createPeople({ scene }); const p = await people.spawn({ seed: 4, sex: 'male', outfit: 'ranger', hood: false, position: [-0.2, 3.2], heading: 0.2 }); all.push({ update: (dt) => p.update(dt, { lookAt: camera.position }), ready: Promise.resolve() });
+} else if (shot === 'poses') {
+  const P = [['horse', 'lie', -6, 0], ['cow', 'graze', -3, 0], ['deer', 'sleep', -0.4, 0], ['stag', 'alert', 2.2, 0], ['horse', 'sit', 5, 0],
+    ['wolf', 'lie', -3, 3], ['husky', 'sit', -1.5, 3], ['fox', 'sleep', 0, 3], ['shiba', 'sniff', 1.4, 3], ['wolf', 'crouch', 3, 3]];
+  for (const [species, pose, x, z] of P) add({ species, position: [x, 0, z] }).play(pose, 1e9);
+} else if (shot === 'pose') {
+  const pose = q.get('pose') || 'graze';
+  [['cow', -3.2], ['horse', 0], ['deer', 3]].concat(q.get('dogs') ? [['wolf', -1.6, 2], ['husky', 1.6, 2]] : []).forEach(([species, x, z = 0]) => add({ species, position: [x, 0, z] }).play(pose, 1e9));
+} else if (shot === 'mounts') {
+  const C = { saddle: '#e33', rider: '#fd2', back: '#3c3', head: '#39f', mouth: '#f6f', stirrupL: '#fff', stirrupR: '#000' };
+  [['horse', -2.2], ['wolf', 0.6], ['cow', 2.6]].forEach(([species, x]) => { const a = add({ species, position: [x, 0, 0] });
+    for (const n in C) { const m = new THREE.Mesh(new THREE.SphereGeometry(0.05), new THREE.MeshBasicMaterial({ color: C[n] })); a.mount(n).add(m); } });
+} else if (shot === 'breeds') {
+  [['horse', 'chestnut', -7], ['horse', 'black', -4.6], ['horse', 'palomino', -2.2], ['horse', 'buckskin', 0.2], ['cow', 'angus', 2.8], ['cow', 'jersey', 5.4]].forEach(([species, breed, x]) => add({ species, breed, position: [x, 0, 0] }));
+  [['wolf', 'arctic', -3], ['wolf', 'black', -1.4], ['wolf', 'timber', 0.2], ['horse', 'pinto', 2.6]].forEach(([species, breed, x]) => add({ species, breed, position: [x, 0, 3] }));
+} else if (shot === 'herd') {
+  const W = createWildlife({ scene, heightAt: flat, seed: +(q.get('seed') || 2), area: { center: [0, 0], radius: 22 }, time: 12,
+    groups: [{ species: 'horse', count: 7, center: [-6, -2] }, { species: 'cow', count: +(q.get('cows') || 6), center: [7, -4] }, { species: 'deer', count: 4, center: [2, -14] }] });
+  const owner = new THREE.Vector3(1, 0, 8), dog = W.add('dog', { breed: 'husky', position: [3, 6], brain: 'pet', tame: true, player: owner });
+  if (q.get('walk')) { const cl = W.herds.find((h) => h.species === 'cow').leader; W._walk = () => cl.goTo(7, -400, 1.1); }   // &walk=1: the cow leader walks off once loaded
+  all.push({ update: (dt) => W.update(dt, camera), ready: Promise.all(W.animals.map((a) => a.ready)), W });
+} else if (shot === 'move') {
+  const M = [['horse', 1.7, -6], ['horse', 6, -3], ['horse', 13, 0], ['wolf', 1.3, 3], ['wolf', 10, 5], ['deer', 9, 7]];
+  for (const [species, v, x] of M) { const a = add({ species, position: [x, 0, -4], heading: 0 }); a.drive(v, 0); a._start = x; }
+}
+await Promise.all(all.map((a) => a.ready));
+const rider = shot === 'poses' ? null : null;
+const cams = { line: [[0, 4, 24], [0, 0.8, 1]], close: [[-5, 1.6, 6.5], [-5.5, 1.0, 0]], poses: [[0, 3.5, 16], [0, 0.4, 1.5]], breeds: [[-0.5, 3.5, 17], [-0.5, 0.6, 1.5]], move: [[0, 4, 26], [0, 0.6, 0]], pose: [[0, 2.2, 9], [0, 0.6, 0]], mounts: [[0, 2.4, 7], [0, 0.9, 0]] };
+cams.herd = [[0, 9, 30], [0, 0, -3]]; if (shot === 'herd') { camera.fov = 50; camera.updateProjectionMatrix(); }
+if (q.get('cam')) { const c = q.get('cam').split('_').map(Number); cams[shot] = [c.slice(0, 3), c.slice(3, 6)]; }   // &cam=x_y_z_tx_ty_tz
+const [cp, ct] = cams[shot]; camera.position.set(...cp); camera.lookAt(...ct);
+if (shot === 'herd') { const W = all[0].W; camera.updateMatrixWorld(); if (W._walk) { for (let i = 0; i < 300; i++) W.update(1 / 30, camera); W._walk(); } for (let i = 0, n = +(q.get('t') || 0) * 30; i < n; i++) W.update(1 / 30, camera);
+  const L = W.animals, over = []; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) { const c = L[i].collider, e = L[j].collider;
+    const seg = (a, b, x) => { const dx = b.x - a.x, dz = b.z - a.z, t = Math.max(0, Math.min(1, ((x.x - a.x) * dx + (x.z - a.z) * dz) / (dx * dx + dz * dz || 1e-9))); return Math.hypot(a.x + dx * t - x.x, a.z + dz * t - x.z); };
+    const d = Math.min(seg(c.a, c.b, e.a), seg(c.a, c.b, e.b), seg(e.a, e.b, c.a), seg(e.a, e.b, c.b)); if (d < c.r + e.r) over.push(i + '/' + j + ' ' + ((c.r + e.r - d) * 100).toFixed(0) + 'cm'); }
+  document.getElementById('tag').textContent = 't ' + (q.get('t') || 0) + ' s  overlaps: ' + (over.join(' ') || 'none') + '\n' + W.animals.map((a) => a.species + ' ' + a.variant + ' [' + a.object.position.x.toFixed(1) + ',' + a.object.position.z.toFixed(1) + '] ' + (a.brain ? a.brain.state : '-') + ' ' + a.gait + ' ' + Object.entries(a.brain ? a.brain.pose : {}).filter(([k, v]) => v > 0.05).map(([k, v]) => k + ':' + (+v).toFixed(1)).join(',')).join('\n'); }
+// &strip=N&step=0.25&follow=i: a contact sheet of N frames, step seconds apart, the camera beside animal i (herd shot)
+let stripDone = false;
+if (shot === 'herd' && q.get('strip')) { const W = all[0].W, N = +q.get('strip'), step = +(q.get('step') || 0.25), A = W.animals[+(q.get('follow') || 0)], cols = Math.ceil(Math.sqrt(N)), rows = Math.ceil(N / cols);
+  const sheet = document.createElement('canvas'); sheet.width = innerWidth; sheet.height = innerHeight; const g = sheet.getContext('2d'), tw = innerWidth / cols, th = innerHeight / rows;
+  renderer.setSize(tw, th); camera.aspect = tw / th; camera.fov = 40; camera.updateProjectionMatrix(); g.font = '11px monospace'; g.fillStyle = '#fff';
+  for (let k = 0; k < N; k++) { if (k) for (let i = 0, n = Math.round(step * 30); i < n; i++) W.update(1 / 30, camera);
+    const p = A.object.position, sz = A.height * +(q.get('far') || 1); camera.position.set(p.x + sz * 3.2, p.y + sz * 1.6, p.z + sz * 3.2); camera.lookAt(p.x, p.y + sz * 0.5, p.z); W.update(1e-4, camera); renderer.render(scene, camera);
+    const x = (k % cols) * tw, y = Math.floor(k / cols) * th; g.drawImage(renderer.domElement, x, y, tw, th);
+    const hb = A.bones && (A.bones.Body || A.bones.hips), hp = hb ? hb.getWorldPosition(new THREE.Vector3()) : p; g.fillText(`${(k * step).toFixed(2)}s d${camera.position.distanceTo(p).toFixed(1)} body-off ${Math.hypot(hp.x - p.x, hp.z - p.z).toFixed(2)} ${A.brain ? A.brain.state : ''} ${A.gait} v${A.speed.toFixed(2)} ` + Object.entries(A.brain ? A.brain.pose : {}).filter(([, v]) => v > 0.05).map(([k2]) => k2).join(','), x + 4, y + 13); }
+  renderer.domElement.style.display = 'none'; document.body.appendChild(sheet); document.getElementById('tag').textContent = A.species + ' ' + A.variant; stripDone = true; }
+let last = performance.now(), frames = 0, t = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; t += dt;
+  if (stripDone) { window.__frames = ++frames; requestAnimationFrame(frame); return; }
+  for (const a of all) { a.update(dt, { camera }); if (a._start !== undefined && a.object.position.z > 6) a.object.position.z -= 10; }
+  renderer.render(scene, camera); window.__frames = ++frames; if (frames % 20 === 0 && shot === 'pose') document.getElementById('tag').textContent = all.map((a) => { const B = a.bones || {}, o = a.object, rel = (n) => B[n] ? o.worldToLocal(B[n].getWorldPosition(new THREE.Vector3())).toArray().map((x) => x.toFixed(2)).join(',') : '-';
+    return a.species + ' ' + JSON.stringify(a.pose) + ' shoulder ' + rel('FrontUpperLegL') + ' knee ' + rel('FrontLowerLegL') + ' hip ' + rel('BackLegL') + ' hock ' + rel('BackLowerLegL') + ' fold ' + (a.rig.fold || ''); }).join('\n'); requestAnimationFrame(frame);
+}
+window.__w = () => JSON.stringify(all.filter((a) => a.species).map((a) => [a.species, a.pose, a.poseT > 0])); window.__info = () => JSON.stringify(all.filter((a) => a.species).map((a) => [a.species, a.variant, a.engine, +a.object.position.y.toFixed(2), a.mesh ? 1 : 0]));
+requestAnimationFrame(frame);
+</script></body></html>

@@ -1,0 +1,39 @@
+<!doctype html><html><head><meta charset="utf-8"><title>pack animals HD + coat</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#20242a}canvas{display:block}</style>
+</head><body>
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/","lens-graphics/":"/gfx/src/"}}</script>
+<script type="module">
+// All 12 pack animals after the HD pass, with the coat, at real heights, a people.js person for scale. ?shot=wide|front|small
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { createPeople } from 'lens-graphics/people.js';
+import { furCoat } from 'lens-graphics/coat.js';
+const q = new URLSearchParams(location.search), shot = q.get('shot') || 'wide';
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.AgXToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#9fb4c8'); scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.55;
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.05, 200);
+const sun = new THREE.DirectionalLight('#fff1dc', 2.6); sun.position.set(6, 10, 9); sun.castShadow = true; sun.shadow.mapSize.set(4096, 4096); Object.assign(sun.shadow.camera, { left: -14, right: 14, top: 10, bottom: -6 }); scene.add(sun, new THREE.HemisphereLight('#cfe0f0', '#6b5a48', 0.5));
+const ground = new THREE.Mesh(new THREE.CircleGeometry(60, 64), new THREE.MeshStandardMaterial({ color: '#7d8a62', roughness: 0.95 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const upd = [];
+// [file, height m (top of the model), coat, x, z]
+const ROW = [['horse', 1.75, 'short', -9, 0], ['horse_white', 1.75, 'short', -6.6, 0], ['donkey', 1.4, 'short', -4.4, 0], ['cow', 1.5, 'short', -2.2, 0], ['bull', 1.6, 'short', 0.4, 0], ['alpaca', 1.8, 'long', 2.8, 0], ['stag', 2.0, 'short', 5, 0], ['deer', 1.35, 'short', 7.2, 0],
+  ['wolf', 0.85, 'long', -3.2, 3], ['husky', 0.65, 'long', -1.8, 3], ['fox', 0.45, 'long', 1.2, 3], ['shibainu', 0.42, 'short', 2.4, 3]];
+const loader = new GLTFLoader();
+await Promise.all(ROW.map(async ([n, h, coat, x, z]) => {
+  const g = await loader.loadAsync(`/web/animal_hd_${n}.glb`), o = g.scene; o.position.set(x, 0, z); o.rotation.y = -Math.PI / 2 + 0.6; scene.add(o);
+  o.traverse((m) => { if (m.isMesh) m.castShadow = m.receiveShadow = true; });
+  const box = new THREE.Box3().setFromObject(o), s = h / (box.max.y - box.min.y); o.scale.setScalar(s);
+  o.traverse((m) => { if (m.isMesh) m.material = furCoat(m.material, { length: coat, scale: s }); });
+  const mixer = new THREE.AnimationMixer(o), c = g.animations.find((a) => a.name === 'Idle') || g.animations[0]; if (c) mixer.clipAction(c).play(); upd.push((dt) => mixer.update(dt));
+}));
+const people = createPeople({ scene }); const p = await people.spawn({ seed: 4, sex: 'male', outfit: 'ranger', hood: false, position: [-0.2, 3.2], heading: 0.2 }); upd.push((dt) => p.update(dt, { lookAt: camera.position }));
+if (shot === 'front') { camera.position.set(0, 1.0, 9); camera.lookAt(0, 0.5, 3); }
+else if (shot === 'big') { camera.position.set(-3, 1.6, 7); camera.lookAt(-3.5, 1.0, 0); }
+else if (shot === 'deer') { camera.position.set(5.5, 1.6, 6); camera.lookAt(5.6, 1.1, 0); }
+else { camera.position.set(0, 4, 24); camera.lookAt(0, 0.8, 1); }
+let last = performance.now(), frames = 0;
+function frame(now) { const dt = Math.min(0.05, (now - last) / 1000); last = now; for (const u of upd) u(dt); renderer.render(scene, camera); window.__frames = ++frames; requestAnimationFrame(frame); }
+requestAnimationFrame(frame);
+</script></body></html>

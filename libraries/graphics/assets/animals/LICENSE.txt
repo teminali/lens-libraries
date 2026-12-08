@@ -1,0 +1,4 @@
+Animals (alpaca, bull, cow, deer, donkey, fox, horse, horse_white, husky, shibainu, stag, wolf) with their skeletons and animations: models by Quaternius
+(quaternius.com), pack "Ultimate Animated Animals", released under CC0 1.0 Universal (public domain dedication). Converted for the web by
+lens-libraries/tools/3d/packs/quaternius_web.py (animals_hd: corners welded, one Catmull-Clark level applied under the armature, hooves, horns and
+antlers creased or kept sharp, smooth shading, generic material names given their roles, the helper sphere removed).

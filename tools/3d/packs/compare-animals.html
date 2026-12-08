@@ -1,0 +1,35 @@
+<!doctype html><html><head><meta charset="utf-8"><title>animals: procedural vs pack</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#20242a}canvas{display:block}#tag{position:fixed;left:12px;top:10px;font:13px system-ui;color:#eee;text-shadow:0 1px 2px #000}</style>
+</head><body><div id="tag"></div>
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/","lens-graphics/":"/gfx/src/"}}</script>
+<script type="module">
+// One frame to choose by: animals.js procedural horse + wolf (left), the pack's horse + wolf as converted (right, ?hd=1: the HD pass), a people.js person between.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { createAnimal } from 'lens-graphics/animals.js';
+import { createPeople } from 'lens-graphics/people.js';
+import { furCoat } from 'lens-graphics/coat.js';
+const q = new URLSearchParams(location.search), shot = q.get('shot') || 'side', pre = q.get('hd') ? 'animal_hd_' : 'animal_lowpoly_';
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.AgXToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#9fb4c8'); scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.55;
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.05, 200);
+const sun = new THREE.DirectionalLight('#fff1dc', 2.6); sun.position.set(6, 10, 9); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -10, right: 10, top: 8, bottom: -4 }); scene.add(sun, new THREE.HemisphereLight('#cfe0f0', '#6b5a48', 0.5));
+const ground = new THREE.Mesh(new THREE.CircleGeometry(40, 64), new THREE.MeshStandardMaterial({ color: '#7d8a62', roughness: 0.95 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const flat = () => 0, upd = [];
+for (const [sp, x] of [['horse', -5.2], ['wolf', -2.4]]) { const a = createAnimal({ scene, species: sp, position: [x, 0, 0], heading: Math.PI / 2 - 0.5, heightAt: flat, brain: false, detail: 'high', seed: 2 }); upd.push((dt) => a.update(dt, camera)); }
+const people = createPeople({ scene }); const p = await people.spawn({ seed: 4, sex: 'male', outfit: 'ranger', hood: false, position: [0, 0], heading: 0.2 }); upd.push((dt) => p.update(dt, { lookAt: camera.position }));
+const loader = new GLTFLoader();
+for (const [n, x] of [['horse', 2.6], ['wolf', 5.4]]) {
+  const g = await loader.loadAsync(`/web/${pre}${n}.glb`), o = g.scene; o.position.set(x, 0, 0); o.rotation.y = -Math.PI / 2 + 0.5; o.traverse((m) => { if (m.isMesh) { m.castShadow = m.receiveShadow = true; } }); scene.add(o);
+  const box = new THREE.Box3().setFromObject(o); const want = n === 'horse' ? 1.6 : 0.8, s = want / (box.max.y - box.min.y); o.scale.setScalar(s);
+  if (q.get('coat')) o.traverse((m) => { if (m.isMesh) m.material = furCoat(m.material, { length: n === 'wolf' ? 'long' : 'short', scale: s }); });
+  const mixer = new THREE.AnimationMixer(o), c = g.animations.find((a) => a.name === 'Idle') || g.animations[0]; mixer.clipAction(c).play(); upd.push((dt) => mixer.update(dt));
+}
+if (shot === 'close') { camera.position.set(3.2, 1.5, 4.2); camera.lookAt(3.6, 1.1, 0); } else { camera.position.set(0, 1.7, 15); camera.lookAt(0, 0.9, 0); }
+document.getElementById('tag').textContent = `left: animals.js procedural (high) · middle: people.js · right: pack ${pre.replace(/_$/, '')}${q.get('coat') ? ' + coat' : ''}`;
+let last = performance.now(), frames = 0;
+function frame(now) { const dt = Math.min(0.05, (now - last) / 1000); last = now; for (const u of upd) u(dt); renderer.render(scene, camera); window.__frames = ++frames; requestAnimationFrame(frame); }
+requestAnimationFrame(frame);
+</script></body></html>

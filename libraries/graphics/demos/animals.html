@@ -1,0 +1,131 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics animals</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}
+#hud{position:fixed;left:12px;bottom:10px;font:12px/1.5 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000;opacity:.9;pointer-events:none;white-space:pre}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="hud"></div><script type="module">
+// views: ?view=world (default: sky + island terrain + grass + photoreal post + quality governor; herds, a pet dog, gulls circling the shore) · ?view=lineup (the 8 priority species) · ?view=portrait&species=dog&breed=husky&yaw=0.5&zoom=1 (head close-up) · ?view=body&species=horse&yaw=1.2
+// ?view=herd&species=cow&n=30 (meadow herd + 10 heroes: frame time in the HUD) · ?view=run&species=horse&speed=13 (gallop, camera tracks) · ?view=flee&species=deer
+// ?view=water (drinking at a pond, ducks and swans, a dolphin offshore) · ?view=birds (perched and flying hero birds) · ?view=pose&species=dog&pose=sit
+// &t=<seconds> simulated with a fixed step before the first frame (screenshots) · &time=<hour> · &detail=high|medium|low|auto
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import * as ANI from 'lens-graphics/animals.js';
+const { createAnimal, createWildlife, createSwarm } = ANI;
+const q = new URLSearchParams(location.search), view = q.get('view') || 'world', T0 = Number(q.get('t') || 0), detail = q.get('detail') || (view === 'portrait' || view === 'body' || view === 'pose' ? 'high' : 'auto');
+const species = q.get('species') || 'dog', breed = q.get('breed') || undefined, seed = Number(q.get('seed') || 1);
+const pondView = view === 'water' || view === 'sea';
+const heightAt = (x, z) => 0.35 * Math.sin(x * 0.11) * Math.cos(z * 0.09) + 0.12 * Math.sin(x * 0.37 + z * 0.29) + 0.04 * Math.sin(x * 1.3 - z * 1.1)
+  - (pondView ? (view === 'sea' ? 6 * (1 / (1 + Math.exp(-(-z - 8) * 0.25))) : 1.8 * Math.exp(-((x * x) + (z + 12) * (z + 12)) / 110)) : 0);
+const water = pondView ? { level: -0.5 } : null;
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(view === 'portrait' ? 30 : 40, innerWidth / innerHeight, 0.02, 600);
+const world = view === 'world';
+if (!world) { const c = document.createElement('canvas'); c.width = 4; c.height = 256; const g = c.getContext('2d'), gr = g.createLinearGradient(0, 0, 0, 256); gr.addColorStop(0, '#5f8fc4'); gr.addColorStop(0.5, '#a9c4dc'); gr.addColorStop(0.52, '#c9d6dc'); gr.addColorStop(1, '#8a9a7a'); g.fillStyle = gr; g.fillRect(0, 0, 4, 256);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; scene.background = t; }
+if (!world) { scene.fog = new THREE.Fog('#b8c8d4', 40, view === 'herd' ? 220 : 160);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.5; }
+const sun = new THREE.DirectionalLight('#fff1dc', 3.0); sun.position.set(8, 12, 6); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 1, far: 60 }); sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.02; if (!world) { scene.add(sun, sun.target); scene.add(new THREE.HemisphereLight('#cfe0ff', '#5a5038', 0.8)); }
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+// ground: rolling meadow with grass tint, a pond in the water view
+if (!world) { const g = new THREE.PlaneGeometry(400, 400, 400, 400); g.rotateX(-Math.PI / 2); const p = g.attributes.position, col = new Float32Array(p.count * 3), c = new THREE.Color();
+  for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i), y = heightAt(x, z); p.setY(i, y); const n = Math.sin(x * 1.7) * Math.sin(z * 1.3) * 0.5 + Math.sin(x * 0.31 + z * 0.23) * 0.5;
+    c.setHSL(0.24 + n * 0.03, 0.42, 0.24 + n * 0.04); if (water && y < water.level + 0.15) c.lerp(new THREE.Color('#6a5a40'), 0.7); col.set([c.r, c.g, c.b], i * 3); }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 })); m.receiveShadow = true; scene.add(m);
+  if (water) { const w = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshPhysicalMaterial({ color: '#2a4a52', roughness: 0.05, transmission: 0, transparent: true, opacity: 0.82, metalness: 0.1 })); w.rotation.x = -Math.PI / 2; w.position.y = water.level; scene.add(w); } }
+const actors = [], hud = document.getElementById('hud');
+let player = new THREE.Vector3(0, 0, 30), follow = null, frameFn = null;
+const engine = q.get('engine') || undefined;   // 'procedural': the sculpted bodies everywhere (to compare)
+const add = (o) => { const a = createAnimal({ scene, heightAt, detail, seed, engine, ...o }); actors.push(a); return a; };
+let worldStep = null, post = null, quality = null;
+if (world) {
+  const [{ createSky }, { createTerrain }, { createGrass }, { createPost }, { createQuality }] = await Promise.all(['sky', 'terrain', 'grass', 'post', 'settings'].map(m => import('lens-graphics/' + m + '.js')));
+  quality = createQuality({ renderer, target: 60, setPixelRatio: false });
+  const sky = createSky({ renderer, scene, camera, time: Number(q.get('time') || 16.5), ...(q.get('aerial') === '0' ? { aerial: false } : {}) });
+  camera.position.set(0, 60, 0);
+  const terrain = createTerrain({ renderer, scene, camera, preset: 'island', seed: 3, size: 1600, volcano: false });
+  // a shore point and a meadow inland of it
+  // the flattest open grass 40-160 m from the sea (a slope a herd can graze), then the shore straight downhill from it
+  let M = null, best = Infinity; const rnd = (() => { let a = 7; return () => ((a = (a * 16807) % 2147483647) / 2147483647); })();
+  for (let k = 0; k < 120; k++) { const p = terrain.randomPoint({ biome: 'grass', minHeight: 2, maxHeight: 45, maxSlope: 0.15, random: rnd }); if (!p) continue;
+    const sd = terrain.fieldAt ? terrain.fieldAt('shoreDistance', p.x, p.z) : 80; if (sd < 40 || sd > 160) continue;
+    let lo = Infinity, hi = -Infinity; for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) { const h = terrain.heightAt(p.x + i * 10, p.z + j * 10); lo = Math.min(lo, h); hi = Math.max(hi, h); }
+    if (hi - lo < best) { best = hi - lo; M = new THREE.Vector3(p.x, 0, p.z); } }
+  M = M || new THREE.Vector3(0, 0, 0);
+  let S = M.clone(); for (let i = 0; i < 400 && terrain.heightAt(S.x, S.z) > terrain.seaLevel + 0.4; i++) { const e = 3, gx = terrain.heightAt(S.x + e, S.z) - terrain.heightAt(S.x - e, S.z), gz = terrain.heightAt(S.x, S.z + e) - terrain.heightAt(S.x, S.z - e), l = Math.hypot(gx, gz) || 1; S.x -= gx / l * 2; S.z -= gz / l * 2; }
+  const grass = createGrass({ renderer, scene, terrain, camera, kind: 'meadow' });
+  const hA = (x, z) => terrain.heightAt(x, z);
+  // ONE call: herds, deer, a wolf pack at the edge, sheep, gulls circling the shore
+  const wild = createWildlife({ scene, engine, sky, area: { center: [M.x + 8, M.z], radius: 45 }, player: () => camera.position,
+    groups: [{ species: 'horse', count: 6 }, { species: 'cow', count: 12 }, { species: 'sheep', count: 8 }, { species: 'deer', count: 4 }, { species: 'seagull', count: 8, center: [S.x + 10, S.z], radius: 28, altitude: 12 }] });
+  const dog = createAnimal({ scene, species: 'dog', breed: 'shepherd', position: [M.x - 14, 0, M.z + 8], brain: 'pet', player: () => camera.position });
+  const horse = createAnimal({ scene, species: 'horse', breed: 'grey', position: [M.x - 12, 0, M.z + 2], heading: 1.3, brain: false });
+  actors.push(wild, dog, horse); window.__wild = wild; window.__cam = camera;
+  camera.position.set(M.x - 22, hA(M.x - 22, M.z + 9) + 1.7, M.z + 9); camera.lookAt(M.x + 25, hA(M.x + 25, M.z) + 4, M.z - 2);
+  post = createPost({ renderer, scene, camera, sky, preset: 'photoreal' });
+  worldStep = dt => { quality.update(); sky.update(dt, camera); terrain.update(dt, camera); grass.update(dt, camera); };
+}
+if (view === 'lineup') {
+  const list = [['dog', 'shepherd'], ['cat', 'tabby'], ['horse', 'bay'], ['deer', 'stag'], ['wolf', 'grey'], ['bear', 'brown'], ['cow', 'holstein'], ['dog', 'husky']];
+  list.forEach(([s, b], i) => add({ species: s, breed: b, position: [(i - 3.5) * 2.6, 0, 0], heading: 0.9, brain: false }));
+  camera.position.set(3, 3.2, 14); camera.lookAt(0, 0.8, 0);
+} else if (view === 'portrait' || view === 'body' || view === 'pose') {
+  const a = add({ species, breed, position: [0, 0, 0], heading: Number(q.get('yaw') || 0.5), brain: false });
+  if (view === 'pose') a.play(q.get('pose') || 'sit', 1e9);
+  frameFn = () => {
+    const H = a.height, z = Number(q.get('zoom') || 1);
+    if (view === 'portrait') { const h = a.head().getWorldPosition(new THREE.Vector3()), fw = new THREE.Vector3(0, 0, 1).applyQuaternion(a.object.quaternion); const d = Math.max(0.35, a.spec.head.len * 3.2) / z;
+      camera.position.copy(h).addScaledVector(fw, d * 0.9).add(new THREE.Vector3(fw.z * d * 0.45, d * 0.12, -fw.x * d * 0.45)); camera.lookAt(h.clone().addScaledVector(fw, a.spec.head.len * 0.35).add(new THREE.Vector3(0, -a.spec.head.len * 0.15, 0))); }
+    else { const L = Math.max(a.length, H) * 1.5 / z; camera.position.set(L * 0.95, H * 0.75, L * 1.1); camera.lookAt(0, H * 0.5, 0); }
+  };
+} else if (view === 'herd') {
+  const n = Number(q.get('n') || 30);
+  const w = createWildlife({ scene, engine, heightAt, area: { center: [0, 0], radius: 40 }, groups: [{ species, count: n }, { species: 'horse', count: 4 }, { species: 'sheep', count: 6 }], seed, player: () => player });
+  actors.push(w); camera.position.set(0, 9, 48); camera.lookAt(0, 0, 0);
+} else if (view === 'birds') {
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 1.2, 12), new THREE.MeshStandardMaterial({ color: '#6a5440', roughness: 0.9 })); post.position.set(0, heightAt(0, 0) + 0.6, 0); post.castShadow = true; scene.add(post);
+  const top = new THREE.Vector3(0, heightAt(0, 0) + 1.2, 0);
+  add({ species: q.get('bird') || 'seagull', perch: top, heading: 0.9, stay: true });
+  add({ species: 'eagle', position: [-3, 0, -6], flying: true, altitude: 3.5, flyRadius: 6 });
+  add({ species: 'seagull', position: [3, 0, -4], flying: true, altitude: 2.8, flyRadius: 5, seed: 4 });
+  add({ species: 'chicken', position: [1.6, 0, 1.2], heading: -0.5 });
+  camera.position.set(1.4, top.y + 0.2, 2.6); camera.lookAt(-0.2, top.y + 0.5, -1.5);
+} else if (view === 'water') {
+  const shore = (pos) => { for (let r = 1; r < 30; r += 0.5) for (let k = 0; k < 24; k++) { const a = k / 24 * Math.PI * 2, x = pos.x + Math.cos(a) * r, z = pos.z + Math.sin(a) * r; if (heightAt(x, z) < water.level) return new THREE.Vector3(pos.x + Math.cos(a) * (r - 0.6), 0, pos.z + Math.sin(a) * (r - 0.6)); } return null; };
+  const d = add({ species: 'deer', breed: 'stag', position: [2.5, 0, -3.8], heading: Math.PI * 0.9, brain: false }); d.play('drink', 1e9);
+  add({ species: 'deer', breed: 'doe', position: [4.2, 0, -3.2], heading: Math.PI * 0.8, brain: false }).play('drink', 1e9);
+  add({ species: 'horse', breed: 'grey', position: [-3.5, 0, -3.6], heading: Math.PI * 1.1, brain: false }).play('drink', 1e9);
+  for (let i = 0; i < 4; i++) add({ species: 'duck', position: [-2 + i * 1.3, 0, -10 - i * 0.8], waterLevel: water.level, seed: i + 2 });
+  for (let i = 0; i < 2; i++) add({ species: 'swan', position: [1 + i * 2.5, 0, -13], waterLevel: water.level, seed: i + 9 });
+  add({ species: 'frog', position: [0.6, 0, -4.2], heading: 0.5, brain: false });
+  add({ species: 'turtle', position: [-1.2, 0, -4.4], heading: 2.2 });
+  const sw = createSwarm({ scene, kind: 'dragonflies', center: [0, 0, -9], radius: 6, heightAt: () => water.level }); actors.push(sw);
+  camera.position.set(1.0, 1.6, 4.5); camera.lookAt(0.5, 0.2, -7);
+} else if (view === 'sea') {
+  for (let i = 0; i < 3; i++) add({ species: 'dolphin', position: [i * 3 - 3, 0, -30 - i * 2], waterLevel: water.level, depth: 1.2, area: { center: [0, -32], radius: 14 }, seed: i + 1 });
+  add({ species: 'shark', position: [6, 0, -40], waterLevel: water.level, depth: 1.5, area: { center: [4, -40], radius: 12 } });
+  add({ species: 'whale', position: [-10, 0, -80], waterLevel: water.level, depth: 5, area: { center: [-10, -90], radius: 30 } });
+  add({ species: 'crocodile', position: [2, 0, -3], heading: 2.6 }); add({ species: 'snake', position: [-2, 0, -1], heading: 0.4 });
+  camera.position.set(0, 3, 6); camera.lookAt(0, -0.5, -25);
+} else if (view === 'run' || view === 'flee') {
+  if (view === 'flee') { const a = add({ species, breed, position: [0, 0, 0], heading: 0 }); player = new THREE.Vector3(0, 0, -3); a.speed = a.spec.gaits.canter; follow = a; frameFn = () => { player.set(a.object.position.x, 0, a.object.position.z - 6); }; }
+  else { const a = add({ species, breed, position: [0, 0, 0], heading: 0, brain: false }); const v = Number(q.get('speed') || a.spec.gaits.gallop);
+    a.drive(v, Number(q.get('turn') || 0)); a.speed = v; follow = a; }
+}
+const clock = new THREE.Clock();
+function step(dt) {
+  for (const a of actors) a.update(dt, a.animals ? camera : { camera, player, time: Number(q.get('time') || 12), waterLevel: water ? water.level : undefined });
+  if (follow) { const p = follow.object.position, side = Number(q.get('side') || 1); camera.position.set(p.x + 5.5 * side * follow.height, p.y + follow.height * 0.9, p.z + 1.5 * follow.height); camera.lookAt(p.x, p.y + follow.height * 0.55, p.z + 0.5); sun.position.set(p.x + 8, 12, p.z + 6); sun.target.position.copy(p); }
+  if (frameFn) frameFn();
+}
+for (let t = 0; t < T0; t += 1 / 30) { step(1 / 30); if (worldStep) worldStep(1 / 30); }
+step(1 / 60);
+window.__frames = 0; let ft = 0;
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05); const t0 = performance.now(); if (!q.get('paused')) step(dt); if (worldStep) worldStep(dt); if (post) post.render(dt); else renderer.render(scene, camera); ft = ft * 0.95 + (performance.now() - t0) * 0.05;
+  window.__frames++; if (window.__frames % 10 === 0) hud.textContent = `${view} ${species}${breed ? ' ' + breed : ''}  ${ft.toFixed(1)} ms  calls ${renderer.info.render.calls}  tris ${(renderer.info.render.triangles / 1000).toFixed(0)}k` + (actors[0] && actors[0].state ? `  state ${actors[0].state}` : '');
+});
+</script></body></html>
