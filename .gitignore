@@ -2,3 +2,7 @@ dist/
 *.pem
 node_modules/
 .DS_Store
+# Epic's UE5 mannequins renamed (Manny, Quinn, the training mannequin): Unreal licence, not ours to redistribute
+libraries/graphics/assets/models/mech.glb
+libraries/graphics/assets/models/mech_slim.glb
+libraries/graphics/assets/models/training_dummy.glb
