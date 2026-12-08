@@ -35,7 +35,7 @@ def taubin_smooth(
     deg = np.asarray(A.sum(axis=1)).ravel()
     inv_deg = np.where(deg > 0, 1.0 / np.maximum(deg, 1.0), 0.0)
     W = sparse.diags(inv_deg) @ A
-    L = W - sparse.eye(n, format="csr")
+    L = W - sparse.diags((deg > 0).astype(np.float64), format="csr")  # vertices on no face stay put (not pulled to the origin)
 
     P = V.astype(np.float64).copy()
     for _ in range(iters):
@@ -51,7 +51,9 @@ def loop_subdivide(
     levels: int = 1,
     max_faces: int = 120000,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-    """Exact Loop (1987) triangle subdivision with boundary crease preservation and UV interpolation."""
+    """Exact Loop (1987) triangle subdivision with boundary crease preservation and UV interpolation.
+
+    UV may carry any per-vertex attributes (N x k: UVs, colours), interpolated linearly; face i becomes faces 4i..4i+3."""
     V = V.astype(np.float64)
     F = F.astype(np.int32)
     UV = UV.astype(np.float64) if UV is not None else None
@@ -73,7 +75,7 @@ def loop_subdivide(
 
         edge_index: dict[tuple[int, int], int] = {}
         new_edge_verts = np.zeros((len(e_map), 3), dtype=np.float64)
-        new_edge_uv = np.zeros((len(e_map), 2), dtype=np.float64) if UV is not None else None
+        new_edge_uv = np.zeros((len(e_map), UV.shape[1]), dtype=np.float64) if UV is not None else None
         boundary_nbrs: dict[int, list[int]] = {}
         all_nbrs: list[list[int]] = [[] for _ in range(n_v)]
 

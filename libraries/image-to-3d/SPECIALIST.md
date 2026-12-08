@@ -1,7 +1,7 @@
 ---
 name: image3d
 use: Turn any user-attached reference image(s) into game-ready 3D characters (.glb), 3D props (.glb), or full playable 3D scenes/environments guided by what the user asks to extract.
-when: \b(image[- ]to[- ]3d|image3d|photo[- ]to[- ]3d|turn .*image.* into 3d|from (this|these|the) (image|photo|screenshot|attachment|picture)s?|reconstruct 3d|extract .*3d|multi[- ]image)\b
+when: \b(image[- ]to[- ]3d|image3d|photo[- ]to[- ]3d|turn .*image.* into 3d|3d .{0,60}from (this|these|the|my|a) (image|photo|screenshot|attachment|picture)s?|reconstruct 3d|extract .*3d|multi[- ]image 3d)\b
 expects: \.(glb|gltf)$|blueprint\.json$
 ---
 
@@ -20,9 +20,11 @@ This specialist converts **1 or more reference images** plus a **selective extra
      - `MESHY_API_KEY` → Meshy Image-to-3D PBR `.glb`
      - `FAL_KEY` → fal.ai Hunyuan3D-2 textured `.glb`
      - Every neural mesh is automatically run through `bin/blender_forge.py -- optimize` (re-centered, feet/base snapped to `y = 0`, normalized height, decimated to ≤ 35k game-ready triangles, smooth shading).
-   - **100% Local Offline Forge (Blender 5.1 Headless — zero API keys required):**
-     - `character`: Forges a custom-paletted, fully rigged humanoid `.glb` matching the attached image's exact colors and material sheen (`manny` / `quinn` / `training`), compatible with the bundled 46-clip CC0 `universal_mocap.glb` animation pack.
-     - `prop`: Sculpts a UV-textured 3D relief/prop `.glb` directly from the image.
+   - **Local real 3D (no key): lens `model3d`** (TripoSR on this computer, and TripoSG for characters and creatures when installed): the next choice after the API keys and before Blender, for a character, creature or prop. The mesh is made from the picture itself, at real size; characters are rigged, four-legged creatures get a quadruped rig, and `model.json` beside `model.glb` is the model3d prop contract (`--backend model3d` forces it). A run takes about 1-2 minutes for a prop, about 3 minutes for a character or creature (TripoSG: face, fingers, cloth), about 15 s when the same picture is made again.
+   - **When nothing makes the picture's shape, the call fails** (`ok: false` with the reason, e.g. model3d's own error): it does not hand back a mannequin. Tell the person what failed; do not build on a stand-in.
+   - **Offline Blender stand-in (Blender 5.1 headless, only with `--backend blender`):** the CLI prints `fidelity: stand-in` for these. Tell the user it is not the picture's shape (model3d's engine is installed by Lens Code, never from a task):
+     - `character`: a stock rigged mannequin (`mech` / `mech_slim` / `training`) recoloured with the picture's palette, compatible with the bundled 46-clip CC0 `universal_mocap.glb` pack.
+     - `prop`: the picture as a UV-textured relief card, not a 3D model of it.
      - `scene`: Generates a displaced terrain/backdrop `.glb` + `blueprint.json` + immediately playable `scene.html` combining matched Poly Haven CC0 HDRI, PBR materials, and photoscanned 3D props.
 
 ## Commands (run from project workspace)
@@ -46,7 +48,7 @@ node --use-system-ca {dir}/bin/image_to_3d.mjs \
   --name hillside_scene \
   --out ./assets/reconstructed_scene
 
-# 3. Multi-image fusion (character from image 2 + environment from image 1)
+# 3. Multi-image fusion (environment from image 1; NOTE: the character is still taken from image 1 only, "from image 2" is not honoured yet)
 node --use-system-ca {dir}/bin/image_to_3d.mjs \
   --image /path/to/valley.jpg \
   --image /path/to/runner.png \
@@ -62,13 +64,14 @@ node --use-system-ca {dir}/bin/image_to_3d.mjs \
 blender --background --python {dir}/bin/blender_forge.py -- \
   optimize --in raw_scan.glb --out game_ready.glb --height 1.8 --max-tris 35000
 
-# Forge a custom UE5-style rigged mannequin with custom colors
+# Forge a custom rigged mannequin with custom colors
 blender --background --python {dir}/bin/blender_forge.py -- \
-  mannequin --style manny --primary-hex "#4a5568" --accent-hex "#00e5ff" --out custom_hero.glb
+  mannequin --style mech --primary-hex "#4a5568" --accent-hex "#00e5ff" --out custom_hero.glb
 ```
 
 ## Loading Reconstructed Assets in `lens-graphics`
 
+- **Four-legged creature `.glb` (model3d):** load with `createProp({ scene, url: './assets/<dir>/model.glb' })` from the `prop.js` written beside it (reads `model.json`, walks on four legs); `loadModel` also reads the plan and puts no humanoid mocap on it.
 - **Character `.glb`:** Load directly via `loadModel('./assets/reconstructed_hero/model.glb', { scene, height: 1.82, heightAt })` + `loadMocap(body)` from `lens-graphics/assets.js`, and drive with `character.js` + `traversal.js`.
 - **Full Blueprint:** Import `{ loadBlueprint }` from `{dir}/src/reconstruct.js` and pass `./assets/reconstructed_scene/blueprint.json` with `{ renderer, scene, sky, materials, heightAt }`.
 - **Always visually verify** the generated `scene.html` (or your integrated game) in a real browser screenshot before reporting done.

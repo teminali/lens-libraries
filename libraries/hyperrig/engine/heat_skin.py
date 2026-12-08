@@ -8,7 +8,7 @@ weights flow smoothly around shoulders, elbows, hips, and knees without EVER ble
 air gaps between arms and torso or left and right legs!
 
 Supports:
-  - `biped`: full 24-bone UE5/Mixamo-compatible anatomical skeleton with PCA limb-axis tracing
+  - `biped`: full 24-bone standard humanoid (Mixamo-named) anatomical skeleton with PCA limb-axis tracing
   - `quadruped`: 22-bone four-legged animal skeleton with spine arc & 4-bone articulated tail
   - `winged`: biped/creature skeleton + articulated left & right multi-segment wing chains
   - `custom`: arbitrary user-supplied joint tree JSON (mechs, tentacles, dragons, props)
@@ -87,8 +87,8 @@ def _pca_axis(pts: np.ndarray, origin: np.ndarray, hint_dir: np.ndarray) -> tupl
     return axis, max(length, 0.08)
 
 
-def extract_biped_skeleton(V: np.ndarray, with_fingers: bool = False) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, np.ndarray], list[str]]:
-    """Extracts a full 24-bone (or 55-bone with `--fingers`: 30 finger phalanges + eyes + jaw) UE5/Mixamo anatomical biped skeleton."""
+def extract_biped_skeleton(V: np.ndarray, with_fingers: bool = False, F: np.ndarray | None = None) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, np.ndarray], list[str]]:
+    """Extracts a full 24-bone (or 55-bone with `--fingers`: 30 finger phalanges + eyes + jaw) Mixamo-named anatomical biped skeleton."""
     H = float(V[:, 1].max())
     cx = 0.5 * float(V[:, 0].min() + V[:, 0].max())
     notes: list[str] = []
@@ -204,6 +204,11 @@ def extract_biped_skeleton(V: np.ndarray, with_fingers: bool = False) -> tuple[l
         J[f"{side}ToeBase"] = np.array([ax, 0.022 * H, max(az + 0.055 * H, tz_front - 0.025 * H)])
         tails[f"{side}ToeBase"] = np.array([ax, 0.015 * H, max(tz_front, az + 0.09 * H)])
 
+    arms, follows = {}, {}
+    if F is not None:  # with the faces, the arm ends and fingers are found on the mesh (limb_fit.py), not laid out by proportion
+        from limb_fit import fit_arms
+        arms = fit_arms(V, F, J, tails, H, notes)
+
     hierarchy = [
         ("Hips", None), ("Spine", "Hips"), ("Spine1", "Spine"), ("Spine2", "Spine1"), ("Neck", "Spine2"), ("Head", "Neck"),
         *([("Jaw", "Head")] if "Jaw" in J else []),
@@ -266,8 +271,14 @@ def extract_biped_skeleton(V: np.ndarray, with_fingers: bool = False) -> tuple[l
                     bones_map[f"{bkey}{seg}{S}"] = jn
                     parent_j = jn
                 tails[f"{side}Hand{fname}3"] = base_pt + f_dir * flen
+        if arms:
+            from limb_fit import fit_fingers
+            follows = fit_fingers(V, F, J, tails, H, arms, notes)
 
     joints = [{"name": n, "parent": p, "pos": [float(x) for x in J[n]]} for n, p in hierarchy]
+    for j in joints:
+        if j["name"] in follows:
+            j["follows"] = follows[j["name"]]
     return joints, bones_map, tails, notes
 
 
@@ -485,4 +496,18 @@ def compute_heat_skinning(
         "solver": "geodesic-cotangent-laplacian-heat",
         "capsules": bone_capsules,
     }
+    # a joint that "follows" another (fingers the mesh joins into one paddle, limb_fit.py) hands its skin to that joint:
+    # the part moves as one, so bones the mesh cannot follow separately never shear it
+    idx_of = {j["name"]: i for i, j in enumerate(joints)}
+    remap = np.arange(n_j)
+    for i, j in enumerate(joints):
+        if j.get("follows") in idx_of:
+            remap[i] = idx_of[j["follows"]]
+    if (remap != np.arange(n_j)).any():
+        jidx = remap[jidx]
+        for a in range(jidx.shape[1]):  # merge the weights of influences that now name the same joint
+            for b in range(a + 1, jidx.shape[1]):
+                same = (jidx[:, a] == jidx[:, b]) & (weights[:, b] > 0)
+                weights[same, a] += weights[same, b]; weights[same, b] = 0
+        stats["followed"] = int((remap != np.arange(n_j)).sum())
     return jidx, weights, stats

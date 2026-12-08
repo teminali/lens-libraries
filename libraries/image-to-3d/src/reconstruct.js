@@ -36,7 +36,7 @@ export async function loadBlueprint(blueprintUrlOrObj, opts = {}) {
       body = await loadModel(modelUrl, { scene, height: opts.height ?? 1.82, heightAt, shadows: true, position: opts.position });
       if (bp.character?.mocap !== false) await loadMocap(body);
     } catch (_) {
-      body = await loadCharacter(bp.character?.preset || 'ue5_manny', { scene, height: opts.height ?? 1.82, heightAt, sky, position: opts.position });
+      body = await loadCharacter(bp.character?.preset || 'mech', { scene, height: opts.height ?? 1.82, heightAt, sky, position: opts.position });
     }
   } else if (bp.mode === 'prop') {
     const p = await loadProp(modelUrl, { scene, position: opts.position || [0, 0, 0], scale: opts.scale ?? 1.4, heightAt, sky, materials });
@@ -53,7 +53,7 @@ export async function loadBlueprint(blueprintUrlOrObj, opts = {}) {
     ));
     props.push(...loaded);
     if (bp.take?.includes('character')) {
-      body = await loadCharacter(bp.character?.preset || 'ue5_manny', { scene, position: [0, 0, 1.2], height: 1.82, heightAt, sky });
+      body = await loadCharacter(bp.character?.preset || 'mech', { scene, position: [0, 0, 1.2], height: 1.82, heightAt, sky });
     }
   }
 

@@ -1,0 +1,86 @@
+<!doctype html><html><head><meta charset="utf-8"><title>hyperrig check: one rigged model in every game state</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}
+#hud{position:fixed;left:12px;top:10px;font:12px/1.5 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000;white-space:pre;pointer-events:none}
+.lab{position:fixed;font:600 12px/1.2 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000,0 0 4px #000;transform:translate(-50%,0);pointer-events:none;white-space:nowrap}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/","lens-graphics/":"../../graphics/src/"}}</script>
+</head><body><div id="hud"></div><div id="labels"></div><script type="module">
+// Check a rigged character before a game uses it: one model (a hyperrig or model3d output, or any rigged .glb) in a row of game states, with the
+// 46-clip CC0 mocap retargeted onto it (lens-graphics loadCharacter + mocap). Look for: feet on the ground, facing the camera (+Z), no stretched or
+// torn skin at shoulders / hips / knees, arms that swing (not glued to the body), the head and jaw moving with the body, the right size (1.75 m post).
+// Four-legged rigs (hyperrig --plan quadruped) get no humanoid mocap: lens-graphics animator.js walks them on four legs.
+//   ?model=<url of the .glb, relative to this page or absolute>   (default: the bundled hyperrig guardian)
+//   ?states=idle,walk,run,jump,swim,cheer,hit,death   (any of those, in order) · ?view=front|side|back|top · ?height=1.8 · ?mocap=0 (the file's own clips)
+//   ?via=model loads a four-legged rig through model.js (default: model3d prop.js) · ?bones=1 shows the skeleton · ?t=<seconds> simulated before the first frame (a fixed pose for screenshots)
+// Run from libraries/: serve the folder, open hyperrig/demos/check.html?model=/path/under/served/root/hero.glb
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { loadCharacter, loadMocap } from 'lens-graphics/assets.js';
+import { createProp } from '../../model3d/src/prop.js';
+const q = new URLSearchParams(location.search), T0 = Number(q.get('t') || 0), view = q.get('view') || 'front';
+const url = q.get('model') || '../../graphics/assets/models/hyperrig_guardian.glb';
+const STATES = (q.get('states') || 'idle,walk,run,jump,swim,cheer,hit,death').split(',');
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(22, innerWidth / innerHeight, 0.05, 300);
+scene.background = new THREE.Color('#a9bccf');
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.5;
+const sun = new THREE.DirectionalLight('#fff2e0', 2.4); sun.position.set(5, 9, 8); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 6, bottom: -6, near: 1, far: 40 }); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02;
+scene.add(sun, new THREE.HemisphereLight('#d6e4ff', '#5a4a38', 0.6));
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(80, 40), new THREE.MeshStandardMaterial({ color: '#8a9a72', roughness: 0.95 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const grid = new THREE.GridHelper(80, 80, '#5d6b4c', '#748460'); grid.position.y = 0.002; scene.add(grid);
+const info = await fetch(url.replace(/\.glb$/i, '.json')).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+const H = Number(q.get('height') || info?.size?.[1] || 1.75), gap = Math.max(H * 0.95, info?.size ? Math.max(info.size[0], info.size[2]) * 1.2 : 0) + (q.get('view') === 'side' ? 2.6 : 0), x0 = -(STATES.length - 1) * gap / 2;
+const side = view === 'side', slot = (x) => (side ? [0, 0, -x] : [x, 0, 0]);   // the side view lines them up along z
+const post = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.75), new THREE.MeshStandardMaterial({ color: '#d33' })); post.position.set(...slot(x0 - gap * 0.75)).setY(0.875); scene.add(post);
+const hud = document.getElementById('hud'), labels = document.getElementById('labels');
+const cells = [];
+for (let i = 0; i < STATES.length; i++) {
+  // the sidecar <name>.json (hyperrig and model3d both write it) says the body plan; four-legged rigs load through model3d prop.js, as a game loads them
+  // (?via=model loads them through lens-graphics model.js instead, which reads the plan from the bind pose)
+  const body = info?.rig?.plan === 'quadruped' && q.get('via') !== 'model' ? (await createProp({ scene, url, info, position: slot(x0 + i * gap) })).body
+    : await loadCharacter(url, { scene, height: H, mocap: false, position: slot(x0 + i * gap), heading: 0, bones: info?.rig?.boneMap });
+  // the CC0 mocap is humanoid: a four-legged rig keeps the procedural four-leg gait (humanoid clips would stand it up)
+  if (q.get('mocap') !== '0' && body.animator?.plan !== 'quadruped') await loadMocap(body);
+  const el = document.createElement('div'); el.className = 'lab'; el.textContent = STATES[i]; labels.appendChild(el);
+  if (q.get('bones') === '1' && body.skeleton) { const h = new THREE.SkeletonHelper(body.object); h.material.depthTest = false; scene.add(h); }
+  cells.push({ body, state: STATES[i], el, t: 0, x: x0 + i * gap });
+}
+const b0 = cells[0].body;
+hud.textContent = `${url.split('/').pop()}  ${b0.source?.fallback ? 'FAILED TO LOAD (figure fallback): ' + b0.source.error : `${b0.animator?.plan || '?'} rig, ${b0.clips?.length || 0} clips, ${Object.keys(b0.bones || {}).length} mapped bones, ${b0.meshes?.length || 0} meshes`}`;
+if (!b0.source?.fallback && b0.bones) console.log('mapped bones:', Object.keys(b0.bones).join(','), 'clips:', (b0.clips || []).length);
+const cheerClip = (b) => (b.clips || []).find((n) => /cheer|celebrat|victory|dance/i.test(n));
+function drive(c, dt) {
+  const b = c.body, t0 = c.t, k = H / 1.75; c.t += dt;
+  const at = (period, when = 0) => Math.floor((c.t - when) / period) > Math.floor((t0 - when) / period) || (t0 === 0 && when === 0);
+  switch (c.state) {
+    case 'walk': c.v = 1.4 * k; b.update(dt, { speed: c.v }); break;
+    case 'run': c.v = 4.2 * k; b.update(dt, { speed: c.v }); break;
+    case 'jump': { const p = c.t % 1.8; b.update(dt, p < 0.9 ? { state: 'jump', grounded: false } : { speed: 0 }); break; }
+    case 'swim': c.v = 1; b.update(dt, { state: 'swim', speed: c.v }); break;
+    case 'cheer': { if (!c.on) { const n = cheerClip(b); if (n) b.play(n, { loop: true }); c.on = true; } b.update(dt, { speed: 0 }); break; }
+    case 'hit': { if (at(1.6)) b.react('hit', new THREE.Vector3(0, 0, -1), 1); b.update(dt, { speed: 0 }); break; }
+    case 'death': { if (at(4)) b.die(new THREE.Vector3(0, 0, -1)); if (at(4, 3.2)) b.revive(); b.update(dt, { speed: 0 }); break; }
+    default: b.update(dt, { speed: 0 });
+  }
+  // moving cells really travel (foot planting needs the root to move), forward over a short stretch, then start again
+  const span = side ? 2.5 : Math.max(2.5, (c.v || 0) * 0.9), d = c.v ? ((c.t * c.v) % span) - span / 2 : 0;
+  c.body.object.position.set(...slot(c.x)); c.body.object.translateZ(d);
+}
+const span = (STATES.length + 1) * gap, tanH = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), dist = Math.max(span / 2 / tanH / camera.aspect * 1.05, H * 0.62 / tanH) + H * 0.5;
+const focus = new THREE.Vector3(...slot(-gap * 0.35)).setY(H * 0.55);
+const dir = { front: [0, 0.08, 1], side: [1, 0.08, 0], back: [0, 0.18, -1], top: [0, 1, 0.35] }[view] || [0, 0.18, 1];
+camera.position.copy(focus).addScaledVector(new THREE.Vector3(...dir).normalize(), dist); camera.lookAt(focus);
+for (let t = 0; t < T0; t += 1 / 30) for (const c of cells) drive(c, 1 / 30);
+const timer = new THREE.Timer(), v = new THREE.Vector3(); window.__frames = 0;
+window.check = { cells, scene, camera, renderer, THREE };
+renderer.setAnimationLoop(() => {
+  timer.update(); const dt = q.has('t') ? 0 : Math.min(timer.getDelta(), 0.05);
+  for (const c of cells) {
+    if (dt) drive(c, dt);
+    v.set(...slot(c.x)).setY(-0.05).project(camera); c.el.style.left = `${(v.x * 0.5 + 0.5) * innerWidth}px`; c.el.style.top = `${(-v.y * 0.5 + 0.5) * innerHeight + 6}px`;
+  }
+  renderer.render(scene, camera); window.__frames++;
+});
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+</script></body></html>

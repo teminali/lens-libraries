@@ -17,6 +17,9 @@ import shape  # noqa: E402
 from glb import write_glb  # noqa: E402
 
 TSR_DIR = Path(os.environ.get("LENS_TRIPOSR_DIR", Path.home() / ".cache/lens-models/image3d/TripoSR"))
+# TripoSG (MIT, VAST-AI + Tripo): a far more detailed shape (faces, fingers, cloth) in ~2-3 minutes; its source, weights and own
+# Python live here (installed by Lens Code); our runner, painter and band are in tsg/. Used for characters and creatures when present.
+TSG_DIR = Path(os.environ.get("LENS_TRIPOSG_DIR", Path.home() / ".cache/lens-models/triposg"))
 WORK = Path(os.environ.get("LENS_IMAGE3D_WORK", Path.home() / ".cache/lens-models/image3d/work"))
 DEFAULT_SIZE = {"prop": {"height": 0.6}, "vehicle": {"length": 4.2}, "building": {"height": 7}, "furniture": {"height": 0.9},
                 "plant": {"height": 4}, "character": {"height": 1.75}, "creature": {"length": 1.2}}
@@ -69,7 +72,16 @@ def model():
     if "tsr" not in _st:
         from tsr.system import TSR
         t = time.time()
-        m = TSR.from_pretrained("stabilityai/TripoSR", config_name="config.yaml", weight_name="model.ckpt")
+        try:
+            m = TSR.from_pretrained("stabilityai/TripoSR", config_name="config.yaml", weight_name="model.ckpt")
+        except RuntimeError as e:
+            if "state_dict" not in str(e):
+                raise
+            # Wukong run 2 (2026-12-08): an install had replaced the engine's packages (transformers 5 renames the layers the weights were saved with) and the
+            # error was a page of layer names. Say what changed; never how to install (a model given install steps rebuilds the engine mid-task).
+            import transformers
+            raise RuntimeError(f"the 3D engine's packages changed: TripoSR's weights do not fit transformers {transformers.__version__} (it works with the versions in "
+                               f"requirements.lock.txt). The engine is installed by Lens Code, not from a task: tell the person the 3D engine needs reinstalling.") from None
         m.renderer.set_chunk_size(131072 if device() != 'cpu' else 8192)
         m.to(device())
         _st["tsr"] = m
@@ -163,7 +175,22 @@ def srgb_to_linear(c):
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 
 
+def tsg_ready():
+    return (TSG_DIR / "weights/TripoSG/transformer/diffusion_pytorch_model.safetensors").exists() and (TSG_DIR / ".venv/bin/python").exists()
+
+
+def engine_for(job):
+    e = job.get("engine", "auto")
+    if e == "auto":
+        return "triposg" if job.get("kind", "prop") in ("character", "creature") and tsg_ready() else "triposr"
+    if e == "triposg" and not tsg_ready():
+        raise RuntimeError(f"engine triposg asked for, but TripoSG is not installed in {TSG_DIR} (weights/TripoSG and .venv)")
+    return e
+
+
 def make(job):
+    if engine_for(job) == "triposg":
+        return make_tsg(job)
     t0 = time.time(); times = {}
     kind = job.get("kind", "prop")
     if kind not in shape.DENSITY:
@@ -224,6 +251,77 @@ def make(job):
     ext = np.ptp(Vm, 0)
     info = {"name": name, "kind": kind, "file": f"{name}.glb", "size": shape._r(ext), "triangles": int(tris), "colliders": cols, "mass": mass,
             "density": float(job.get("density") or shape.DENSITY[kind]), "orientation": {**oinfo, "front": job.get("front", "auto")}, "source": str(job["picture"])}
+    if noc: info["noCollide"] = noc
+    info.update(extra)
+    if rig:
+        info["rig"] = {"plan": rig["plan"], "bones": rig["names"], "boneMap": rig["bones"], "notes": rig["notes"]}
+    info["seconds"] = round(time.time() - t0, 1); info["times"] = times
+    (out / f"{name}.json").write_text(json.dumps(info, indent=1))
+    return info
+
+
+def make_tsg(job):
+    """TripoSG's shape, painted with the picture's own pixels (tsg/paint.py), sized; characters rigged by hyperrig with the
+    arm ends and fingers found on the full-detail shape (hyperrig/engine/limb_fit.py)."""
+    import subprocess
+    t0 = time.time(); times = {"engine": "triposg"}
+    kind = job.get("kind", "character")
+    if kind not in shape.DENSITY:
+        raise ValueError(f"unknown kind {kind} (prop, vehicle, building, furniture, plant, creature, character)")
+    name = job["name"]; out = Path(job["out"]); out.mkdir(parents=True, exist_ok=True)
+    work = WORK / name; work.mkdir(parents=True, exist_ok=True)
+    size = {k: float(job[k]) for k in ("height", "length", "width") if job.get(k)} or DEFAULT_SIZE[kind]
+    st = os.stat(job["picture"]); key = f"tsg|{Path(job['picture']).resolve()}|{st.st_size}|{st.st_mtime}|{job.get('cutout', 'auto')}|{job.get('steps', 25)}"
+    raw = work / "tsg_shape.glb"
+    if (work / "tsg_key.txt").exists() and (work / "tsg_key.txt").read_text() == key and raw.exists():
+        rgba = Image.open(work / "cutout.png"); times["reused"] = True   # same picture as last time: the shape is already made
+    else:
+        rgba = cutout(job["picture"], job.get("cutout", "auto")); rgba.save(work / "cutout.png"); times["cutout"] = round(time.time() - t0, 1)
+        t = time.time()
+        r = subprocess.run([str(TSG_DIR / ".venv/bin/python"), str(HERE / "tsg/run.py"), str(work / "cutout.png"), str(raw), "--steps", str(int(job.get("steps", 25)))],
+                           capture_output=True, text=True, env={**os.environ, "LENS_TRIPOSG_DIR": str(TSG_DIR)})
+        if r.returncode != 0 or not raw.exists():
+            raise RuntimeError("TripoSG made no shape: " + (r.stderr or r.stdout).strip()[-600:])
+        times["shape"] = round(time.time() - t, 1)
+        (work / "tsg_key.txt").write_text(key)
+    t = time.time()
+    sys.path.insert(0, str(HERE / "tsg"))
+    from paint import paint, load_mesh as load_glb
+    p = paint(str(raw), rgba, faces=int(job.get("faces", 50000)), texture=int(job.get("texture", 2048)), log=lambda m: None)
+    times["paint"] = round(time.time() - t, 1); t = time.time()
+    Vm, k = shape.place(p["V"], size)
+    F = p["F"]
+    rig = None
+    if kind == "character" and job.get("rig", True):
+        sys.path.insert(0, str(HERE.parent.parent / "hyperrig" / "engine"))
+        from glb_io import weld
+        from heat_skin import extract_biped_skeleton, compute_heat_skinning
+        Vr, Fr = load_glb(str(raw))                 # the full-detail shape, turned into the picture's frame and placed the same way
+        Vr, _ = shape.place(Vr @ p["R"].T, size)
+        _, Vr, Fr = weld(Vr, Fr)
+        joints, bones_map, tails, notes = extract_biped_skeleton(Vr, with_fingers=bool(job.get("fingers", True)), F=Fr)
+        rep_, Vw, Fw = weld(Vm, F)
+        jidx, w, _ = compute_heat_skinning(Vw, Fw, joints, tails=tails)
+        names = [j["name"] for j in joints]
+        rig = {"joints": [{"name": j["name"], "parent": names.index(j["parent"]) if j.get("parent") else -1, "pos": j["pos"]} for j in joints],
+               "jidx": jidx[rep_], "w": w[rep_], "bones": bones_map, "plan": "biped", "notes": notes, "names": names}
+    elif kind == "creature" and job.get("rig", True):
+        import rig as rigmod
+        rig = rigmod.rig(Vm, F, job.get("plan"))
+    times["rig"] = round(time.time() - t, 1); t = time.time()
+    cols, noc, mass, extra = shape.colliders_for(kind, Vm, F, rig["plan"] if rig else job.get("plan"))
+    if job.get("density"): mass = round(mass / shape.DENSITY[kind] * float(job["density"]), 1)
+    if job.get("mass"): mass = float(job["mass"])
+    import io
+    buf = io.BytesIO(); p["image"].save(buf, format="PNG")
+    skin = {"joints": rig["joints"], "jidx": rig["jidx"], "w": rig["w"]} if rig else None
+    uv = p["uv"] * [1, -1] + [0, 1]               # paint gives GL uvs (origin bottom-left); glTF wants the origin top-left
+    write_glb(out / f"{name}.glb", Vm, normals(Vm, F), F, uvs=uv, png=buf.getvalue(), skin=skin, name=name)
+    times["write"] = round(time.time() - t, 1)
+    ext = np.ptp(Vm, 0)
+    info = {"name": name, "kind": kind, "file": f"{name}.glb", "size": shape._r(ext), "triangles": int(len(F)), "colliders": cols, "mass": mass,
+            "density": float(job.get("density") or shape.DENSITY[kind]), "engine": "triposg",
+            "orientation": {"camera": p["camera"], "outline_match": round(p["match"], 2), "seen": round(p["seen"], 2)}, "source": str(job["picture"])}
     if noc: info["noCollide"] = noc
     info.update(extra)
     if rig:

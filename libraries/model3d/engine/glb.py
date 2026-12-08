@@ -1,7 +1,7 @@
 """Minimal glTF 2.0 binary writer for model3d: one mesh (positions, smooth normals, vertex colours or a baked texture) and, optionally, a skin.
 
 write_glb(path, pos, nrm, idx, colors=None, uvs=None, png=None, skin=None, name="model")
-  pos/nrm float (N,3), idx int (M,3), colors float (N,3|4) 0..1, uvs float (N,2), png = PNG bytes of the base-colour texture.
+  pos/nrm float (N,3), idx int (M,3), colors float (N,3|4) 0..1, uvs float (N,2) in glTF order (origin top-left: texel row = v * height), png = PNG bytes of the base-colour texture.
   skin = { "joints": [ { "name", "parent" (index or -1), "pos" [x,y,z] world bind position } ], "jidx" int (N,4), "w" float (N,4) }
   Joints are written with identity rotations (bind pose = translations only), so inverse bind matrices are pure translations.
 """

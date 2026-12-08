@@ -2,7 +2,7 @@
 Lens Blender 5.1 Headless Asset & Character Forge.
 
 Usage:
-  blender --background --python blender_forge.py -- mannequin --style manny|quinn|training --out path/to/out.glb
+  blender --background --python blender_forge.py -- mannequin --style mech|mech_slim|training --out path/to/out.glb
   blender --background --python blender_forge.py -- optimize --in raw.glb --out game.glb [--height 1.8] [--max-tris 35000]
   blender --background --python blender_forge.py -- pack-gltf --in file.gltf --out file.glb
   blender --background --python blender_forge.py -- image-relief --image ref.jpg --out scene.glb [--mode prop|terrain|backdrop] [--size 12] [--depth 2.5]
@@ -81,7 +81,7 @@ def add_sculpted_part(name, kind, loc, scale, rot=(0, 0, 0), mat=None, bevel=0.0
             v.co.y *= rad * 0.94
             v.co.z *= 1.0
     elif kind == "chest":
-        # Sculpted UE5 anatomical pectoral/ribcage armor plate
+        # Sculpted pectoral/ribcage armor plate
         bmesh.ops.create_uvsphere(bm, u_segments=28, v_segments=20, radius=1.0)
         for v in bm.verts:
             z = v.co.z
@@ -99,7 +99,7 @@ def add_sculpted_part(name, kind, loc, scale, rot=(0, 0, 0), mat=None, bevel=0.0
                 scap = math.exp(-((z - 0.25) * 2.4) ** 2) * math.exp(-((abs(v.co.x) - 0.4) * 2.5) ** 2)
                 v.co.y += scap * 0.1
     elif kind == "head":
-        # Sleek UE5 mannequin helmeted head with jawline & subtle visor plane
+        # Sleek helmeted mannequin head with jawline & subtle visor plane
         bmesh.ops.create_uvsphere(bm, u_segments=28, v_segments=20, radius=1.0)
         for v in bm.verts:
             if v.co.z < 0:
@@ -143,16 +143,16 @@ def add_sculpted_part(name, kind, loc, scale, rot=(0, 0, 0), mat=None, bevel=0.0
     return obj
 
 
-def build_ue5_mannequin(style="manny", out_path="ue5_manny.glb", opts=None):
+def build_mannequin(style="mech", out_path="mech.glb", opts=None):
     """
-    Generates an Unreal Engine 5-inspired articulated humanoid mannequin (Manny / Quinn / Training)
+    Generates an articulated humanoid mannequin (mech / mech_slim / training)
     with hard-surface anatomical armor plates, recessed dark mechanical joints, emissive chest core,
     and a clean standard humanoid skeleton compatible with lens-graphics model.js + traversal.js.
     Faces -Y in Blender (which glTF exports as +Z forward, +Y up, feet on y = 0).
     """
     opts = opts or {}
     clear_scene()
-    fem = 1.0 if style == "quinn" else 0.0
+    fem = 1.0 if style == "mech_slim" else 0.0
     training = (style == "training")
 
     def parse_hex(h, default):
@@ -163,19 +163,19 @@ def build_ue5_mannequin(style="manny", out_path="ue5_manny.glb", opts=None):
             return default
         return tuple(((int(s[i:i+2], 16) / 255.0) ** 2.2) for i in (0, 2, 4))
 
-    if style == "manny":
+    if style == "mech":
         shell_mat = make_pbr_mat("ArmorShell", parse_hex(opts.get("primary-hex"), (0.56, 0.59, 0.63)), metallic=float(opts.get("metallic", 0.82)), roughness=0.26, coat=0.35, coat_rough=0.1)
         accent_mat = make_pbr_mat("ArmorTrim", parse_hex(opts.get("secondary-hex"), (0.20, 0.22, 0.25)), metallic=0.72, roughness=0.34)
         joint_mat = make_pbr_mat("MechJoint", (0.06, 0.065, 0.075), metallic=0.45, roughness=0.42)
         core_col = parse_hex(opts.get("accent-hex"), (0.18, 0.88, 1.0))
         core_mat = make_pbr_mat("CoreGlow", core_col, metallic=0.0, roughness=0.1, emission=core_col, emission_strength=4.5)
-    elif style == "quinn":
+    elif style == "mech_slim":
         shell_mat = make_pbr_mat("ArmorShell", parse_hex(opts.get("primary-hex"), (0.86, 0.87, 0.90)), metallic=float(opts.get("metallic", 0.15)), roughness=0.24, coat=0.65, coat_rough=0.08)
         accent_mat = make_pbr_mat("ArmorTrim", parse_hex(opts.get("secondary-hex"), (0.28, 0.30, 0.35)), metallic=0.6, roughness=0.32)
         joint_mat = make_pbr_mat("MechJoint", (0.08, 0.085, 0.10), metallic=0.4, roughness=0.45)
         core_col = parse_hex(opts.get("accent-hex"), (0.25, 0.85, 1.0))
         core_mat = make_pbr_mat("CoreGlow", core_col, metallic=0.0, roughness=0.1, emission=core_col, emission_strength=4.0)
-    else:  # UE5 Game Animation Sample Orange Training Mannequin or custom-paletted character
+    else:  # the orange training dummy, or a custom-paletted character
         c1 = parse_hex(opts.get("primary-hex"), (0.86, 0.44, 0.18))
         c2 = parse_hex(opts.get("secondary-hex"), (c1[0] * 0.72, c1[1] * 0.72, c1[2] * 0.72))
         c3 = parse_hex(opts.get("accent-hex"), (c1[0] * 0.55, c1[1] * 0.55, c1[2] * 0.55))
@@ -184,7 +184,7 @@ def build_ue5_mannequin(style="manny", out_path="ue5_manny.glb", opts=None):
         joint_mat = make_pbr_mat("TrainingJoint", c3, metallic=0.08, roughness=0.38)
         core_mat = make_pbr_mat("TrainingCore", c1, metallic=0.05, roughness=0.36)
 
-    # Height & proportions in Blender Z-up metres (1.80 m Manny/Training, 1.72 m Quinn)
+    # Height & proportions in Blender Z-up metres (1.80 m mech/training, 1.72 m mech_slim)
     H = 1.72 if fem else 1.80
     S = H / 1.80
     sh_x = (0.185 if fem else 0.212) * S
@@ -325,7 +325,7 @@ def build_ue5_mannequin(style="manny", out_path="ue5_manny.glb", opts=None):
     bpy.context.view_layer.objects.active = parts[0]
     bpy.ops.object.join()
     mesh_obj = bpy.context.active_object
-    mesh_obj.name = f"UE5_{style.capitalize()}"
+    mesh_obj.name = f"Mannequin_{style}"
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
 
     # Ensure feet rest cleanly on z = 0
@@ -498,7 +498,7 @@ def image_relief(image_path, out_path, mode="terrain", size=12.0, depth=2.2):
 if __name__ == "__main__":
     cmd, opts = parse_args()
     if cmd == "mannequin":
-        build_ue5_mannequin(opts.get("style", "manny"), opts.get("out", "ue5_manny.glb"), opts)
+        build_mannequin(opts.get("style", "mech"), opts.get("out", "mech.glb"), opts)
     elif cmd == "optimize":
         optimize_asset(opts["in"], opts["out"], opts.get("height"), opts.get("max-tris", 35000))
     elif cmd == "pack-gltf":
