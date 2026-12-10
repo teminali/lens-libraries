@@ -38,19 +38,25 @@ function releases() {
   try { return JSON.parse(gh('release', 'list', '--repo', REPO, '--limit', '200', '--json', 'tagName')).map((r) => r.tagName); } catch (_) { return []; }
 }
 
-/** One library's release: its version's archives, by platform, with address, size and checksum (read back from GitHub, so the index says what is there). */
+/** One library's release: its version's archives, by platform, with address, size and checksum (read back from GitHub, so the index says what is there).
+ *  GitHub hashes every asset it stores (`digest`, "sha256:<hex>"): that and its size are the index's line, with no download (2026-12-10: every publish
+ *  downloaded ~4 GB to hash them again; tools/check-index-reads-digests.mjs). An asset without a digest is downloaded and hashed here. */
 function assetsOf(tag) {
   const info = JSON.parse(gh('release', 'view', tag, '--repo', REPO, '--json', 'assets'));
-  const dl = fs.mkdtempSync(path.join(os.tmpdir(), 'lens-lib-'));
+  let dl = null;
   const out = {};
   for (const a of info.assets) {
     const m = /-(any|[a-z]+-[a-z0-9]+)\.(tar\.gz|zip)$/.exec(a.name);
     if (!m) continue;
+    const url = `https://github.com/${REPO}/releases/download/${tag}/${a.name}`;
+    const kept = /^sha256:([0-9a-f]{64})$/.exec(a.digest || '');
+    if (kept && Number.isInteger(a.size) && a.size > 0) { out[m[1]] = { url, sha256: kept[1], size: a.size }; continue; }
+    dl = dl || fs.mkdtempSync(path.join(os.tmpdir(), 'lens-lib-'));
     gh('release', 'download', tag, '--repo', REPO, '--pattern', a.name, '--dir', dl, '--clobber');
     const file = path.join(dl, a.name);
-    out[m[1]] = { url: `https://github.com/${REPO}/releases/download/${tag}/${a.name}`, sha256: sha256(file), size: fs.statSync(file).size };
+    out[m[1]] = { url, sha256: sha256(file), size: fs.statSync(file).size };
   }
-  fs.rmSync(dl, { recursive: true, force: true });
+  if (dl) fs.rmSync(dl, { recursive: true, force: true });
   return out;
 }
 
