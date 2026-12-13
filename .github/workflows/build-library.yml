@@ -11,6 +11,7 @@ on:
         type: choice
         options:
           - cutout
+          - fonts
           - lfm3-omni
       version:
         description: Version (x.y.z)
@@ -60,6 +61,40 @@ jobs:
       - name: Attach it to the release
         run: |
           bash tools/attach-release.sh cutout "$VERSION" "dist/cutout-$VERSION-darwin-arm64.tar.gz"
+
+  fonts:
+    if: inputs.id == 'fonts'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build the archive from google/fonts, every file converted to woff2
+        run: |
+          pip install --quiet uv
+          node libraries/fonts/build.js "$VERSION" | tail -3
+      - name: Check the archive
+        run: |
+          set -euo pipefail
+          ARCHIVE="dist/fonts-$VERSION-any.tar.gz"
+          X="$(mktemp -d)"
+          tar -xzf "$ARCHIVE" -C "$X"
+          node -e '
+            const fs = require("fs"), at = process.argv[1], { version, families, more } = JSON.parse(fs.readFileSync(`${at}/index.json`, "utf8")), all = [...families, ...more];
+            const asked = JSON.parse(fs.readFileSync("libraries/fonts/families.json", "utf8")), wanted = asked.families.length + Object.values(asked.more).flat().length;
+            const bad = all.filter((f) => !f.files.length || !fs.existsSync(`${at}/families/${f.slug}/OFL.txt`) || f.files.some((x) => fs.readFileSync(`${at}/families/${f.slug}/${x.file}`).toString("latin1", 0, 4) !== "wOF2"));
+            console.log(`${version}: ${families.length} families and ${more.length} more, of ${wanted} asked for`);
+            if (version !== process.env.VERSION || bad.length || all.length < wanted * 0.98) { console.error("not whole:", bad.map((f) => f.slug).join(", ")); process.exit(1); }
+          ' "$X"
+          ls -l "$ARCHIVE"
+          sha256sum "$ARCHIVE"
+      - name: Attach it to the release
+        run: |
+          bash tools/attach-release.sh fonts "$VERSION" "dist/fonts-$VERSION-any.tar.gz"
 
   lfm3-omni:
     if: inputs.id == 'lfm3-omni'

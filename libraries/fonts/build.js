@@ -7,7 +7,8 @@
  *
  * For each family in families.json, from github.com/google/fonts (ofl/<slug>): its font files converted to woff2 (fontTools, through uv), its OFL.txt, and
  * what METADATA.pb says of it. The archive holds:
- *   index.json                 { version, families: [{ family, slug, category, designer, axes: [{ tag, min, max }], files: [{ file, style, weight }] }] }
+ *   index.json                 { version, families: [{ family, slug, category, designer, axes: [{ tag, min, max }], files: [{ file, style, weight }] }], more: [{ kind, ...the same }] }
+ *                              `more` is the lettering of one kind each (pixel, script, stencil, ...): an app that does not know the list reads `families` alone
  *   families/<slug>/*.woff2    families/<slug>/OFL.txt
  *   VERSION, NOTICE.md
  * A family the repository does not hold (renamed or removed) is left out with a warning, never guessed.
@@ -22,9 +23,17 @@ if (!/^\d+\.\d+\.\d+$/.test(VERSION || '')) { console.error('usage: node librari
 const HERE = __dirname;
 const ROOT = path.join(HERE, '..', '..');
 const RAW = 'https://raw.githubusercontent.com/google/fonts/main/ofl';
-const { families } = JSON.parse(fs.readFileSync(path.join(HERE, 'families.json'), 'utf8'));
+const { families, more } = JSON.parse(fs.readFileSync(path.join(HERE, 'families.json'), 'utf8'));
+const wanted = [...families.map((slug) => [slug, '']), ...Object.entries(more).flatMap(([kind, slugs]) => slugs.map((slug) => [slug, kind]))]; // [slug, kind]: the kind of one listed under `more`
 
-const listing = (slug) => { try { return JSON.parse(execFileSync('gh', ['api', `repos/google/fonts/contents/ofl/${slug}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })).map((f) => f.name); } catch (_) { return null; } };
+/** Every file of ofl/, asked once: slug -> its file names. */
+function listings() {
+  const tree = (at) => JSON.parse(execFileSync('gh', ['api', `repos/google/fonts/git/trees/${at}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
+  const all = tree(`${tree('main').tree.find((e) => e.path === 'ofl').sha}?recursive=1`), of = new Map();
+  if (all.truncated) throw new Error('google/fonts: the listing came cut short');
+  for (const { path: p } of all.tree) { const [slug, name, deeper] = p.split('/'); if (name && !deeper) of.set(slug, [...(of.get(slug) || []), name]); }
+  return of;
+}
 const get = async (url) => { const r = await fetch(url); if (!r.ok) throw new Error(`${url}: ${r.status}`); return Buffer.from(await r.arrayBuffer()); };
 
 /** The parts of METADATA.pb (protobuf text) the index keeps. */
@@ -48,9 +57,10 @@ function metadata(text) {
   fs.mkdirSync(ttf);
   const index = [];
   const convert = []; // [ttf, woff2]
-  for (const slug of families) {
-    const names = listing(slug);
-    if (!names || !names.includes('METADATA.pb') || !names.includes('OFL.txt')) { console.warn(`fonts: ${slug} is not in google/fonts ofl/, left out`); continue; }
+  const have = listings();
+  const one = async ([slug, kind]) => {
+    const names = have.get(slug);
+    if (!names || !names.includes('METADATA.pb') || !names.includes('OFL.txt')) { console.warn(`fonts: ${slug} is not in google/fonts ofl/, left out`); return null; }
     const meta = metadata((await get(`${RAW}/${slug}/METADATA.pb`)).toString('utf8'));
     const dir = path.join(out, 'families', slug);
     fs.mkdirSync(dir);
@@ -66,20 +76,21 @@ function metadata(text) {
       files.push({ source: f.filename, file, style: f.style, weight: f.weight });
     }
     const wght = meta.axes.find((a) => a.tag === 'wght');
-    index.push({
-      family: meta.family, slug, category: meta.category, designer: meta.designer,
+    console.log(`fonts: ${meta.family} (${files.length} file${files.length === 1 ? '' : 's'})`);
+    return {
+      ...(kind ? { kind } : {}), family: meta.family, slug, category: meta.category, designer: meta.designer,
       axes: meta.axes,
       // a variable font covers its whole weight axis; a static one its own weight
       files: files.map((f) => ({ file: f.file, style: f.style, weight: wght && /\[/.test(f.source) ? `${wght.min} ${wght.max}` : String(f.weight) }))
-    });
-    console.log(`fonts: ${meta.family} (${files.length} file${files.length === 1 ? '' : 's'})`);
-  }
-  // every file to woff2 in one Python run
+    };
+  };
+  for (let i = 0; i < wanted.length; i += 12) index.push(...(await Promise.all(wanted.slice(i, i + 12).map(one))).filter(Boolean)); // twelve at a time, in the list's order
+  // every file to woff2 in one Python run, one process a core (fifteen minutes for 957 files on one)
   const list = path.join(work, 'convert.json');
   fs.writeFileSync(list, JSON.stringify(convert));
   execFileSync('uv', ['run', '--quiet', '--with', 'fonttools', '--with', 'brotli', 'python3', '-c',
-    'import json,sys\nfrom fontTools.ttLib import TTFont\nfor a,b in json.load(open(sys.argv[1])):\n  f=TTFont(a); f.flavor="woff2"; f.save(b)', list], { stdio: 'inherit' });
-  fs.writeFileSync(path.join(out, 'index.json'), `${JSON.stringify({ version: VERSION, families: index }, null, 2)}\n`);
+    'import json,sys,multiprocessing as m\nfrom fontTools.ttLib import TTFont\ndef one(ab):\n  f=TTFont(ab[0]); f.flavor="woff2"; f.save(ab[1])\nm.get_context("fork").Pool().map(one,json.load(open(sys.argv[1])),1)', list], { stdio: 'inherit' });
+  fs.writeFileSync(path.join(out, 'index.json'), `${JSON.stringify({ version: VERSION, families: index.filter((f) => !f.kind), more: index.filter((f) => f.kind) }, null, 2)}\n`);
   fs.writeFileSync(path.join(out, 'VERSION'), `${VERSION}\n`);
   fs.copyFileSync(path.join(HERE, 'NOTICE.md'), path.join(out, 'NOTICE.md'));
   fs.mkdirSync(path.join(ROOT, 'dist'), { recursive: true });

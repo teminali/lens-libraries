@@ -105,6 +105,7 @@ const DRY = process.argv.includes('--dry-run');
 const [id, version, ...archives] = process.argv.slice(2).filter((a) => a !== '--dry-run');
 if (id) {
   if (!/^\d+\.\d+\.\d+$/.test(version || '') || !archives.length) { console.error('usage: node tools/publish.js <id> <version> <platform>=<archive> [...]'); process.exit(2); }
-  release(id, version, archives);
+  if (DRY) console.log(`dry run: would release ${id} ${version} with ${archives.join(', ')}`); // (it uploaded the archive all the same until 2026-12-13)
+  else release(id, version, archives);
 }
 publishIndex();
