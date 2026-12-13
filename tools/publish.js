@@ -90,7 +90,13 @@ function publishIndex() {
     libraries.push({ id: lib.id, name: lib.name, summary: lib.summary, version: latest, ...(lib.license ? { license: lib.license } : {}), assets, ...(lib.check ? { check: lib.check } : {}) });
   }
   const text = `${JSON.stringify({ version: 1, libraries }, null, 2)}\n`;
-  if (DRY) { console.log(`dry run, nothing signed or uploaded. index would list: ${libraries.map((l) => `${l.id} ${l.version}`).join('; ') || 'nothing'}`); return; }
+  if (DRY) { // what would change, entry by entry: an unfinished library.json in the tree goes out with the index too
+    let live = { libraries: [] }; try { live = JSON.parse(gh('release', 'download', 'index', '--repo', REPO, '--pattern', 'libraries.json', '--output', '-')); } catch { /* no index yet */ }
+    const was = new Map(live.libraries.map((l) => [l.id, l])), changed = libraries.filter((l) => JSON.stringify(l) !== JSON.stringify(was.get(l.id))), gone = live.libraries.filter((l) => !libraries.some((n) => n.id === l.id));
+    console.log(`dry run, nothing signed or uploaded. index would list: ${libraries.map((l) => `${l.id} ${l.version}`).join('; ') || 'nothing'}`);
+    for (const l of changed) console.log(`changed: ${l.id}: ${Object.keys(l).filter((k) => JSON.stringify(l[k]) !== JSON.stringify((was.get(l.id) || {})[k])).join(', ')}`); for (const l of gone) console.log(`gone: ${l.id} ${l.version}`);
+    return;
+  }
   const sig = crypto.sign(null, Buffer.from(text), crypto.createPrivateKey(fs.readFileSync(KEY_FILE, 'utf8'))).toString('base64');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lens-index-'));
   fs.writeFileSync(path.join(dir, 'libraries.json'), text);
