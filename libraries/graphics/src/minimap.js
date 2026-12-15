@@ -11,19 +11,25 @@
  *   const map = createMinimap({ terrain });                          // or { height: (x, z) => y, size: 5000 }
  *   const goal = map.addMarker({ x: 400, z: -900, color: '#ffcc33', label: 'Tower' });
  *   // every frame:
- *   map.update(player.position, camera);                             // or map.update(position, headingRadians): 0 = north (-Z), PI/2 = east (+X)
+ *   map.update(player.position, camera);                             // or map.update(rider.position, rider) (a lens mover: its heading, 0 = +Z, is turned for you)
+ *   // a bare NUMBER is a compass bearing: 0 = north (-Z), PI/2 = east (+X): NOT a lens heading (0 = +Z); for one pass the mover, or Math.PI - heading
  *
  * Options (all optional except a height source): terrain (from createTerrain: its height, moisture, biomes, sea level and size are used) or
  * heightfield (from createHeightfield) or height ((x, z) => y), size (metres the map covers, terrain.size or 5000), center ([x, z] of the map, [0, 0]),
  * pixels (resolution of the painted map, 512), seaLevel (terrain's or 0), snowLine (terrain's or none), contour (metres between contour lines, 20; 0 = off),
  * rivers ([[[x, z], ...], ...] paths painted as rivers), corner ('top-right' | 'top-left' | 'bottom-right' | 'bottom-left', 'top-right'),
  * shape ('round' | 'square', 'round'), diameter (CSS px of the HUD, 190), margin (CSS px from the corner, 18), range (metres across the HUD, size/5),
- * rotate (true: player faces up; false: north up and the arrow turns), viewCone (true), parent (DOM element: the map mounts there in normal flow, no fixed
+ * rotate (true: player faces up; false: north up and the arrow turns), viewCone (true), arrow (true: the player arrow and the heading readout; false for
+ * strategy / builder maps with no player: pass a fixed centre to update() and range = size to show the whole map), parent (DOM element: the map mounts there in normal flow, no fixed
  * position or z-index, e.g. createMinimap({ terrain, parent: ui.hud.slot('top-right') }); without it, fixed in `corner` of document.body. Moved into another
  * element later (ui.hud.add('top-right', map.element)), it drops the fixed position by itself).
  * Returned: { element (the HUD div), canvas (the painted map), ready (Promise: resolved once the full-resolution map is painted; a quick preview shows
- * at once), update(position, headingOrCamera), addMarker({ x, z, color?, label?, shape?: 'dot' | 'diamond' | 'flag', size? }) -> { set(x, z), remove() },
+ * at once), update(position, camera | mover (anything with a lens `heading`: 0 = +Z) | compass bearing (0 = -Z)), addMarker({ x, z, color?, label?, shape?: 'dot' | 'diamond' | 'flag', size? }) -> { set(x, z), remove() },
  * addPath(points, { color?, width? (metres) }) (roads, rivers), setRange(metres), setVisible(bool), dispose() }.
+ *
+ * API: createMinimap({ terrain | height: (x, z) => y, size, center, rivers, corner, shape, diameter, range, rotate }) ->
+ *   { element, canvas, ready (Promise), update(position, camera | mover with a heading | bearing), addMarker({ x, z, color, label, shape: 'dot' | 'diamond' | 'flag', size }) -> { set(x, z), remove() },
+ *   addPath(points, { color, width }), setRange(metres), setVisible(bool), dispose() }
  */
 import * as THREE from 'three';
 
@@ -157,10 +163,11 @@ export function createMinimap(opts = {}) {
       vc.restore();
       if (m.label && !out) labels.push(X, Y, z, m);
     }
-    // the player arrow
-    vc.save(); vc.translate(r, r); vc.rotate(fwd); const a = 9 * dpr;
+    // the player arrow (arrow: false leaves it out: strategy and builder maps have no player)
+    const a = 9 * dpr;
+    if (o.arrow !== false) { vc.save(); vc.translate(r, r); vc.rotate(fwd);
     vc.beginPath(); vc.moveTo(0, -a * 1.25); vc.lineTo(a * 0.85, a); vc.lineTo(0, a * 0.45); vc.lineTo(-a * 0.85, a); vc.closePath();
-    vc.shadowColor = 'rgba(0,0,0,0.6)'; vc.shadowBlur = 4 * dpr; vc.fillStyle = '#fff'; vc.fill(); vc.shadowBlur = 0; vc.lineWidth = 1.5 * dpr; vc.strokeStyle = '#1b2430'; vc.stroke(); vc.restore();
+    vc.shadowColor = 'rgba(0,0,0,0.6)'; vc.shadowBlur = 4 * dpr; vc.fillStyle = '#fff'; vc.fill(); vc.shadowBlur = 0; vc.lineWidth = 1.5 * dpr; vc.strokeStyle = '#1b2430'; vc.stroke(); vc.restore(); }
     // marker labels last, above the arrow: on the marker's far side from the centre, pushed clear of the arrow's circle when they would cross it
     vc.font = `600 ${10 * dpr}px system-ui, sans-serif`; vc.textAlign = 'center'; vc.lineWidth = 3 * dpr; vc.strokeStyle = 'rgba(0,0,0,0.7)'; vc.fillStyle = '#fff';
     const clear = a * 1.6, th = 10 * dpr;
@@ -187,7 +194,7 @@ export function createMinimap(opts = {}) {
       vc.strokeStyle = 'rgba(255,255,255,0.35)'; vc.lineWidth = 2 * dpr; vc.strokeRect(1, 1, W - 2, W - 2);
     }
     const deg = Math.round(((heading * 180 / Math.PI) % 360 + 360) % 360);
-    hud.textContent = `${DIRS[Math.round(deg / 45) % 8]}  ${String(deg).padStart(3, '0')}°`;
+    if (o.arrow === false) hud.style.display = 'none'; else hud.textContent = `${DIRS[Math.round(deg / 45) % 8]}  ${String(deg).padStart(3, '0')}°`;
   }
 
   const api = {
@@ -197,6 +204,9 @@ export function createMinimap(opts = {}) {
       if (el.parentNode !== mountedIn && el.parentNode) { mountedIn = el.parentNode; floating(mountedIn === document.body); }   // moved by the page
       const px = position.x ?? position[0], pz = position.z ?? position[1];
       if (heading && heading.getWorldDirection) { heading.getWorldDirection(dir); heading = Math.atan2(dir.x, -dir.z); }
+      // a lens mover (slide.js rider, figure, character, vehicle: heading 0 faces +Z, growing toward +X) -> the map's compass bearing (0 = north = -Z): bearing = PI - heading
+      else if (heading && typeof heading === 'object' && Number.isFinite(heading.heading)) heading = Math.PI - heading.heading;
+      if (!Number.isFinite(heading)) heading = 0;
       if (!dirty && Math.abs(px - last.x) < 0.05 && Math.abs(pz - last.z) < 0.05 && Math.abs(heading - last.h) < 0.002) return;
       last.x = px; last.z = pz; last.h = heading; dirty = false; draw(px, pz, heading);
     },

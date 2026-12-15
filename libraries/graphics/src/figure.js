@@ -1,5 +1,7 @@
 /**
- * lens-graphics/figure.js: HD procedural characters as ONE smooth skinned body (people, heavies, children, elders, creatures, undead, drowned, robots, wolves), for three.js r160 and later.
+ * lens-graphics/figure.js: HD procedural characters as ONE smooth skinned body (children, creatures, undead, drowned, robots, wolves), for three.js r160 and later.
+ * Adult humans (kind human, heavy, thin, muscular, teen, elder) come from people.js in a browser: createFigure returns createPerson(...) with the same body
+ * interface (sex, seed, height, skin, hair colour, outfit and colours mapped; held items kept). engine: 'figure' asks for the procedural human by name.
  *
  * A figure is sculpted like clay from a body plan (soft blended shapes on a real skeleton), meshed into one watertight surface (smooth normals, no beads, no seams
  * you can see), skin-weighted from the same shapes, and dressed in layers that are part of that surface (shirt, coat, trousers, boots, hood, hat, armour, hair).
@@ -12,31 +14,57 @@
  *   const ghoul = createFigure({ scene, kind: 'undead', seed: 4, gait: 'shamble', position: [3, 0, 0] });
  *   guard.hand('right').add(myLantern);                       // attach anything to a hand (+Y along the fingers, +Z thumb side)
  *   // every frame: move guard.object (position on the ground, rotation.y = heading), then
- *   guard.update(dt, { lookAt: camera.position });            // speed comes from how object moved (or pass { speed, state, grounded, aim })
+ *   guard.update(dt, { lookAt: camera.position, camera });    // speed comes from how object moved (or pass { speed, state, grounded, aim })
  *   guard.mouth(line.mouth());  ghoul.react('hit', bulletDir, 0.7);  ghoul.die(bulletDir);
+ *   guard.play('cheer'); guard.expression('joy'); guard.viseme('O');     // emote over walking (wave point clap talk...), face, a mouth shape
+ *   const hero = createFigure({ scene, build: 'female', hair: 'braids', outfit: 'adventurer', colors: { skin: '#8d5a3a' } });   // presets + strand hair
+ *   const pim = createFigure({ scene, style: 'chibi', seed: 7 });         // the stylised family (chibi.js): same body interface
  *
- * Options (all optional): scene (adds figure.object), position ([x, y, z]), heading (radians, 0 faces +Z), heightAt ((x, z) => ground y: feet plant on it and
+ * Faces: a face rig under the skin (brows in/out, mouth corners, upper/lower lip, cheeks) moved like blend shapes: expression(name | { name: w }, w = 1) with
+ * EXPRESSIONS neutral smile joy frown sad surprise anger fear disgust smirk wink, viseme(name, hold = 0.35 s) with VISEMES rest A E I O U M F L, and mouth(0..1)
+ * alone also rounds and widens the lips while talking; eyes with a cornea bulge and wet highlight, lids, curled lashes and real brow hairs.
+ * Hair: strand clumps (a second skinned mesh) with anisotropic highlights along the strands; long hair, ponytails and braids swing on spring bones that collide
+ * with the head and shoulders. Cloth: capes and skirts are verlet sheets pinned to the chest / hips that drape over the legs and blow in the wind.
+ * Gestures and emotes: play(name) / gesture(name, { duration, loop }) from animator.js (wave cheer clap talk point shrug nod shake salute bow think victory),
+ * layered over walking; states through update(dt, { state: 'sprint' | 'crouch' | 'land' | 'climb' | 'swim' | ... }).
+ * Options (all optional): style ('realistic' | 'chibi': chibi returns createChibi(opts) from chibi.js), scene (adds figure.object), position ([x, y, z]), heading (radians, 0 faces +Z), heightAt ((x, z) => ground y: feet plant on it and
  * object.y follows it unless snap is false), snap (true), kind ('human' | 'heavy' | 'thin' | 'child' | 'elder' | 'creature' | 'undead' | 'drowned' | 'robot' |
- * 'clockwork' | 'quadruped'), build ('male' | 'female' | 'neutral' | 0..1 femininity: default seeded), seed (1: face, proportions and colours vary with it),
+ * 'clockwork' | 'quadruped' | 'muscular' | 'teen'), build ('male' | 'female' | 'neutral' | 0..1 femininity: default seeded), seed (1: face, proportions and colours vary with it),
  * height (m: kind default, e.g. human 1.78 / 1.66, child 1.2, quadruped 0.8 at the shoulder), shoulders, hips, head, limbs (thickness), arms, legs (length),
- * belly (0..1), muscle (0..1), hunch (0..1), bloat (0..1) (all multipliers default 1 except the 0..1 ones), hair ('short' | 'long' | 'bun' | 'ponytail' | 'bald'), beard (bool),
- * outfit ({ shirt: 'long' | 'short' | false, trousers: 'long' | 'shorts' | false, jacket: bool, coat: bool | 'long', robe: bool, belt: bool, boots: bool, backpack: bool, hood: bool,
+ * belly (0..1), muscle (0..1), hunch (0..1), bloat (0..1) (all multipliers default 1 except the 0..1 ones), hair (HAIR_STYLES: 'short' | 'long' | 'bob' | 'wavy' | 'curly' | 'afro' | 'ponytail' | 'bun' |
+ * 'braids' | 'pixie' | 'mohawk' | 'buzz' | 'bald'), hairCards (true: strand hair; false = the sculpted cap only), beard (bool), face ({ nose, noseW, jaw, cheek, brow,
+ * lips, eyes, chin, eyeFold } multipliers ~0.8..1.2, eyeFold 0..1: seeded), outfit (a preset name from OUTFITS: 'casual' | 'formal' | 'adventurer' | 'armour' |
+ * 'uniform' | 'swimwear' | 'winter' | 'athletic' | 'dress' | 'hero' | 'robe', or { preset: 'formal', ...fields } or the fields:
+ * { shirt: 'long' | 'short' | 'tank' | 'swim' | false, trousers: 'long' | 'shorts' | 'trunks' | false, skirt: 'short' | 'long' | false (cloth), cape: bool | colour (cloth),
+ * glasses: 'round' | 'square' | 'sun' | 'gold' | false, earrings, necklace, scarf, tie, gloves (bools), jacket: bool, coat: bool | 'long', robe: bool, belt: bool, boots: bool | 'shoes', backpack: bool, hood: bool,
  * hat: 'brim' | 'cap' | 'top' | 'helmet' | 'beanie' | 'skiHelmet' | false, goggles: bool, armour: 'chest' | 'shoulders' | 'full' | false, held: 'lantern' | 'torch' | 'sword' | 'staff' | false (right hand), ragged: 0..1 }:
- * unset parts follow the kind), colors ({ skin, hair, eyes, lips, shirt, jacket, coat, trousers, boots, hat, belt, metal, accent, fur, glow }), wet (0..1 sheen, drowned 0.8),
+ * unset parts follow the kind), colors ({ skin (SKIN_TONES lists 11), hair, eyes, lips, skirt, cape, shirt, jacket, coat, trousers, boots, hat, belt, metal, accent, fur, glow }), wet (0..1 sheen, drowned 0.8),
  * detail ('high' (~90-110k triangles: fine face, mouth and fingers; ~0.6 s to build) | 'medium' (~55-70k, ~0.3 s) | 'low' (~15-20k, mitten hands, ~0.1 s: crowds)), gait ('normal' | 'shamble' | 'sneak' | 'march' | 'limp' |
- * 'crawl'), shadows (true), light (false: the held lantern/torch casts a point light).
- * Returned (the body interface character.js and model.js share): { object (move this), mesh (SkinnedMesh), skeleton, bones ({ standardName: Bone }), animator,
+ * 'crawl'), shadows (true), light (false: the held lantern/torch casts a point light), cloth (true: simulate capes / skirts), wind (1: cloth wind
+ * strength), lod (false | { far: 16 }: beyond `far` metres from the camera given to update(dt, { camera }) a 'low' build of the same skeleton is swapped in, the pose updates at half rate and the hair springs rest; crowds use it).
+ * Returned (the body interface character.js and model.js share): { object (move this), mesh (SkinnedMesh), hair (SkinnedMesh | null), cloth ([Mesh]), skeleton, bones ({ standardName: Bone }), animator,
  *   kind, height, gait (get/set), state, update(dt, { speed, direction, state, grounded, vy, lookAt, aim }), setState(name, { fade }), mouth(0..1), blink(),
- *   look(point | null) (kept until changed), react('hit' | 'stagger' | 'flinch', dir, strength), die(dir), revive(), hand('left' | 'right') -> Object3D,
+ *   look(point | null) (kept until changed), expression(name | weights, w), viseme(name, hold), play(name, opts) -> seconds, gesture(name, opts) -> seconds, react('hit' | 'stagger' | 'flinch', dir, strength), die(dir), revive(), hand('left' | 'right') -> Object3D,
  *   head() -> head Bone (for portraits), dispose() }.
  * Crowds: figures with equal options share geometry and material (built once); 20 'high' figures render in ~8 ms a frame with shadows on an M4 Pro; use 'medium' for
  * groups, 'low' beyond ~15 m and for more than ~30 on
  * screen; for hundreds, bake with rig.js createRigCrowd (vertex-animation instancing). FIGURE_KINDS lists the kinds.
+ *
+ * API: createFigure({ scene, position: [x, y, z], heading (0 faces +Z), heightAt, kind: 'human' | 'heavy' | 'child' | 'elder' | 'creature' | 'undead' | 'robot' | 'quadruped' ...,
+ *   build: 'male' | 'female', seed, height, hair (HAIR_STYLES), outfit (OUTFITS name | { jacket, trousers, boots, hat: 'skiHelmet' | 'beanie' | ..., goggles, coat, hood, gloves, held }),
+ *   colors: { skin, hair, jacket, trousers, boots, hat, accent ... }, detail: 'high' | 'medium' | 'low', gait, style: 'realistic' | 'chibi', lod }) -> figure
+ *   figure: object (move and turn this), mesh, skeleton, bones, animator, height, state; update(dt, { speed, state, grounded, lookAt, camera, glide });
+ *   state 'glide' for skiing, boarding, sledding, skating: update(dt, { state: 'glide', glide: { lean: -1..1, crouch: 0..1, air: 0..1, kind: 'ski' | 'snowboard' | 'sled' | 'skate' } })
+ *   setState(name), play(name) -> seconds, gesture(name, opts) -> seconds (wave cheer clap point victory ...), expression(name, w), viseme(name), mouth(0..1), look(point),
+ *   react('hit' | 'stagger' | 'flinch', dir, strength), die(dir) (falls to the ground), revive() (stands again: on restart), hand('left' | 'right') -> Object3D, head() -> Bone, dispose()
+ *   figureMaterial({ sheen, bump, texScale }) -> the MeshPhysicalMaterial figures are drawn with
  */
 import * as THREE from 'three';
-import { createAnimator } from './animator.js';
+import { createAnimator, groundedY } from './animator.js';
+import { createChibi } from './chibi.js';
+import { createPerson, skinColor } from './people.js';
 
-export const FIGURE_KINDS = ['human', 'heavy', 'thin', 'child', 'elder', 'creature', 'undead', 'drowned', 'robot', 'clockwork', 'quadruped'];
+export const FIGURE_KINDS = ['human', 'heavy', 'thin', 'muscular', 'teen', 'child', 'elder', 'creature', 'undead', 'drowned', 'robot', 'clockwork', 'quadruped'];
 
 // ---- small math ---------------------------------------------------------------------------------------------------------------------------------
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x), lerp = (a, b, t) => a + (b - a) * t;
@@ -243,24 +271,45 @@ function chainW(pts, bones, par = -1, child = -1, bl = 0.04) {
 function layer(color, rough, o = {}) { return { c: new THREE.Color(color), rough, metal: o.metal || 0, emis: o.emis || 0, wet: o.wet || 0, det: o.det || [1, 0, 0, 0], cn: o.cn ?? 0.06, cf: o.cf ?? 18 }; }
 
 // ---- the body plans --------------------------------------------------------------------------------------------------------------------------------------
-const SKINS = ['#f1c7a6', '#e0ac87', '#c68863', '#a76c47', '#7f4d2f', '#5c3720'];
+const SKINS = ['#f6d6c4', '#f1c7a6', '#e9bc94', '#e0ac87', '#d29c72', '#c68863', '#a76c47', '#8d5a3a', '#7f4d2f', '#5c3720', '#46291a'];
+export const SKIN_TONES = SKINS;
+// outfit presets: outfit: 'casual' etc. (an object with preset: 'casual' merges your fields over it)
+export const OUTFITS = {
+  casual: { shirt: 'short', trousers: 'long', boots: 'shoes', belt: true },
+  formal: { shirt: 'long', jacket: true, trousers: 'long', boots: 'shoes', tie: true, belt: false, colors: { jacket: '#23262e', trousers: '#23262e', shirt: '#eceae4', accent: '#6b1f2a', boots: '#151210' } },
+  adventurer: { shirt: 'long', jacket: true, trousers: 'long', boots: true, belt: true, backpack: true, hat: 'brim', colors: { jacket: '#5b4a33', trousers: '#4a4234', hat: '#4a3b2a' } },
+  armour: { shirt: 'long', trousers: 'long', boots: true, armour: 'full', hat: 'helmet', belt: true, cape: true, held: 'sword', colors: { accent: '#7a1f1f' } },
+  uniform: { shirt: 'long', jacket: true, trousers: 'long', boots: true, belt: true, hat: 'cap', colors: { jacket: '#1f2b45', trousers: '#1f2b45', hat: '#1f2b45', accent: '#c9a54a' } },
+  swimwear: { shirt: false, trousers: 'trunks', boots: false, belt: false, colors: { trousers: '#1d6fa3' } },
+  winter: { shirt: 'long', coat: true, trousers: 'long', boots: true, hat: 'beanie', scarf: true, gloves: true, colors: { coat: '#7a2e2e', hat: '#d9d2c3', accent: '#d9d2c3' } },
+  athletic: { shirt: 'tank', trousers: 'shorts', boots: 'shoes', belt: false, colors: { shirt: '#e8e6e0', trousers: '#22262e' } },
+  dress: { shirt: 'tank', trousers: false, skirt: 'long', boots: 'shoes', belt: false, necklace: true, earrings: true },
+  hero: { shirt: 'long', trousers: 'long', boots: true, belt: true, cape: true, colors: { accent: '#8c1d24' } },
+  robe: { robe: true, belt: true, hood: true, boots: false },
+};
 const HAIRS = ['#1d1510', '#3b2716', '#5e3d22', '#8a6136', '#b98d55', '#2a2a2a', '#6b2f1a'];
 const CLOTH = ['#3d4a5c', '#5a4632', '#6b2e2e', '#2f4a3a', '#4b4b52', '#7a6a4f', '#283040', '#5c5045'];
 const EYES = ['#4a3220', '#2f5d7a', '#3f6b3a', '#6b5a2a', '#2a2a2a', '#5d7d8c'];
 
 function resolve(o) {
+  if (o.kind && !FIGURE_KINDS.includes(o.kind) && !['zombie', 'dog', 'wolf'].includes(o.kind)) console.warn(`createFigure: unknown kind '${o.kind}', using 'human'. Kinds: ${FIGURE_KINDS.join(', ')} (or style: 'chibi')`);
+  if (typeof o.outfit === 'string' || (o.outfit && o.outfit.preset)) { const name = typeof o.outfit === 'string' ? o.outfit : o.outfit.preset, P = OUTFITS[name];
+    if (!P) console.warn(`createFigure: unknown outfit preset '${name}'. Presets: ${Object.keys(OUTFITS).join(', ')}`);
+    const own = typeof o.outfit === 'object' ? o.outfit : {}; o = { ...o, outfit: { ...(P || {}), ...own }, colors: { ...((P && P.colors) || {}), ...(o.colors || {}) } }; }
+  if (o.hair && !HAIR_STYLES.includes(o.hair)) console.warn(`createFigure: unknown hair '${o.hair}'. Styles: ${HAIR_STYLES.join(', ')}`);
   const kind = FIGURE_KINDS.includes(o.kind) ? o.kind : (o.kind === 'zombie' ? 'undead' : o.kind === 'dog' || o.kind === 'wolf' ? 'quadruped' : 'human');
   const seed = o.seed ?? 1, R = rng(seed * 7.13 + kind.length * 31), pick = a => a[Math.floor(R() * a.length) % a.length];
   let fem = typeof o.build === 'number' ? o.build : o.build === 'female' ? 1 : o.build === 'male' ? 0 : o.build === 'neutral' ? 0.5 : (R() < 0.5 ? 1 : 0);
   const K = {
     human: {}, heavy: { belly: 1, limbs: 1.12, shoulders: 1.06, hips: 1.14, fat: 1 }, thin: { limbs: 0.74, shoulders: 0.92, hips: 0.92, gaunt: 0.4 },
+    muscular: { muscle: 1, limbs: 1.12, shoulders: 1.12, hips: 0.98 }, teen: { height: 1.6, head: 1.1, limbs: 0.9, shoulders: 0.9, hips: 0.92, youth: 0.45 },
     child: { height: 1.22, head: 1.3, limbs: 0.86, shoulders: 0.84, hips: 0.86, legs: 0.9, youth: 1 },
     elder: { hunch: 0.42, limbs: 0.86, age: 1, belly: 0.25, gaunt: 0.3 },
     creature: { hunch: 0.85, arms: 1.32, limbs: 0.8, gaunt: 0.9, claws: 1, monster: 1, height: 1.9 },
     undead: { hunch: 0.35, arms: 1.06, limbs: 0.82, gaunt: 1, rot: 1 }, drowned: { bloat: 1, wet: 0.85, barnacles: 1, seaweed: 1, rot: 0.4 },
     robot: { plan: 'robot' }, clockwork: { plan: 'robot', brass: 1 }, quadruped: { plan: 'quad', height: 0.8 },
   }[kind];
-  if (kind === 'creature' || kind === 'robot' || kind === 'clockwork') fem = Math.min(fem, 0.3);
+  if (kind === 'creature' || kind === 'robot' || kind === 'clockwork' || kind === 'muscular') fem = Math.min(fem, kind === 'muscular' && o.build !== undefined ? fem : 0.3);
   const g = (n, d) => o[n] ?? K[n] ?? d;
   const S = {
     kind, seed, plan: K.plan || 'biped', fem, detail: o.detail || 'high',
@@ -269,8 +318,8 @@ function resolve(o) {
     arms: g('arms', 1), legs: g('legs', 1), belly: g('belly', R() < 0.25 ? 0.3 * R() : 0), muscle: g('muscle', 0.3 + 0.4 * R()), hunch: g('hunch', 0), bloat: g('bloat', 0),
     fat: K.fat || 0, gaunt: K.gaunt || 0, youth: K.youth || 0, age: K.age || 0, claws: K.claws || 0, monster: K.monster || 0, rot: K.rot || 0, brass: K.brass || 0,
     barnacles: K.barnacles || 0, seaweed: K.seaweed || 0, wet: o.wet ?? K.wet ?? 0,
-    face: { nose: 0.85 + 0.3 * R(), noseW: 0.85 + 0.3 * R(), jaw: 0.9 + 0.2 * R(), cheek: 0.85 + 0.3 * R(), brow: 0.8 + 0.4 * R(), lips: 0.85 + 0.3 * R(), eyes: 0.95 + 0.1 * R(), chin: 0.8 + 0.4 * R() },
-    hair: o.hair ?? (kind === 'robot' || kind === 'clockwork' || kind === 'quadruped' ? 'bald' : kind === 'undead' || kind === 'creature' ? (R() < 0.5 ? 'bald' : 'short') : fem > 0.5 ? pick(['long', 'long', 'bun']) : kind === 'child' ? 'short' : pick(['short', 'short', 'bald'])),
+    face: { nose: 0.85 + 0.3 * R(), noseW: 0.85 + 0.3 * R(), jaw: 0.9 + 0.2 * R(), cheek: 0.85 + 0.3 * R(), brow: 0.8 + 0.4 * R(), lips: 0.85 + 0.3 * R(), eyes: 0.95 + 0.1 * R(), chin: 0.8 + 0.4 * R(), eyeFold: (r => r < 0.25 ? 0.5 + 2 * r : 0)(rng(seed * 13.7 + 5)()), ...(o.face || {}) },
+    hair: o.hair ?? (kind === 'robot' || kind === 'clockwork' || kind === 'quadruped' ? 'bald' : kind === 'undead' || kind === 'creature' ? (R() < 0.5 ? 'bald' : 'short') : fem > 0.5 ? pick(['long', 'long', 'bun', 'ponytail', 'bob', 'wavy', 'braids', 'curly', 'afro']) : kind === 'child' ? pick(['short', 'curly', 'short']) : pick(['short', 'short', 'buzz', 'curly', 'bald', 'pixie', 'afro'])),
     beard: o.beard ?? (fem < 0.5 && (kind === 'human' || kind === 'elder' || kind === 'heavy') && R() < 0.35),
   };
   const of = o.outfit || {}, people = S.plan === 'biped', rag = of.ragged ?? (kind === 'undead' ? 0.9 : kind === 'drowned' ? 0.7 : kind === 'creature' ? 1 : 0);
@@ -281,6 +330,7 @@ function resolve(o) {
     boots: of.boots ?? (kind !== 'undead' && kind !== 'drowned' && kind !== 'creature'),
     backpack: of.backpack ?? false, hood: of.hood ?? false, hat: of.hat ?? false, goggles: of.goggles ?? false,
     armour: of.armour ?? false, held: of.held ?? false, ragged: rag,
+    skirt: of.skirt ?? false, cape: of.cape ?? false, glasses: of.glasses ?? false, earrings: of.earrings ?? false, necklace: of.necklace ?? false, scarf: of.scarf ?? false, tie: of.tie ?? false, gloves: of.gloves ?? false,
   } : { held: of.held ?? false, ragged: 0, hat: kind !== 'quadruped' ? of.hat ?? false : false, armour: of.armour ?? false };
   const c = o.colors || {}, skin0 = kind === 'undead' ? pick(['#9aa38a', '#8e9a8a', '#a7a08a']) : kind === 'drowned' ? '#a9b8bb' : kind === 'creature' ? pick(['#6f7a5c', '#5d6b6e', '#7a6458']) : pick(SKINS);
   S.colors = {
@@ -289,7 +339,11 @@ function resolve(o) {
     boots: c.boots || pick(['#2b1f17', '#3d2b1d', '#1e1e1e']), hat: c.hat || pick(['#2a241e', '#3b3026', '#5a4a35']), metal: c.metal || (S.brass ? '#b5893f' : '#9ba2a8'),
     accent: c.accent || '#a8802e', fur: c.fur || pick(['#6d655c', '#4a4038', '#8a7a66', '#2f2b28']), glow: c.glow || (kind === 'robot' ? '#4fd8ff' : '#ffb347'),
     jacket: c.jacket || c.coat || pick(['#27496d', '#9e2a2b', '#2d4739', '#b86b28', '#343a40', '#4a3b2c']), belt: c.belt || '#382518',
+    skirt: c.skirt || pick(['#6b2e4a', '#2f3e5c', '#5a4632', '#8a3b2e', '#2f4a3a', '#c9b48a']), cape: c.cape || c.accent || '#7a1f1f',
   };
+  if (S.outfit.skirt && of.trousers === undefined) S.outfit.trousers = false;
+  S.hairCards = o.hairCards !== false && !['bald', 'buzz'].includes(S.hair) && S.plan === 'biped';
+  S.cloth = o.cloth !== false;
   return S;
 }
 
@@ -301,7 +355,7 @@ function build(S) {
     skin: layer(S.colors.skin, 0.62, { det: [0.35, 0, 0, 0], cn: S.rot ? 0.2 : 0.045, cf: 14, wet: S.wet * 0.75 }),
     lips: layer(S.colors.lips || new THREE.Color(S.colors.skin).lerp(new THREE.Color(S.rot ? '#5d5a66' : '#a4524e'), S.rot ? 0.45 : 0.32).getStyle(), 0.48, { det: [0.35, 0, 0, 0], cn: 0.03, wet: 0.16 }),
     mouth: layer('#3a1418', 0.55, { det: [0, 0, 0, 0], cn: 0, wet: 0.45 }), nail: layer(new THREE.Color(S.colors.skin).lerp(new THREE.Color('#f0d0c8'), 0.45).getStyle(), 0.34, { det: [0, 0, 0, 0], wet: 0.25 }),
-    claw: layer('#2a2420', 0.35, { det: [0, 0, 1, 0] }), hair: layer(S.colors.hair, 0.54, { det: [0, 0, 0, 1], cn: 0.12, cf: 42 }),
+    claw: layer('#2a2420', 0.35, { det: [0, 0, 1, 0] }), hair: layer(S.hairCards ? new THREE.Color(S.colors.hair).multiplyScalar(0.62).getStyle() : S.colors.hair, S.hairCards ? 0.7 : 0.54, { det: [0, 0, 0, 1], cn: 0.12, cf: 42 }),
     shirt: layer(S.colors.shirt, 0.88, { det: [0, 1, 0, 0], cn: 0.04 }), trousers: layer(S.colors.trousers, 0.86, { det: [0, 1, 0, 0], cn: 0.045 }),
     jacket: layer(S.colors.jacket, 0.64, { det: [0, 0.75, 0.25, 0], cn: 0.035, wet: 0.08 }),
     coat: layer(S.colors.coat, 0.82, { det: [0, 0.7, 0.3, 0], cn: 0.04 }),
@@ -310,12 +364,14 @@ function build(S) {
     lens: layer('#1b2e44', 0.06, { metal: 0.35, det: [0, 0, 0, 0], wet: 0.95, cn: 0 }),
     metal: layer(S.colors.metal, 0.3, { metal: 1, det: [0, 0, 0.25, 0], cn: 0.08, cf: 9 }), dark: layer('#2a2c30', 0.48, { metal: 0.65, det: [0, 0, 0.4, 0] }),
     glow: layer(S.colors.glow, 0.3, { emis: 3, det: [0, 0, 0, 0], cn: 0 }), leather: layer(S.colors.belt, 0.5, { det: [0, 0, 1, 0], cn: 0.06 }),
+    accentL: layer(S.colors.accent, 0.55, { det: [0, 1, 0, 0], cn: 0.03 }),
     barnacle: layer('#cfc8b8', 0.9, { det: [1, 0, 1, 0], cn: 0.25, cf: 60 }), fur: layer(S.colors.fur, 0.72, { det: [0, 0, 0, 1], cn: 0.12, cf: 12 }),
     nose: layer('#1d1a19', 0.3, { det: [1, 0, 0, 0], wet: 0.6 }),
   };
-  if (S.plan === 'quad') quadruped(S, { bone, bi, L, paints, props, anchors, regions, marks });
-  else biped(S, { bone, bi, L, paints, props, anchors, regions, marks });
-  return { bones, bi, prims: PR, layers: L, paints, props, anchors, regions, marks };
+  const ctx = { bone, bi, L, paints, props, anchors, regions, marks };
+  if (S.plan === 'quad') quadruped(S, ctx);
+  else ctx.J = biped(S, ctx);
+  return { bones, bi, prims: PR, layers: L, paints, props, anchors, regions, marks, face: ctx.face || null, er: ctx.er || 0.0114, J: ctx.J || null };
 }
 
 // shared biped skeleton (people, creatures, robots): returns joint positions and frames in reference metres (1.75 m adult)
@@ -357,7 +413,9 @@ function hand(s, sd, J, S, ctx, robot) {
   const fat = 1 + S.fat * 0.12 + S.bloat * 0.15;
   if (robot) rbox(at(0.047, 0, 0), V(0.04 * hz, 0.045 * hz, 0.014 * hz), basis, 0.008, { w: bi['hand' + X], l: 'metal', k: 0.002, ws: 0.2, zone: 'hand', side: s });
   else rbox(at(0.047, 0, 0.001), V(0.037 * hz * lm * fat, 0.043 * hz, 0.0125 * hz * fat), basis, 0.011 * hz, { w: handW, k: 0.008, zone: 'hand', side: s });
-  if (!robot) ell(at(0.03, 0.022, 0.006), V(0.016 * hz, 0.026 * hz, 0.013 * hz), basis.clone().multiply(qE(0, 0, 0.4)), { w: handW, k: 0.008, zone: 'hand', side: s }); // thumb pad
+  if (!robot) { ell(at(0.028, 0.021, 0.008), V(0.018 * hz, 0.029 * hz, 0.015 * hz), basis.clone().multiply(qE(0, 0, 0.45)), { w: handW, k: 0.01, zone: 'hand', side: s }); // thenar pad
+    ell(at(0.04, -0.024, 0.006), V(0.012 * hz, 0.03 * hz, 0.011 * hz), basis, { w: handW, k: 0.01, zone: 'hand', side: s });                                     // the pinky-side heel
+    ell(at(0.088, 0, -0.004), V(0.036 * hz * lm, 0.009 * hz, 0.011 * hz), basis, { w: handW, k: 0.008, zone: 'hand', side: s }); }                                  // knuckle ridge
   const F = [['index', 0.026, 0.091, [0.04, 0.025, 0.02], 0.13], ['middle', 0.008, 0.094, [0.045, 0.028, 0.021], 0.03], ['ring', -0.009, 0.091, [0.042, 0.026, 0.02], -0.07], ['pinky', -0.025, 0.084, [0.033, 0.02, 0.018], -0.2]];
   const fl = S.monster ? 1.3 : 1, low = S.detail === 'low';
   const mk = (name, base, dir0, lens, r0, curl0) => {
@@ -379,7 +437,7 @@ function hand(s, sd, J, S, ctx, robot) {
     const dir = d.clone().multiplyScalar(Math.cos(spl)).addScaledVector(wv, Math.sin(spl));
     mk(name, at(lo, wo, 0), dir, lens, 0.0086, 0.1);
   }
-  mk('thumb', at(0.022, 0.022, 0.008), d.clone().multiplyScalar(0.85).addScaledVector(wv, 0.42).addScaledVector(n, 0.32), [0.03, 0.027, 0.022], 0.0105, 0.12);
+  mk('thumb', at(0.02, 0.022, 0.012), d.clone().multiplyScalar(0.86).addScaledVector(wv, 0.2).addScaledVector(n, 0.5), [0.03, 0.025, 0.02], 0.0108, 0.16);
   // the grip anchor: palm centre, +Y along the fingers, +Z thumb side
   const anchor = { bone: 'hand' + X, p: at(0.075, 0.004, 0.026), q: basis.clone() };
   return anchor;
@@ -392,11 +450,25 @@ function face(S, J, ctx) {
   const Rr = (x, y, z) => V(x, y, z).multiplyScalar(hs);
   const inv = qh.clone().invert(), my = -0.0495;
   const mw0 = 0.0215 * (mon ? 1.3 : 1), local = (x, y, z) => V(x, y, z).sub(J.head).applyQuaternion(inv).divideScalar(hs).sub(J.Hc);
+  // face rig: small bones under the skin (brows, mouth corners, lips, cheeks) that expressions and visemes move like blend shapes (soft gaussian weights)
+  const FB = [];
+  if (S.plan === 'biped' && S.kind !== 'robot' && S.kind !== 'clockwork') {
+    const fb = (name, parent, c, r, band = 0) => { const i = bone(name, parent, H(c.x, c.y, c.z)); FB.push({ i, c, r2: r * r, band }); };
+    for (const s of [1, -1]) { const X = s > 0 ? 'L' : 'R';
+      fb('browIn' + X, 'head', V(0.015 * s, 0.027, 0.083), 0.0125); fb('browOut' + X, 'head', V(0.041 * s, 0.024, 0.075), 0.0135);
+      fb('mouth' + X, 'head', V(0.0215 * s, my, 0.087), 0.0115); fb('cheek' + X, 'head', V(0.036 * s, -0.021, 0.066), 0.016); }
+    fb('lipU', 'head', V(0, my + 0.0045, 0.095), 0.0085, 1); fb('lipL', 'jaw', V(0, my - 0.0055, 0.092), 0.0085, -1);
+    ctx.face = { my, names: ['browInL', 'browOutL', 'mouthL', 'cheekL', 'browInR', 'browOutR', 'mouthR', 'cheekR', 'lipU', 'lipL'], jawFamily: [bi.jaw, bi.lipL] };
+  }
   const headW = (x, y, z, add) => { // jaw takes the face below the mouth line: a sharp split between the lips, a soft one across the cheeks (they stretch, not tear); the neck takes the throat
     const p = local(x, y, z), side = sstep(mw0 * 0.95, mw0 * 1.8, Math.abs(p.x));
     const jw = sstep(my + 0.0006 + 0.006 * side, my - 0.0018 - 0.026 * side, p.y) * sstep(-0.045, -0.005, p.z) * (1 - sstep(-0.095, -0.13, p.y) * (1 - sstep(0.0, 0.06, p.z)));
     const nk = sstep(-0.07, -0.14, p.y) * (1 - sstep(0.02, 0.07, p.z)) * 0.9;
-    add(bi.head, (1 - jw) * (1 - nk)); if (jw > 0) add(bi.jaw, jw * (1 - nk)); if (nk > 0) add(bi.neck, nk);
+    let G = 0; const front = sstep(0.035, 0.06, p.z);
+    if (FB.length && front > 0) for (const f of FB) { const d2 = (p.x - f.c.x) ** 2 + (p.y - f.c.y) ** 2 + (p.z - f.c.z) ** 2; if (d2 < f.r2 * 4) { const g = Math.exp(-d2 / f.r2) * front * 0.9 * (f.band ? sstep(0.0008, 0.0042, (p.y - my) * f.band) : (1 - 0.85 * (1 - sstep(0.0012, 0.005, Math.abs(p.y - my))) * (1 - sstep(mw0 * 0.6, mw0 * 1.2, Math.abs(p.x))))); if (g > 0.01) { f.g = g; G += g; } else f.g = 0; } else f.g = 0; }
+    const k = G > 0.92 ? 0.92 / G : 1, rest = 1 - G * k;
+    add(bi.head, (1 - jw) * (1 - nk) * rest); if (jw > 0) add(bi.jaw, jw * (1 - nk) * rest); if (nk > 0) add(bi.neck, nk);
+    if (G > 0) for (const f of FB) if (f.g > 0) add(f.i, f.g * k * (1 - nk));
   };
   // where the head/jaw split is the mouth itself (between the lips, on the front): only there is it painted as the dark lip line
   if (ctx.marks) ctx.marks.mouth = (x, y, z) => { const p = local(x, y, z); return (1 - sstep(mw0 * 0.85, mw0 * 1.05, Math.abs(p.x))) * sstep(0.06, 0.078, p.z) * (1 - sstep(0.012, 0.02, Math.abs(p.y - my))); };
@@ -417,7 +489,7 @@ function face(S, J, ctx) {
     if (rot || mon) ell(H(0.031 * s, 0.006, 0.08), Rr(0.02, 0.014, 0.014), qh, o({ sub: true, k: 0.01 }));
     cone(H(0.044 * s, 0.013, 0.075), H(0.019 * s, 0.014, 0.0825), 0.002 * hs, 0.0024 * hs, o({ k: 0.004 }));          // lid crease fold
     const eid = bone('eye' + (s > 0 ? 'L' : 'R'), 'head', ec), lid = bone('lid' + (s > 0 ? 'L' : 'R'), 'head', ec);
-    eyeProps(props, ec, er, eid, lid, bi.head, S, qh);
+    eyeProps(props, ec, er, eid, lid, bi.head, S, qh); ctx.er = er;
     // ear
     const ear = H(0.073 * s, -0.004, -0.01);
     if (mon) cone(ear, H(0.11 * s, 0.035, -0.03), 0.014 * hs, 0.002, o({ k: 0.006 }));
@@ -428,6 +500,13 @@ function face(S, J, ctx) {
     if (!rot) paints.push({ c: H(0.03 * s, 0.0245, 0.084), r: Rr(0.02, 0.0036 + 0.0018 * (1 - fem), 0.018), q: qW(0, 0, -0.14 * s), color: new THREE.Color(S.colors.hair).multiplyScalar(0.68), amt: 0.82, l: 'skin', n: 0.35 });
     paints.push({ c: ec.clone().add(V(0, 0.003, 0.01).applyQuaternion(qh)), r: Rr(0.019, 0.012, 0.019), color: new THREE.Color(rot ? '#3a3236' : '#6c423a'), amt: rot ? 0.68 : 0.22, l: 'skin' });
     paints.push({ c: H(0.04 * s, -0.024, 0.068), r: Rr(0.024, 0.018, 0.02), color: new THREE.Color(rot ? '#55606a' : '#c86858'), amt: rot ? 0.25 : 0.04 + 0.055 * fem, l: 'skin' });
+  }
+  if (!rot && S.plan === 'biped') { // skin colour zones: warm nose tip, ears and cheeks, cooler beard shadow, a darker eyelid crease (amounts scale with how light the skin is)
+    const lum = new THREE.Color(S.colors.skin).getHSL({}).l, k = clamp((lum - 0.2) / 0.5, 0.25, 1), warm = new THREE.Color('#c24a3c'), cool = new THREE.Color('#5a5f6a');
+    paints.push({ c: H(0, -0.024, 0.104), r: Rr(0.012, 0.012, 0.014), color: warm, amt: 0.12 * k, l: 'skin' });
+    for (const s of [1, -1]) paints.push({ c: H(0.075 * s, -0.004, -0.01), r: Rr(0.016, 0.03, 0.022), color: warm, amt: 0.13 * k, l: 'skin' });
+    paints.push({ c: H(0, -0.088, 0.072), r: Rr(0.022, 0.016, 0.018), color: warm, amt: 0.06 * k, l: 'skin' });
+    if (fem < 0.5 && !S.youth) paints.push({ c: H(0, -0.068, 0.05), r: Rr(0.056, 0.034, 0.05), color: cool, amt: 0.1 * k * (1 - fem), l: 'skin', n: 0.4 });
   }
   ell(H(0, -0.062, 0.03), Rr(0.049 * jaw * fb, 0.034, 0.062), qh, o({ k: 0.016 }));                          // jaw
   ell(H(0, -0.088, 0.071), Rr(0.02 * (1 + 0.2 * (1 - fem)), 0.017, 0.016 * F.chin), qh, o({ k: 0.014 }));     // chin
@@ -462,13 +541,21 @@ const plane = (n, p, noise = 0) => [n.x, n.y, n.z, n.dot(p), noise];   // keeps 
 
 function hairCap(S, J, o, H, Rr, qh, qW, headBone) {
   if (S.hair === 'bald') return;
-  const cr = S.youth ? 1.06 : 1, hp = { g: 1, l: 'hair', k: 0.008, noise: [0.0014, 95], w: headBone };
+  const cr = S.youth ? 1.06 : 1, hp = { g: 1, l: 'hair', k: 0.008, noise: [0.0014, 95], w: headBone }, cards = S.hairCards;
+  if (S.hair === 'mohawk') { ell(H(0, 0.06, -0.01), Rr(0.022, 0.07, 0.1), qh, o({ ...hp, k: 0.012 })); return; }
+  if (S.hair === 'buzz') { ell(H(0, 0.03, -0.013), Rr(0.0752 * cr, 0.0905 * cr, 0.0995 * cr), qh, o({ ...hp, noise: [0.0006, 140], clips: [plane(V(0, -1, 0.44).normalize().applyQuaternion(qh), H(0, 0.034, 0.058))] })); return; }
+  if (S.hair === 'afro') { ell(H(0, 0.05, -0.016), Rr(0.098 * cr, 0.1 * cr, 0.112 * cr), qh, o({ ...hp, k: 0.02, noise: [0.004, 60], clips: [plane(V(0, -1, 0.5).normalize().applyQuaternion(qh), H(0, 0.03, 0.06))] })); }
   const n = V(0, -1, 0.44).normalize().applyQuaternion(qh);   // hairline: forehead high, nape low
+  if (cards) { // strand hair lies on top: the cap is only a thin tinted scalp under it
+    ell(H(0, 0.03, -0.013), Rr(0.0748 * cr, 0.0902 * cr, 0.0992 * cr), qh, o({ ...hp, noise: [0.0005, 140], clips: [plane(n, H(0, 0.032, 0.058))] }));
+    for (const s of [1, -1]) ell(H(0.062 * s, 0.012, -0.014), Rr(0.012, 0.036, 0.044), qh, o({ ...hp, clips: [plane(V(0, -1, 0).applyQuaternion(qh), H(0, -0.014, 0))] }));
+  } else {
   ell(H(0, 0.032, -0.014), Rr(0.078 * cr, 0.094 * cr, 0.102 * cr), qh, o({ ...hp, clips: [plane(n, H(0, 0.032, 0.058))] }));
   // subtle natural front crown volume (hugs the skull cleanly without protruding past the forehead)
   ell(H(0.006, 0.052, 0.002), Rr(0.066 * cr, 0.028 * cr, 0.054 * cr), qW(-0.08, 0.06, -0.04), o({ ...hp, k: 0.016, clips: [plane(V(0, -1, 0.42).normalize().applyQuaternion(qh), H(0, 0.036, 0.058))] }));
   for (const s of [1, -1]) ell(H(0.064 * s, 0.012, -0.014), Rr(0.015, 0.038, 0.046), qh, o({ ...hp, clips: [plane(V(0, -1, 0).applyQuaternion(qh), H(0, -0.014, 0))] }));
-  if (S.hair === 'long') {
+  }
+  if (S.hair === 'long' && !cards) {
     ell(H(0, -0.048, -0.064), Rr(0.078, 0.135, 0.048), qW(-0.12, 0, 0), o({ ...hp, k: 0.018 }));
     for (const s of [1, -1]) {
       ell(H(0.062 * s, -0.028, -0.032), Rr(0.017, 0.088, 0.038), qW(0.05, 0, 0.06 * s), o({ ...hp, k: 0.016 }));
@@ -476,14 +563,14 @@ function hairCap(S, J, o, H, Rr, qh, qW, headBone) {
     }
   }
   if (S.hair === 'bun') ell(H(0, 0.068, -0.092), Rr(0.032, 0.03, 0.032), qh, o({ ...hp, k: 0.01 }));
-  if (S.hair === 'ponytail') cone(H(0, 0.042, -0.094), H(0, -0.11, -0.128), 0.02 * J.hs, 0.011 * J.hs, o({ ...hp, k: 0.012 }));
+  if (S.hair === 'ponytail' && !cards) cone(H(0, 0.042, -0.094), H(0, -0.11, -0.128), 0.02 * J.hs, 0.011 * J.hs, o({ ...hp, k: 0.012 }));
 }
 
 // eyes (iris, pupil, sclera), lids that close over them; skinned to eye / lid / head bones
 function eyeProps(props, c, r, eye, lid, head, S, qh) {
   const g = new THREE.SphereGeometry(r, 40, 28); g.rotateX(Math.PI / 2);
   const p = g.attributes.position, col = new Float32Array(p.count * 3), iris = new THREE.Color(S.colors.eyes), cc = new THREE.Color();
-  const pup = S.kind === 'drowned' ? 0.12 : S.kind === 'creature' ? 0.1 : S.kind === 'quadruped' ? 0.32 : 0.19, irr = S.kind === 'quadruped' ? 1.02 : 0.46;
+  const pup = S.kind === 'drowned' ? 0.12 : S.kind === 'creature' ? 0.1 : S.kind === 'quadruped' ? 0.32 : 0.2, irr = S.kind === 'quadruped' ? 1.02 : 0.5;
   for (let i = 0; i < p.count; i++) {
     const th = Math.acos(clamp(p.getZ(i) / r, -1, 1)), a = Math.atan2(p.getY(i), p.getX(i));
     if (th < pup && S.kind !== 'drowned') cc.setRGB(0.008, 0.008, 0.01);
@@ -496,6 +583,9 @@ function eyeProps(props, c, r, eye, lid, head, S, qh) {
     } else cc.setRGB(0.84, 0.82, 0.79).lerp(new THREE.Color(0.72, 0.46, 0.44), sstep(0.95, 1.75, th) * 0.48);
     col.set([cc.r, cc.g, cc.b], i * 3);
   }
+  // the cornea: a clear dome over the iris, so the wet highlight sits on a bulge and slides across it as the eye turns
+  for (let i = 0; i < p.count; i++) { const th = Math.acos(clamp(p.getZ(i) / r, -1, 1)), cw = irr * 1.18; if (th < cw) { const k = 1 + 0.085 * Math.cos(th / cw * Math.PI / 2) ** 2; p.setXYZ(i, p.getX(i) * k, p.getY(i) * k, p.getZ(i) * k); } }
+  g.computeVertexNormals();
   g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.applyQuaternion(qh); g.translate(c.x, c.y, c.z);
   props.push({ geo: g, bone: eye, mat: [0.03, 0, S.kind === 'creature' ? 1.4 : 0, 1], ao: 0.94 });
   // upper lid (rotates down to blink) and the lower lid — hug the eyeball tightly for natural expression
@@ -611,16 +701,18 @@ function dress(S, J, ctx, W) {
   const up = V(0, 1, 0), dn = V(0, -1, 0), neckN = V(0, 1, 0).applyQuaternion(J.qc), neckP = J.neck.clone().add(V(0, -0.012, 0).applyQuaternion(J.qc));
   const wr = n => [0.0016 + 0.004 * rag, 38 - rag * 16];
   const sleeve = (P, len) => { if (!P.side) return []; const sd = J.side[P.side], end = len === 'long' ? sd.wr.clone().addScaledVector(sd.d, -0.012) : sd.shJ.clone().lerp(sd.elb, 0.55); return [plane(sd.d, end, rag * 0.03)]; };
-  const legEnd = (len) => len === 'shorts' ? J.kneeY + 0.07 : J.ankY + 0.05;
+  const legEnd = (len) => len === 'trunks' ? J.legL - 0.1 : len === 'shorts' ? J.kneeY + 0.07 : J.ankY + 0.05;
   if (O.trousers) for (const P of zones(['pelvis', 'abdomen', 'thigh', 'shin'])) {
-    if (O.trousers === 'shorts' && P.zone === 'shin') continue;
+    if ((O.trousers === 'shorts' || O.trousers === 'trunks') && P.zone === 'shin') continue;
     over(P, { g: 2, l: 'trousers', grow: 0.0045, k: P.zone === 'pelvis' || P.zone === 'thigh' ? 0.05 : 0.02, noise: wr(), clips: [plane(up, V(0, J.legL + 0.13, 0)), plane(dn, V(0, legEnd(O.trousers), 0), rag * 0.04)] });
   }
   if (O.shirt) for (const P of zones(['pelvis', 'abdomen', 'chest', 'upperArm', 'foreArm'])) {
     if (P.zone === 'foreArm' && O.shirt !== 'long') continue;
-    over(P, { g: 3, l: 'shirt', grow: 0.0075, k: 0.025, noise: wr(), clips: [plane(neckN, neckP.clone().addScaledVector(neckN, 0.04)), plane(dn, V(0, J.legL + (O.trousers ? 0.06 : -0.02), 0), rag * 0.05), ...sleeve(P, O.shirt)] });
+    const bare = O.shirt === 'tank' || O.shirt === 'swim'; if (bare && (P.zone === 'upperArm' || P.zone === 'foreArm')) continue;
+    if (O.shirt === 'swim' && J.fem < 0.5) continue;
+    over(P, { g: 3, l: 'shirt', grow: 0.0075, k: 0.025, noise: wr(), clips: [plane(neckN, neckP.clone().addScaledVector(neckN, bare ? -0.07 : 0.04)), plane(dn, V(0, J.legL + (O.trousers ? 0.06 : -0.02), 0), rag * 0.05), ...sleeve(P, O.shirt)] });
   }
-  if (O.shirt) {
+  if (O.shirt && O.shirt !== 'tank' && O.shirt !== 'swim') {
     ell(neckP.clone().add(V(0, 0.01, 0.012).applyQuaternion(J.qc)), V(0.068, 0.05, 0.062), J.qc, { g: 3, sub: true, k: 0.01, l: 'shirt' });   // neckline
     // subtle crew-neck collar rim so shirt meets skin cleanly
     ell(neckP.clone().add(V(0, 0.002, -0.003).applyQuaternion(J.qc)), V(0.071, 0.018, 0.066), J.qc, { g: 3, l: 'shirt', w: W.torsoW, k: 0.008, shell: 0.005 });
@@ -652,10 +744,29 @@ function dress(S, J, ctx, W) {
     for (const s of [1, -1]) cone(W.C(0.095 * s, 0.15, -0.05), W.C(0.105 * s, -0.12, 0.09), 0.018, 0.016, { g: 8, l: 'dark', w: W.torsoW, k: 0.008 });
   }
   if (O.boots) {
-    for (const P of zones(['shin', 'foot'])) over(P, { g: 2, l: 'boots', grow: P.zone === 'foot' ? 0.011 : 0.009, k: 0.02, noise: [0.0008, 30], clips: [plane(up, V(0, J.kneeY - 0.09, 0))] });
+    for (const P of zones(['shin', 'foot'])) { if (O.boots === 'shoes' && P.zone === 'shin') continue; over(P, { g: 2, l: 'boots', grow: P.zone === 'foot' ? (O.boots === 'shoes' ? 0.007 : 0.011) : 0.009, k: 0.02, noise: [0.0008, 30], clips: [plane(up, V(0, O.boots === 'shoes' ? J.ankY + 0.012 : J.kneeY - 0.09, 0))] }); }
     for (const s of [1, -1]) { const sd = J.side[s]; rbox(V(sd.ank.x, 0.008, (sd.toe.z + sd.ank.z - 0.06) / 2), V(0.05, 0.009, (sd.toe.z - sd.ank.z + 0.08) / 2), qE(0, 0.06 * s, 0), 0.008, { g: 2, l: 'sole', w: (x, y, z, add) => add(bi['foot' + sd.X], 1), k: 0.01 }); }
   }
   const H = J.H, hs = J.hs, qh = J.qh, headO = { w: (x, y, z, add) => add(bi.head, 1), zone: 'hat' };
+  if (O.gloves) for (const P of body.filter(P => !P.sub && P.g === 0 && P.zone === 'hand')) over(P, { g: 2, l: 'leather', grow: 0.0028, k: P.k, noise: [0.0004, 60] });
+  if (O.scarf) { // a knitted roll round the neck and a tail down the chest
+    ell(neckP.clone().add(V(0, 0.012, 0.004).applyQuaternion(J.qc)), V(0.078, 0.034, 0.072), J.qc, { g: 10, l: 'hat', w: W.torsoW, k: 0.02, noise: [0.003, 45] });
+    cone(W.C(0.03, 0.17, 0.11), W.C(0.045, -0.02, 0.125), 0.024, 0.02, { g: 10, l: 'hat', w: W.torsoW, k: 0.012, noise: [0.002, 50] }); }
+  if (O.tie) { const tc = W.C(0, 0.175, 0.117); rbox(tc, V(0.011, 0.009, 0.006), J.qc, 0.004, { g: 11, l: 'accentL', w: W.torsoW, k: 0.002 });
+    cone(W.C(0, 0.165, 0.118), W.C(0, -0.05, 0.13), 0.009, 0.019, { g: 11, l: 'accentL', w: W.torsoW, k: 0.003, clips: [plane(V(0, 0, -1).applyQuaternion(J.qc), W.C(0, 0, 0.112))] }); }
+  const pm = (geo, color, bone, mat) => { const n = geo.attributes.position.count, cc = new THREE.Color(color), a = new Float32Array(n * 3); for (let i = 0; i < n; i++) a.set([cc.r, cc.g, cc.b], i * 3); geo.setAttribute('color', new THREE.BufferAttribute(a, 3)); geo.computeVertexNormals(); props.push({ geo, bone, mat, ao: 0.95 }); };
+  const at = (g, p, q) => { if (q) g.applyQuaternion(q); g.translate(p.x, p.y, p.z); return g; };
+  if (O.glasses && S.plan === 'biped') { // frames on the head bone; 'sun' adds dark wet lenses
+    const fc = O.glasses === 'sun' ? '#141414' : O.glasses === 'gold' ? '#b8913f' : S.colors.metal || '#2a2a2a', mt = O.glasses === 'gold' ? [0.25, 1, 0, 0.3] : [0.35, 0.2, 0, 0.6], sq = O.glasses === 'square';
+    for (const s of [1, -1]) { const c = H(0.031 * s, 0.006, 0.0985);
+      const ring = sq ? new THREE.TorusGeometry(0.0158 * hs, 0.0013 * hs, 6, 4) : new THREE.TorusGeometry(0.0158 * hs, 0.0012 * hs, 6, 28); if (sq) { ring.rotateZ(Math.PI / 4); ring.scale(1.15, 0.8, 1); }
+      pm(at(ring, c, qh), fc, bi.head, mt);
+      if (O.glasses === 'sun') { const l = new THREE.CircleGeometry(0.0152 * hs, 24); if (sq) { l.scale(1.15, 0.8, 1); } pm(at(l, c, qh), '#0b0f14', bi.head, [0.04, 0.4, 0, 1]); }
+      const t0 = H(0.047 * s, 0.008, 0.096), t1 = H(0.075 * s, 0.004, 0.005), tl = t0.distanceTo(t1), tg = new THREE.BoxGeometry(0.0016 * hs, 0.0022 * hs, tl); tg.lookAt(t1.clone().sub(t0)); pm(at(tg, t0.clone().lerp(t1, 0.5)), fc, bi.head, mt); }
+    const br = new THREE.TorusGeometry(0.0062 * hs, 0.001 * hs, 5, 10, Math.PI); pm(at(br, H(0, 0.0095, 0.1005), qh), fc, bi.head, mt); }
+  if (O.earrings && S.plan === 'biped') for (const s of [1, -1]) { const g = new THREE.TorusGeometry(0.0045 * hs, 0.0007 * hs, 5, 14); g.rotateY(Math.PI / 2); pm(at(g, H(0.077 * s, -0.036, -0.004), qh), '#d4af37', bi.head, [0.2, 1, 0, 0.4]); }
+  if (O.necklace) { const g = new THREE.TorusGeometry(0.068, 0.0016, 5, 40); g.rotateX(Math.PI / 2 - 0.5); pm(at(g, neckP.clone().add(V(0, -0.025, 0.012).applyQuaternion(J.qc)), J.qc), '#d4af37', bi.chest, [0.2, 1, 0, 0.4]);
+    const pd = new THREE.OctahedronGeometry(0.008, 0); pd.scale(0.8, 1.2, 0.5); pm(at(pd, W.C(0, 0.16, 0.12)), S.colors.accent, bi.chest, [0.15, 0.6, 0, 0.8]); }
   if (O.hood) {
     ell(H(0, 0.02, -0.012), V(0.1, 0.118, 0.12).multiplyScalar(hs), qh, { ...headO, g: 5, l: 'coat', k: 0.03, noise: [0.002, 20] });
     ell(J.neck.clone().add(V(0, -0.02, -0.02).applyQuaternion(J.qc)), V(0.16, 0.07, 0.13), J.qc, { g: 5, l: 'coat', w: W.torsoW, k: 0.05, noise: [0.003, 18] });
@@ -857,6 +968,7 @@ function vertexData(plan, S, M) {
   lnames.forEach((k, i) => (lix[k] = i));
   const touched = []; const add = (b, w) => { if (b < 0 || b >= nb || !(w > 0)) return; if (acc[b] === 0) touched.push(b); acc[b] += w; };
   const tc = new THREE.Color(), pc = new THREE.Color(), pv = V(), qi = new THREE.Quaternion();
+  const lipLI = plan.bi.lipL ?? -2, neckI = plan.bi.neck ?? -2;
   const mouthAt = plan.marks && plan.marks.mouth, jawI = S.plan === 'biped' && plan.bi.jaw !== undefined ? plan.bi.jaw : -1, mouthC = new THREE.Color('#3a1416');
   const nearestBone = (x, y, z) => { let bi = 0, bd = Infinity; plan.bones.forEach((b, i) => { if (/^(eye|lid)/.test(b.name)) return; const d = (b.p.x - x) ** 2 + (b.p.y - y) ** 2 + (b.p.z - z) ** 2; if (d < bd) { bd = d; bi = i; } }); return bi; };
   for (let v = 0; v < n; v++) {
@@ -913,7 +1025,7 @@ function vertexData(plan, S, M) {
       const w = (1 - sstep(0.55, 1, dd)) * p.amt; if (w > 0) tc.lerp(p.color, w);
     }
     if (jawI >= 0) { // the band split between head and jaw is the inside of the mouth: a dark lip line when closed, the open mouth when it stretches
-      let wj = 0; for (let k = 0; k < 4; k++) if (si[v * 4 + k] === jawI) wj += sw[v * 4 + k];
+      let wj = 0, wh = 0; for (let k = 0; k < 4; k++) { const b = si[v * 4 + k]; if (b === jawI || b === lipLI) wj += sw[v * 4 + k]; else if (b !== neckI) wh += sw[v * 4 + k]; } wj = wj / Math.max(1e-6, wj + wh);
       const at = mouthAt ? mouthAt(x, y, z) : 1; if (at > 0 && wj > 0.04 && wj < 0.96) tc.lerp(mouthC, (1 - Math.abs(2 * wj - 1)) * 0.95 * at);
     }
     col.set([tc.r, tc.g, tc.b], v * 3); mat.set([r, m, em, wt], v * 4); det.set([d0, d1, d2, d3], v * 4);
@@ -1012,20 +1124,412 @@ function heldMesh(kind, S, light) {
   return g;
 }
 
+// ---- hair, brows and lashes: strand clumps on a second skinned mesh (the figure's bones + spring bones), anisotropic, with secondary motion ---------
+export const HAIR_STYLES = ['short', 'long', 'bob', 'wavy', 'curly', 'afro', 'ponytail', 'bun', 'braids', 'pixie', 'mohawk', 'buzz', 'bald'];
+const HC0 = V(0, 0.028, -0.012), HRR = V(0.073, 0.088, 0.097);
+// strands in head-local reference units (J.H maps them onto the figure); each point carries weights { key: w } over 'head' and spring-chain bones
+function hairPlan(S, J, detail) {
+  const st = S.hair, R = rng(S.seed * 3.7 + 11), cr = S.youth ? 1.06 : 1, RR = HRR.clone().multiplyScalar(cr), dens = detail === 'low' ? 0.22 : detail === 'medium' ? 0.5 : 1;
+  const strands = [], chains = [], extra = [];
+  const nrm = p => V((p.x - HC0.x) / (RR.x * RR.x), (p.y - HC0.y) / (RR.y * RR.y), (p.z - HC0.z) / (RR.z * RR.z)).normalize();
+  const push = (p, off) => { const dx = (p.x - HC0.x) / (RR.x * off), dy = (p.y - HC0.y) / (RR.y * off), dz = (p.z - HC0.z) / (RR.z * off), k = Math.hypot(dx, dy, dz); if (k < 1) { p.x = HC0.x + dx / k * RR.x * off; p.y = HC0.y + dy / k * RR.y * off; p.z = HC0.z + dz / k * RR.z * off; } return p; };
+  const body = p => { // neck and shoulders, so long hair rests on them; and the face stays clear
+    if (p.y < -0.05) { const dx = p.x, dz = p.z + 0.012, d = Math.hypot(dx, dz); if (d < 0.062) { p.x = dx / (d || 1) * 0.062; p.z = dz / (d || 1) * 0.062 - 0.012; } }
+    const ex = p.x / 0.22, ey = (p.y + 0.29) / 0.115, ez = (p.z + 0.012) / 0.135, k = Math.hypot(ex, ey, ez); if (k < 1) { p.y = -0.29 + ey / k * 0.115; p.x = ex / k * 0.22; p.z = ez / k * 0.135 - 0.012; }
+    const xm = 0.083 * sstep(0.075, 0.035, p.y) * sstep(-0.17, -0.12, p.y);   // face clear, ramped so strands slope off the temples (no ledge)
+    if (p.z > -0.02 && Math.abs(p.x) < xm) p.x = Math.sign(p.x || 1) * xm;
+    return p;
+  };
+  const inFace = p => p.z > -0.005 && p.y > -0.16 && p.y < 0.06 && Math.abs(p.x) < 0.083 * sstep(0.075, 0.035, p.y) - 0.006;
+  const above = (p, lift = 0) => V(0, -1, 0.44).normalize().dot(p.clone().sub(V(0, 0.032 + lift, 0.058))) < 0 && !(Math.abs(p.x) > 0.055 && p.y < 0.012 && p.z > -0.05 && p.z < 0.03);
+  const root = (lift = 0, off = 1.04) => { for (let i = 0; i < 60; i++) { const u = R() * 2 - 1, a = R() * Math.PI * 2, d = V(Math.sqrt(1 - u * u) * Math.cos(a), u, Math.sqrt(1 - u * u) * Math.sin(a)); const p = V(HC0.x + d.x * RR.x * off, HC0.y + d.y * RR.y * off, HC0.z + d.z * RR.z * off); if (above(p, lift)) return p; } return null; };
+  const tang = (p, a) => { const n = nrm(p); return a.clone().addScaledVector(n, -a.dot(n)).normalize(); };
+  // grow one strand from a root along a flow, clinging to the head (off), sagging with gravity g, then hanging (body collisions)
+  const grow = (p0, flow, len, o = {}) => {
+    const K = o.K || Math.max(3, Math.round(len / 0.012)), step = len / K, pts = [p0.clone()]; let p = p0.clone(), d = tang(p0, flow);
+    for (let k = 1; k <= K; k++) {
+      const s = k / K, g = (o.g ?? 0.5) * sstep(o.g0 ?? 0.15, 0.7, s);
+      const want = (o.flowAt ? o.flowAt(p, s) : flow).clone().normalize().lerp(V(0, -1, -0.12).normalize(), g);
+      d.lerp(want, o.turn ?? 0.35).normalize(); p = p.clone().addScaledVector(d, step);
+      const off = lerp(1.0, (o.off ?? 1.075) + (o.lift ?? 0) * s, sstep(0, o.rise ?? 0.3, s)); push(p, off);
+      if (o.body !== false && k > 2 && inFace(p)) break;   // a fringe ends at the brow: pushed aside it piled into ledges over the forehead and horns at the temples
+      if (o.body !== false) body(p); if (o.clamp && o.clamp(p, s) === false) break;   // clamp may end the strand (return false)
+      if (p.y > HC0.y - RR.y * 0.25) d = tang(p, d);   // still on the head: keep tangent to it
+      pts.push(p);
+    }
+    return pts;
+  };
+  const curl = (pts, r, f, ph) => { // a helix around the path (curly hair)
+    const out = [pts[0]]; for (let k = 1; k < pts.length; k++) { const t = pts[Math.min(k + 1, pts.length - 1)].clone().sub(pts[k - 1]).normalize(), b1 = new THREE.Vector3().crossVectors(t, V(0.3, 1, 0.2)).normalize(), b2 = new THREE.Vector3().crossVectors(t, b1);
+      const a = ph + k * f, rr = r * sstep(0, 2, k); out.push(pts[k].clone().addScaledVector(b1, Math.cos(a) * rr).addScaledVector(b2, Math.sin(a) * rr)); } return out;
+  };
+  const add = (pts, w, o = {}) => pts.length < 3 ? 0 : strands.push(   // a strand that ended at once (brow line) has no length to draw (and 1 point is 0 / 0)
+    { pts, w, wt: o.wt || null, c: o.c ?? (R() - 0.5), flat: o.flat ?? 1, layer: o.layer || 0, axis: o.axis ? pts.map((q, k) => o.axis.getPoint(Math.min(1, k / (pts.length - 1)) * (st === 'braids' ? 0.95 : 1))) : null });
+  const headOnly = () => ({ head: 1 });
+  // spring chains: points in head-local units, the first one fixed on the head
+  const chain = (pts, stiff = 0.12) => { chains.push({ pts, stiff }); return chains.length - 1; };
+  const chainW = (ci, p, y0, y1) => { // weights of a point to chain ci from its height between the chain's ends
+    const c = chains[ci].pts, n = c.length - 1; let best = 0, bd = Infinity, bu = 0;
+    for (let j = 0; j < n; j++) { const a = c[j], b = c[j + 1], ab = b.clone().sub(a), u = clamp(p.clone().sub(a).dot(ab) / ab.lengthSq(), 0, 1), q = a.clone().addScaledVector(ab, u), d = q.distanceToSquared(p); if (d < bd) { bd = d; best = j; bu = u; } }
+    const w = {}; w['c' + ci + '_' + best] = 1 - bu * 0.5; if (best + 1 < n) w['c' + ci + '_' + (best + 1)] = bu * 0.5; else w['c' + ci + '_' + best] = 1;
+    return w;
+  };
+  const mix = (a, b, t) => { const o = {}; for (const k in a) o[k] = (o[k] || 0) + a[k] * (1 - t); for (const k in b) o[k] = (o[k] || 0) + b[k] * t; return o; };
+  // long hair: five chains round the back, weights by angle and height
+  const longChains = (len) => {
+    const ids = [];
+    for (const th of [-1.75, -0.95, 0, 0.95, 1.75]) {
+      const pts = []; let p = V(Math.sin(th) * 0.085, -0.035, -Math.cos(th) * 0.095 - 0.012); pts.push(p.clone());
+      for (let k = 1; k <= 4; k++) { p = p.clone().add(V(Math.sin(th) * 0.012, -len / 4, -Math.cos(th) * 0.01)); body(push(p, 1.08)); pts.push(p.clone()); }
+      ids.push(chain(pts, 0.1));
+    }
+    return p => { const th = Math.atan2(p.x, -(p.z + 0.012)), u = clamp((th + 1.75) / 3.5 * 4, 0, 4), i = Math.min(3, Math.floor(u)), f = u - i, hw = sstep(-0.07, -0.005, p.y);
+      return mix(mix(chainW(ids[i], p), chainW(ids[i + 1], p), f), headOnly(), hw); };
+  };
+  const N = n => Math.max(8, Math.round(n * dens));
+  if (st === 'short' || st === 'pixie' || st === 'mohawk' || (st === 'curly' && S.fem < 0.5)) {
+    const W = V(0.012, 0.11, -0.055), fr = st === 'pixie' ? 0.02 : 0;
+    for (let i = 0; i < N(st === 'mohawk' ? 500 : 950); i++) {
+      const p = root(0, 1.035); if (!p) continue;
+      if (st === 'mohawk' && Math.abs(p.x) > 0.022) continue;
+      const front = sstep(0.0, 0.07, p.z), a = p.clone().sub(W).setY(0).normalize().add(V(0, st === 'mohawk' ? 1.4 : -0.15, front * (0.9 + fr * 20)));
+      const len = st === 'mohawk' ? 0.05 + 0.03 * R() : (0.028 + 0.03 * R()) * (1 + front * (0.6 + fr * 25)) * (st === 'curly' ? 0.8 : 1);
+      let pts = grow(p, a, len, { g: st === 'mohawk' ? 0 : 0.18 + front * 0.3, off: st === 'mohawk' ? 1.0 : 1.06, lift: st === 'mohawk' ? 0.5 : 0.02, K: 5, clamp: q => !(q.z > 0.04 && q.y < 0.052) }); // the fringe ends at the brow line (a y floor here flattened it into a visor ledge and temple horns)
+      if (st === 'curly') pts = curl(pts, 0.004, 1.9, R() * 6);
+      add(pts, headOnly, { flat: st === 'mohawk' ? 0.3 : 1 });
+    }
+  } else if (st === 'afro') {
+    for (let i = 0; i < N(1500); i++) {
+      const p = root(0.006, 1.0); if (!p) continue; const n = nrm(p), sh = 1.22 + 0.32 * R();
+      const q = V(HC0.x + (p.x - HC0.x) * sh, HC0.y + (p.y - HC0.y) * sh * 1.04 + 0.012, HC0.z + (p.z - HC0.z) * sh);
+      if (q.z > 0.05 && q.y < 0.06) continue;
+      const pts = []; const b1 = new THREE.Vector3().crossVectors(n, V(0.2, 1, 0.3)).normalize(), b2 = new THREE.Vector3().crossVectors(n, b1), ph = R() * 6;
+      for (let k = 0; k <= 6; k++) { const a = ph + k * 1.5; pts.push(q.clone().addScaledVector(n, k * 0.0035 - 0.01).addScaledVector(b1, Math.cos(a) * 0.006).addScaledVector(b2, Math.sin(a) * 0.006)); }
+      add(pts, headOnly, { flat: 0.4 });
+    }
+  } else if (st === 'long' || st === 'wavy' || st === 'bob' || st === 'curly') {
+    const len = st === 'bob' ? 0.15 : st === 'curly' ? 0.22 : 0.3 + 0.04 * R(), wf = st === 'bob' ? null : longChains(len * 0.85), part = (R() - 0.5) * 0.03;
+    for (let i = 0; i < N(1100); i++) {
+      const p = root(0, 1.04); if (!p) continue;
+      const side = Math.sign(p.x - part) || 1, front = sstep(0.03, 0.075, p.z), bang = st === 'bob' && front > 0.5 && Math.abs(p.x) < 0.045;
+      // hairline strands sweep back and aside over the scalp before they fall (flowing down they crossed the forehead as a band)
+      const a = bang ? V(0, -0.6, 1) : V(side * (1 - front * 0.4), -0.35 + front * 0.55, -0.5 - front * 0.5);
+      const L = bang ? 0.075 : len * (0.75 + 0.3 * R()) * (1 - front * (st === 'bob' ? 0.1 : 0.35));
+      let pts = grow(p, a, L, { g: bang ? 0.6 : 0.85, g0: bang ? 0 : 0.05 + front * 0.3, off: 1.05 + 0.04 * R(), K: bang ? 6 : Math.round(12 * (L / 0.3)) + 4, turn: 0.4,
+        clamp: bang ? (q => { if (q.y < 0.047) return false; if (q.z < 0.09 && q.y < 0.07) push(q, 1.1); }) : st === 'bob' ? (q => { if (q.y < -0.07) q.y = -0.07 + (q.y + 0.07) * 0.2; }) : null });
+      if (st === 'wavy') pts = pts.map((q, k) => k < 3 ? q : q.clone().add(V(Math.sin(k * 0.9 + i) * 0.004, 0, Math.cos(k * 0.9 + i) * 0.004)));
+      if (st === 'curly') pts = curl(pts, 0.007, 1.3, R() * 6);
+      if (!bang && pts.some(q => q.y > p.y + 0.012 + front * 0.03)) continue;   // hairline strands may climb a little as they sweep back
+      add(pts, wf || headOnly, { layer: R() < 0.4 && p.z < 0.02 ? 1 : 0 });
+    }
+  } else if (st === 'ponytail' || st === 'bun' || st === 'braids') {
+    const gathers = st === 'braids' ? [V(0.05, -0.012, -0.075), V(-0.05, -0.012, -0.075)] : [st === 'bun' ? V(0, 0.082, -0.088) : V(0, 0.05, -0.1)];
+    for (let i = 0; i < N(900); i++) {
+      const p = root(0, 1.035); if (!p) continue;
+      const G = st === 'braids' ? gathers[p.x >= 0 ? 0 : 1] : gathers[0], pts = [p.clone()], K = 9;
+      for (let k = 1; k <= K; k++) { const s = k / K, q = p.clone().lerp(G, s); push(q, 1.06 - 0.02 * s); pts.push(q); }
+      add(pts, headOnly, { flat: 1 });
+    }
+    for (const G of gathers) extra.push({ band: G.clone(), r: st === 'bun' ? 0.02 : 0.013, n: nrm(G) });
+    if (st === 'bun') { // coiled strands round a ball
+      const c = gathers[0].clone().add(V(0, 0.01, -0.022));
+      for (let i = 0; i < N(260); i++) { const pts = [], a0 = R() * 6.28, tilt = R() * 3.14; for (let k = 0; k <= 14; k++) { const a = a0 + k * 0.42, r = 0.03 * (0.9 + 0.1 * Math.sin(k)); pts.push(c.clone().add(V(Math.cos(a) * r, Math.sin(a) * r * Math.cos(tilt), Math.sin(a) * r * Math.sin(tilt)))); } add(pts, headOnly, { flat: 0.7 }); }
+    } else {
+      for (const G of gathers) {
+        const L = st === 'braids' ? 0.3 : 0.27, dirs = st === 'braids' ? V(Math.sign(G.x) * 0.25, -1, -0.2) : V(0, -0.55, -0.85), cp = [G.clone()]; let q = G.clone();
+        for (let k = 1; k <= 4; k++) { q = q.clone().addScaledVector(dirs.clone().lerp(V(0, -1, -0.05), k / 4).normalize(), L / 4); push(q, 1.15); body(q); cp.push(q.clone()); }
+        const ci = chain(cp, st === 'braids' ? 0.08 : 0.06), curve = new THREE.CatmullRomCurve3(cp);
+        if (st === 'ponytail') for (let i = 0; i < N(220); i++) { const a = R() * 6.28, rr = Math.sqrt(R()), pts = [];
+          for (let k = 0; k <= 12; k++) { const s = k / 12, c = curve.getPoint(s), bulge = 0.016 * Math.sin(Math.PI * Math.min(1, s * 1.15 + 0.1)) + 0.006; pts.push(c.add(V(Math.cos(a) * rr * bulge, 0, Math.sin(a) * rr * bulge * 0.8))); }
+          add(pts, p => chainW(ci, p), { flat: 0.15, axis: curve }); }
+        else for (let b = 0; b < 3; b++) for (let i = 0; i < N(14); i++) { const pts = [], jx = (R() - 0.5) * 0.004, jz = (R() - 0.5) * 0.004;
+          for (let k = 0; k <= 30; k++) { const s = k / 30, c = curve.getPoint(s * 0.95), t = curve.getTangent(s * 0.95), side = new THREE.Vector3().crossVectors(t, V(0, 0, 1)).normalize(), a = s * 26 + b * 2.094, r = 0.008 * (1 - 0.35 * s);
+            pts.push(c.addScaledVector(side, Math.sin(a) * r + jx).add(V(0, 0, Math.cos(a) * r * 0.6 + jz))); }
+          add(pts, p => chainW(ci, p), { flat: 0.15, axis: curve }); }
+        extra.push({ band: curve.getPoint(st === 'braids' ? 0.96 : 0.04), r: st === 'braids' ? 0.006 : 0.012, n: curve.getTangent(0.5) });
+      }
+    }
+  }
+  return { strands, chains, extra };
+}
+// brows (short hairs along the arch, on the brow bones) and lashes (a curled fan on the lid bone): figure reference coordinates
+function faceHairs(S, J, er, out) {
+  if (S.kind === 'robot' || S.kind === 'clockwork' || S.plan === 'quad') return;
+  const R = rng(S.seed * 5.1 + 2), H = J.H, hs = J.hs, qh = J.qh, bw = (S.face.brow) * (1.05 - 0.4 * J.fem), lashL = (0.75 + 0.5 * J.fem) * (S.age ? 0.7 : 1);
+  for (const s of [1, -1]) {
+    const X = s > 0 ? 'L' : 'R', inner = V(0.011 * s, 0.0262, 0.0838), outer = V(0.046 * s, 0.0232, 0.0735), n0 = rng(S.seed + s * 7);
+    if (!S.rot) for (let i = 0; i < Math.round(90 * (0.6 + 0.4 * bw)); i++) {
+      const t = Math.pow(R(), 0.85), base = inner.clone().lerp(outer, t), arch = Math.sin(Math.PI * Math.min(1, t * 1.2)) * 0.0035 * (0.7 + 0.6 * J.fem);
+      base.y += arch + (R() - 0.5) * 0.0042 * (1 - t * 0.5) * bw; base.z += 0.0028 - t * 0.0016;
+      const dir = V(s * (0.25 + 0.75 * t), 1 - t * 0.85, 0.15).normalize(), len = (0.0062 + 0.003 * R()) * (1 - 0.35 * t), pts = [];
+      for (let k = 0; k <= 3; k++) { const q = base.clone().addScaledVector(dir, len * k / 3); q.z += 0.0011 * Math.sin(k / 3 * Math.PI); pts.push(H(q.x, q.y, q.z)); }
+      out.push({ pts, w: { ['browIn' + X]: 1 - t, ['browOut' + X]: t }, width: 0.00085 * hs, c: (R() - 0.5) * 0.4, brow: true });
+    }
+    // lashes: along the upper lid edge, longest in the middle, curling up and out
+    const ec = H(0.0305 * s, 0.006, 0.0725), rr = er * 1.075;
+    for (let i = 0; i < 46; i++) {
+      const u = i / 45, phi = lerp(0.18, Math.PI - 0.18, u), th = 1.25, e = V(-Math.cos(phi) * Math.sin(th), Math.cos(th), Math.sin(phi) * Math.sin(th));
+      const radial = e.clone(), up = V(0, 1, 0), len = er * (0.3 + 0.32 * Math.sin(Math.PI * u)) * lashL * (s > 0 ? (u > 0.5 ? 1.1 : 0.85) : (u < 0.5 ? 1.1 : 0.85)), pts = [];
+      for (let k = 0; k <= 4; k++) { const f = k / 4, d = radial.clone().multiplyScalar(0.8 - 0.2 * f).addScaledVector(up, 0.2 + 0.55 * f * f).normalize(); const q = e.clone().multiplyScalar(rr).addScaledVector(d, len * f).applyQuaternion(qh).add(ec); pts.push(q); }
+      out.push({ pts, w: { ['lid' + X]: 1 }, width: 0.0003 * hs, c: -0.6, lash: true });
+    }
+  }
+}
+// spring bones: verlet points that follow the animated chain and swing behind it (hair, braids, tails); colliders are world spheres
+const _sa = V(), _sb = V(), _sq = new THREE.Quaternion(), _sq2 = new THREE.Quaternion();
+function springChains(list) {
+  for (const c of list) { c.p = c.bones.map(() => V()); c.p.push(V()); c.o = c.p.map(() => V()); c.len = []; c.init = false; }
+  return {
+    update(dt, cols, o = {}) {
+      const k60 = clamp(dt * 60, 0, 2), g = (o.gravity ?? 9.8) * dt * dt;
+      for (const c of list) {
+        const n = c.bones.length;
+        for (const b of c.bones) b.quaternion.identity();
+        c.bones[0].updateMatrixWorld(true);
+        const T = c.T || (c.T = c.p.map(() => V()));
+        for (let j = 0; j < n; j++) c.bones[j].getWorldPosition(T[j]);
+        T[n].copy(c.tip).applyMatrix4(c.bones[n - 1].matrixWorld);
+        if (!c.init || T[0].distanceToSquared(c.p[0]) > 1) { for (let j = 0; j <= n; j++) { c.p[j].copy(T[j]); c.o[j].copy(T[j]); } for (let j = 1; j <= n; j++) c.len[j] = T[j].distanceTo(T[j - 1]); c.init = true; }
+        c.p[0].copy(T[0]); c.o[0].copy(T[0]);
+        const damp = Math.pow(c.damp ?? 0.9, k60), stiff = 1 - Math.pow(1 - c.stiff, k60);
+        for (let j = 1; j <= n; j++) {
+          const p = c.p[j], q = c.o[j]; _sa.subVectors(p, q).multiplyScalar(damp); q.copy(p); p.add(_sa); p.y -= g * (c.grav ?? 1);
+          if (o.wind) p.addScaledVector(o.wind, dt * dt);
+          p.lerp(T[j], stiff * (1 - 0.5 * (j - 1) / n));
+        }
+        for (let it = 0; it < 2; it++) for (let j = 1; j <= n; j++) {
+          const p = c.p[j];
+          for (const s of cols) { _sa.subVectors(p, s.c); const d = _sa.length(); if (d < s.r) p.addScaledVector(_sa, (s.r - d) / (d || 1)); }
+          _sa.subVectors(p, c.p[j - 1]); const d = _sa.length() || 1; p.copy(c.p[j - 1]).addScaledVector(_sa, c.len[j] / d);
+        }
+        for (let j = 0; j < n; j++) { // aim each bone at the next point
+          const b = c.bones[j]; b.updateMatrixWorld(true); b.getWorldPosition(_sa);
+          if (j + 1 < n) c.bones[j + 1].getWorldPosition(_sb); else _sb.copy(c.tip).applyMatrix4(b.matrixWorld);
+          _sb.sub(_sa).normalize(); const want = c.p[j + 1].clone().sub(_sa).normalize();
+          _sq.setFromUnitVectors(_sb, want); b.getWorldQuaternion(_sq2); _sq2.premultiply(_sq);
+          b.parent.getWorldQuaternion(_sq); b.quaternion.copy(_sq.invert().multiply(_sq2));
+        }
+        c.bones[0].updateMatrixWorld(true);
+      }
+    },
+  };
+}
+// strand ribbons -> geometry (positions in figure reference metres, scaled later), skinned to the hair skeleton's bone indices
+function hairGeometry(S, J, plan, fh, boneIx, hairCol) {
+  const pos = [], nor = [], tan = [], col = [], uv = [], ids = [], si = [], sw = [], idx = [], c = new THREE.Color(), base = new THREE.Color(hairCol), root = base.clone().multiplyScalar(0.55), tipC = base.clone().lerp(new THREE.Color('#f3dcb0'), S.age ? 0.08 : 0.16);
+  const grey = S.age ? 0.5 : 0, Hq = J.qh;
+  const ribbon = (pts, wFn, width, cj, flat, layer, opts = {}) => {
+    const n = pts.length, b0 = pos.length / 3; let prev = null; if (n < 2) return;
+    for (let k = 0; k < n; k++) {
+      const p = pts[k], t = pts[Math.min(k + 1, n - 1)].clone().sub(pts[Math.max(k - 1, 0)]).normalize();
+      let out = opts.lash || opts.brow ? p.clone().sub(J.H(0, 0.0, 0.0)).normalize() : opts.axis ? p.clone().sub(opts.axis[k]) : p.clone().sub(J.H(HC0.x, HC0.y - 0.02, HC0.z)).normalize();
+      if (opts.axis) { if (out.lengthSq() < 1e-10) out.set(0, 0, -1); out.normalize(); }
+      // the card's width axis: across the strand and along the scalp. Where the strand runs out from the head (a root rising, a fringe lifting) t x out
+      // vanishes and its direction is noise (a fixed fallback laid those cards flat sideways: ledges over the brow, horns at the temples), so the previous
+      // segment's axis is carried along (parallel transport) and wins as t x out weakens; signs stay continuous
+      let side = new THREE.Vector3().crossVectors(t, out); const ls = side.length();
+      if (prev) { const ps = prev.clone().addScaledVector(t, -prev.dot(t)); if (side.dot(ps) < 0) side.negate(); side.multiplyScalar(sstep(0.15, 0.6, ls)).addScaledVector(ps, 1 - sstep(0.15, 0.6, ls)); }
+      if (side.lengthSq() < 1e-8) side.crossVectors(t, Math.abs(t.y) < 0.9 ? V(0, 1, 0) : V(1, 0, 0)); side.normalize(); prev = side.clone();
+      // scalp hair shades mostly with the head's normal (flat card normals lit each card on its own: a blocky patchwork of light and dark slabs)
+      const nn = new THREE.Vector3().crossVectors(side, t).normalize().lerp(out, 1 - flat * (opts.lash || opts.brow || opts.axis ? 1 : 0.4)).normalize();
+      const s = k / (n - 1), w = width * (opts.lash ? (1 - s * 0.8) : opts.brow ? (1 - s * 0.7) : (1 - 0.86 * Math.pow(s, 1.4))) * (1 + 0.2 * layer);
+      const ws = typeof wFn === 'function' ? wFn(opts.local ? opts.local[k] : p) : wFn, keys = Object.keys(ws).sort((a, b) => ws[b] - ws[a]).slice(0, 4); let tw = 0; for (const kk of keys) tw += ws[kk];
+      if (opts.lash || opts.brow) c.setRGB(0.03, 0.022, 0.02).lerp(base, opts.brow ? 0.5 : 0.08);
+      else { c.copy(root).lerp(base, sstep(0, 0.35, s)).lerp(tipC, sstep(0.55, 1, s) * 0.5); c.multiplyScalar(1 + cj * 0.22 - layer * 0.08); if (grey) c.lerp(new THREE.Color('#d8d4cc'), grey * (0.4 + 0.6 * Math.abs(cj) * 2)); }
+      for (const e of [-1, 1]) {
+        ids.push(opts.id ?? 0);
+        pos.push(p.x + side.x * w * e, p.y + side.y * w * e, p.z + side.z * w * e); nor.push(nn.x, nn.y, nn.z); tan.push(t.x, t.y, t.z, 1); col.push(c.r, c.g, c.b); uv.push(e, s);
+        for (let q = 0; q < 4; q++) { si.push(q < keys.length ? boneIx[keys[q]] ?? 0 : 0); sw.push(q < keys.length ? ws[keys[q]] / (tw || 1) : 0); }
+      }
+      if (k < n - 1) { const a = b0 + k * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    }
+  };
+  let hid = 0; const hs = J.hs, wBase = (S.hair === 'afro' ? 0.0042 : S.hair === 'curly' ? 0.0034 : 0.0046) * hs;
+  for (const st of plan.strands) {
+    const world = st.pts.map(p => J.H(p.x, p.y, p.z));
+    ribbon(world, st.w, wBase * (st.layer ? 2.2 : 1) * (0.75 + 0.5 * Math.abs(st.c)), st.c, st.flat, st.layer, { local: st.pts, id: hid++, axis: st.axis ? st.axis.map(p => J.H(p.x, p.y, p.z)) : null });
+  }
+  for (const e of plan.extra) if (e.band) { // hair ties
+    const bc = new THREE.Color(S.colors.accent || '#3a2b55'), n = e.n.clone().normalize(), a = new THREE.Vector3().crossVectors(n, V(0, 1, 0.3)).normalize(), b = new THREE.Vector3().crossVectors(n, a), pts = [];
+    for (let k = 0; k <= 20; k++) { const t = k / 20 * Math.PI * 2; pts.push(e.band.clone().addScaledVector(a, Math.cos(t) * e.r).addScaledVector(b, Math.sin(t) * e.r)); }
+    const b0 = pos.length / 3; ribbon(pts.map(p => J.H(p.x, p.y, p.z)), p => (plan.chains.length ? { ...{} } : { head: 1 }), 0.004 * hs, 0, 0, 0, { local: pts });
+    for (let v = b0; v < pos.length / 3; v++) { col[v * 3] = bc.r * 0.6; col[v * 3 + 1] = bc.g * 0.6; col[v * 3 + 2] = bc.b * 0.6; }
+    const wn = plan.chains.length ? closestChainW(plan, e.band) : { head: 1 }; for (let v = b0; v < pos.length / 3; v++) { const ks = Object.keys(wn); for (let q = 0; q < 4; q++) { si[v * 4 + q] = q < ks.length ? boneIx[ks[q]] ?? 0 : 0; sw[v * 4 + q] = q < ks.length ? wn[ks[q]] : 0; } }
+  }
+  for (const f of fh) ribbon(f.pts, f.w, f.width, f.c, 1, 0, { lash: f.lash, brow: f.brow });
+  if (!pos.length) return null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute('tangent', new THREE.Float32BufferAttribute(tan, 4));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('lensFigHairId', new THREE.Float32BufferAttribute(ids, 1));
+  g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4)); g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+  g.setIndex(pos.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
+  return g;
+}
+function closestChainW(plan, p) { let best = 0, bd = Infinity; plan.chains.forEach((c, i) => { const d = c.pts[0].distanceToSquared(p); if (d < bd) { bd = d; best = i; } }); return bd < 0.0009 ? { ['c' + best + '_0']: 1 } : { head: 1 }; }
+// hair material: anisotropic GGX along the strands (three's anisotropy on the strand tangent), soft sheen, fine strand streaks, soft alpha-to-coverage edges
+function hairMaterial(color) {
+  const m = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.36, metalness: 0, anisotropy: 0.85, sheen: 0.22, sheenRoughness: 0.5, sheenColor: new THREE.Color(color).multiplyScalar(0.7), side: THREE.DoubleSide, alphaToCoverage: true, specularIntensity: 0.5 });
+  m.onBeforeCompile = sh => {
+    sh.vertexShader = 'attribute float lensFigHairId; varying float lensFigHairV;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nlensFigHairV = lensFigHairId;');
+    sh.fragmentShader = 'varying float lensFigHairV; float lensFigHairHash(float n){ return fract(sin(n * 91.345) * 47453.21); }\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      { float e = abs(vUv.x); float st = lensFigHairHash(floor((vUv.x * 0.5 + 0.5) * 6.0) + mod(lensFigHairV, 997.0) * 7.13);
+        diffuseColor.rgb *= (0.78 + 0.34 * st) * (1.0 - 0.35 * e * e);
+        diffuseColor.a = (1.0 - smoothstep(0.55, 1.0, e)) * (1.0 - 0.85 * smoothstep(0.7, 1.0, vUv.y)); }`); // soft sides and soft tips (square card ends read as blocks)
+  };
+  m.customProgramCacheKey = () => 'lens-figure-hair-3';
+  return m;
+}
+
+// ---- cloth: capes and skirts as verlet sheets pinned to the bones, colliding with capsules round the legs and torso (world-space simulation) ---------
+let WEAVE = null;
+function weaveTexture() {
+  if (WEAVE) return WEAVE; const N = 64, d = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const u = (x % 8) / 8, v = (y % 8) / 8, over = ((x >> 3) + (y >> 3)) & 1, h = over ? Math.sin(Math.PI * u) : Math.sin(Math.PI * v), i = (x + y * N) * 4; d[i] = d[i + 1] = d[i + 2] = 90 + 150 * h; d[i + 3] = 255; }
+  WEAVE = new THREE.DataTexture(d, N, N, THREE.RGBAFormat); WEAVE.wrapS = WEAVE.wrapT = THREE.RepeatWrapping; WEAVE.magFilter = THREE.LinearFilter; WEAVE.minFilter = THREE.LinearMipmapLinearFilter; WEAVE.generateMipmaps = true; WEAVE.needsUpdate = true; return WEAVE;
+}
+const _cv = V(), _cw = V(), _cm = new THREE.Matrix4();
+function createCloth(type, S, plan, sc, named, color, sim) {
+  const J = plan.J, bones = plan.bones, bi = plan.bi, cape = type === 'cape', long = S.outfit.skirt === 'long' || S.outfit.skirt === 'dress';
+  const W = cape ? 12 : 30, Hn = cape ? 16 : (long ? 13 : 7), wrap = !cape, P = [], pin = [];
+  const anchorBone = cape ? 'chest' : 'hips', ab = bi[anchorBone], abp = bones[ab].p;
+  for (let j = 0; j < Hn; j++) for (let i = 0; i < W; i++) {
+    let p;
+    if (cape) { const u = i / (W - 1), x = lerp(0.2, -0.2, u) * J.sh * (1 + j * 0.018);
+      p = J.chest.clone().add(V(x, 0.18 - 0.025 * (1 - Math.sin(Math.PI * u)), -0.122).applyQuaternion(J.qc)).add(V(0, -j * 1.04 / (Hn - 1), -0.008 * j)); }
+    else { const a = i / W * Math.PI * 2, rx = 0.16 * J.hip + S.fat * 0.04 + 0.012, rz = 0.122 + S.fat * 0.03, f = 1 + j * (long ? 0.035 : 0.075);
+      p = V(Math.sin(a) * rx * f, J.legL + 0.085 - j * (long ? 0.064 : 0.05), Math.cos(a) * rz * f - 0.004); }
+    P.push(p); if (j === 0) pin.push(i);
+  }
+  const N = P.length, pos = new Float32Array(N * 3), prev = new Float32Array(N * 3), rest = new Float32Array(N * 3), uv = new Float32Array(N * 2), idx = [];
+  P.forEach((p, k) => { rest.set([(p.x - abp.x) * sc, (p.y - abp.y) * sc, (p.z - abp.z) * sc], k * 3); uv.set([(k % W) / (W - 1) * (cape ? 6 : 10), Math.floor(k / W) / (Hn - 1) * (cape ? 8 : 4)], k * 2); });
+  const cols = wrap ? W : W - 1;
+  for (let j = 0; j < Hn - 1; j++) for (let i = 0; i < cols; i++) { const a = j * W + i, b = j * W + (i + 1) % W, c = a + W, d = b + W; idx.push(a, c, b, b, c, d); }
+  // constraints: structural, shear, bend (two apart)
+  const C = [], link = (a, b) => C.push(a, b, P[a].distanceTo(P[b]) * sc);
+  for (let j = 0; j < Hn; j++) for (let i = 0; i < W; i++) { const a = j * W + i, r = (i + 1) % W;
+    if (wrap || i < W - 1) link(a, j * W + r); if (j < Hn - 1) link(a, a + W);
+    if (j < Hn - 1 && (wrap || i < W - 1)) { link(a, (j + 1) * W + r); link(j * W + r, a + W); }
+    if (j < Hn - 2) link(a, a + 2 * W); if (wrap || i < W - 2) link(a, j * W + (i + 2) % W); }
+  const CL = new Float32Array(C);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setIndex(idx);
+  const col = new THREE.Color(color), tex = weaveTexture();
+  const mat = new THREE.MeshPhysicalMaterial({ color: col, roughness: 0.82, sheen: 1, sheenRoughness: 0.55, sheenColor: col.clone().lerp(new THREE.Color('#ffffff'), 0.35), side: THREE.DoubleSide, bumpMap: tex, bumpScale: 0.6 });
+  const mesh = new THREE.Mesh(g, mat); mesh.name = 'figure-' + type; mesh.frustumCulled = false; mesh.castShadow = mesh.receiveShadow = true; mesh.matrixAutoUpdate = false; mesh.matrixWorldAutoUpdate = false;
+  // colliders: capsules [boneA, boneB, radius] in the figure's metres
+  const cap = cape ? [['hips', 'neck', 0.135], ['thighL', 'shinL', 0.085], ['thighR', 'shinR', 0.085], ['shinL', 'footL', 0.065], ['shinR', 'footR', 0.065]] : [['hips', 'spine', 0.13], ['thighL', 'shinL', 0.088], ['thighR', 'shinR', 0.088], ['shinL', 'footL', 0.062], ['shinR', 'footR', 0.062]];
+  const capsW = cap.map(c => ({ a: named[c[0]], b: named[c[1]], r: c[2] * sc, A: V(), B: V() }));
+  let init = false, acc = 0; const A = named[anchorBone], wind = V();
+  const place = (k, out) => out.set(rest[k * 3], rest[k * 3 + 1], rest[k * 3 + 2]).applyMatrix4(A.matrixWorld);
+  function step(h) {
+    const g2 = 9.8 * h * h;
+    for (let k = 0; k < N; k++) { const o = k * 3; if (k < W) { place(k, _cv); prev[o] = pos[o]; prev[o + 1] = pos[o + 1]; prev[o + 2] = pos[o + 2]; pos[o] = _cv.x; pos[o + 1] = _cv.y; pos[o + 2] = _cv.z; continue; }
+      const x = pos[o], y = pos[o + 1], z = pos[o + 2]; pos[o] += (x - prev[o]) * 0.985 + wind.x * h * h; pos[o + 1] += (y - prev[o + 1]) * 0.985 - g2; pos[o + 2] += (z - prev[o + 2]) * 0.985 + wind.z * h * h; prev[o] = x; prev[o + 1] = y; prev[o + 2] = z; }
+    for (let it = 0; it < 5; it++) {
+      for (let c = 0; c < CL.length; c += 3) { const a = CL[c] * 3, b = CL[c + 1] * 3, L = CL[c + 2], dx = pos[b] - pos[a], dy = pos[b + 1] - pos[a + 1], dz = pos[b + 2] - pos[a + 2], d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-6;
+        const f = (d - L) / d, pa = CL[c] < W ? 0 : CL[c + 1] < W ? 1 : 0.5, pb = CL[c + 1] < W ? 0 : CL[c] < W ? 1 : 0.5;
+        pos[a] += dx * f * pa; pos[a + 1] += dy * f * pa; pos[a + 2] += dz * f * pa; pos[b] -= dx * f * pb; pos[b + 1] -= dy * f * pb; pos[b + 2] -= dz * f * pb; }
+      for (const cw of capsW) { const ax = cw.A.x, ay = cw.A.y, az = cw.A.z, bx = cw.B.x - ax, by = cw.B.y - ay, bz = cw.B.z - az, l2 = bx * bx + by * by + bz * bz || 1e-6, r = cw.r;
+        for (let k = W; k < N; k++) { const o = k * 3, px = pos[o] - ax, py = pos[o + 1] - ay, pz = pos[o + 2] - az, t = clamp((px * bx + py * by + pz * bz) / l2, 0, 1), qx = px - bx * t, qy = py - by * t, qz = pz - bz * t, d2 = qx * qx + qy * qy + qz * qz;
+          if (d2 < r * r) { const d = Math.sqrt(d2) || 1e-6, f = (r - d) / d; pos[o] += qx * f; pos[o + 1] += qy * f; pos[o + 2] += qz * f; } } }
+    }
+    if (sim.ground) for (let k = W; k < N; k++) { const o = k * 3, gy = sim.ground(pos[o], pos[o + 2]) + 0.01; if (pos[o + 1] < gy) { pos[o + 1] = gy; prev[o] = lerp(prev[o], pos[o], 0.5); prev[o + 2] = lerp(prev[o + 2], pos[o + 2], 0.5); } }
+  }
+  return {
+    mesh, type,
+    update(dt, t) {
+      A.updateMatrixWorld(true);
+      if (!init || (place(0, _cw), _cw.distanceToSquared(_cv.set(pos[0], pos[1], pos[2])) > 4)) { for (let k = 0; k < N; k++) { place(k, _cv); pos.set([_cv.x, _cv.y, _cv.z], k * 3); prev.set([_cv.x, _cv.y, _cv.z], k * 3); } init = true; for (let i = 0; i < 40; i++) { for (const cw of capsW) { cw.a.getWorldPosition(cw.A); cw.b.getWorldPosition(cw.B); } step(1 / 60); } }
+      for (const cw of capsW) { cw.a.getWorldPosition(cw.A); cw.b.getWorldPosition(cw.B); }
+      wind.set(Math.sin(t * 0.7) * 0.6 + Math.sin(t * 2.3) * 0.3, 0, Math.cos(t * 0.5) * 0.4).multiplyScalar(sim.wind ?? 1);
+      acc += Math.min(dt, 0.05); let n = 0; while (acc >= 1 / 75 && n < 3) { step(1 / 75); acc -= 1 / 75; n++; }
+      g.attributes.position.needsUpdate = true; g.computeVertexNormals();
+    },
+    dispose() { g.dispose(); mat.dispose(); mesh.removeFromParent(); },
+  };
+}
+
+// ---- expressions and visemes: offsets of the face bones (reference metres, x for the left side; the right is mirrored), jaw opening and lid squint ---
+export const EXPRESSIONS = {
+  neutral: {}, smile: { mouth: [0.0035, 0.0045, -0.0025], cheek: [0.001, 0.003, 0.0015], browOut: [0, 0.0008, 0], squint: 0.12 },
+  joy: { mouth: [0.0045, 0.0062, -0.003], cheek: [0.0015, 0.0048, 0.002], browIn: [0, 0.002, 0], browOut: [0, 0.0016, 0], lipU: [0, 0.0012, 0], jaw: 0.28, squint: 0.3 },
+  frown: { mouth: [0.0005, -0.0042, -0.0005], browIn: [-0.0016, -0.0028, 0.001], lipL: [0, 0.0012, 0.001] },
+  sad: { mouth: [0, -0.0038, -0.0005], browIn: [-0.0006, 0.0038, 0], browOut: [0, -0.0018, 0], lipL: [0, 0.001, 0.0006], squint: 0.15 },
+  surprise: { browIn: [0, 0.0058, 0.001], browOut: [0, 0.0052, 0], mouth: [-0.0026, -0.0006, 0.001], lipU: [0, 0.0012, 0.0005], jaw: 0.5, squint: -0.3 },
+  anger: { browIn: [-0.0022, -0.0048, 0.0016], browOut: [0, 0.0012, 0], mouth: [-0.001, -0.0026, 0], lipU: [0, 0.0016, 0.0006], cheek: [0, 0.0015, 0], squint: 0.32 },
+  fear: { browIn: [-0.0012, 0.0048, 0], browOut: [0, 0.001, 0], mouth: [0.003, -0.0016, -0.002], jaw: 0.18, squint: -0.22 },
+  disgust: { lipU: [0, 0.0026, 0.001], cheek: [0, 0.003, 0.001], browIn: [-0.001, -0.0022, 0.001], mouth: [0, -0.0016, 0], squint: 0.2 },
+  smirk: { mouthL: [0.003, 0.0042, -0.002], cheekL: [0.001, 0.0028, 0.001], browOutR: [0, 0.0018, 0] },
+  wink: { winkL: 1, mouthL: [0.0025, 0.0035, -0.002], cheekL: [0.001, 0.003, 0.001] },
+};
+export const VISEMES = {
+  rest: {}, A: { jaw: 0.72, mouth: [-0.001, 0, 0] }, E: { jaw: 0.34, mouth: [0.003, 0.0005, -0.001] }, I: { jaw: 0.2, mouth: [0.004, 0.001, -0.0015], lipU: [0, 0.0008, 0] },
+  O: { jaw: 0.52, mouth: [-0.0055, 0, 0.002], lipU: [0, 0.0005, 0.002], lipL: [0, -0.0005, 0.002] }, U: { jaw: 0.24, mouth: [-0.0066, 0, 0.0026], lipU: [0, 0, 0.0028], lipL: [0, 0, 0.0028] },
+  M: { lipU: [0, -0.001, 0.0005], lipL: [0, 0.0013, 0.0005] }, F: { jaw: 0.12, lipL: [0, 0.0026, -0.002] }, L: { jaw: 0.4, mouth: [0.001, 0, 0] },
+};
+
 // ---- createFigure ---------------------------------------------------------------------------------------------------------------------------------
 const CACHE = new Map();
-export function createFigure(opts = {}) {
-  const S = resolve(opts), key = JSON.stringify(S);
-  let C = CACHE.get(key);
+function buildCached(S) {
+  const key = JSON.stringify(S); let C = CACHE.get(key);
   if (!C) {
     const plan = build(S), geo = makeGeometry(plan, S);
     // scale to height (biped: crown; quadruped: shoulder)
     geo.computeBoundingBox(); const top = S.plan === 'quad' ? 0.62 + 0.18 : geo.boundingBox.max.y, sc = S.height / top;
     geo.scale(sc, sc, sc); geo.computeBoundingSphere();
-    C = { plan, geo, sc, mat: figureMaterial({ sheen: S.plan === 'quad' ? 0.6 : 0.25 }), users: 0 };
+    C = { key, plan, geo, sc, mat: figureMaterial({ sheen: S.plan === 'quad' ? 0.6 : 0.25 }), users: 0, hair: null };
+    if (plan.J && S.plan === 'biped') { // strands, brows, lashes: one shared geometry, bone keys resolved per figure
+      const hp = S.hairCards ? hairPlan(S, plan.J, S.detail) : { strands: [], chains: [], extra: [] }, fh = [];
+      if (S.detail !== 'low') faceHairs(S, plan.J, plan.er, fh);
+      const keys = ['head', 'lidL', 'lidR', 'browInL', 'browOutL', 'browInR', 'browOutR'].filter(k => plan.bi[k] !== undefined);
+      hp.chains.forEach((c, ci) => { for (let k = 0; k < c.pts.length - 1; k++) keys.push('c' + ci + '_' + k); });
+      const boneIx = {}; keys.forEach((k, n) => (boneIx[k] = n));
+      const hg = hairGeometry(S, plan.J, hp, fh, boneIx, S.colors.hair);
+      if (hg) { hg.scale(sc, sc, sc); hg.computeBoundingSphere(); C.hair = { geo: hg, keys, chains: hp.chains, mat: hairMaterial(S.colors.hair) }; }
+    }
     CACHE.set(key, C);
   }
-  C.users++;
+  C.users++; return C;
+}
+// ---- people: every adult human goes to people.js (owner 2026-12-08: "route all humans through people.js"; the sculpted humans read as mannequins) -------
+// The procedural figure stays for what people.js cannot be yet: children (people are adults: a child would be a shrunk adult), creatures, undead,
+// drowned, robots, clockwork, quadrupeds; and without a browser (Node checks), and when asked by name (engine: 'figure').
+const PERSON_KINDS = { human: {}, heavy: { build: 1.12 }, thin: { build: 0.9 }, muscular: { build: 1.07 }, teen: { height: 1.62 }, elder: { hairColor: 'grey', gait: 'normal' } };
+const RANGER = new Set(['adventurer', 'hero', 'armour', 'uniform', 'athletic', 'winter']);
+const toneOf = (hex) => {   // a figure skin colour -> people's skin 0..1, matched by lightness
+  const want = new THREE.Color(hex), L = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b, l = L(want);
+  let best = 0.5, d = Infinity; for (let t = 0; t <= 1.0001; t += 0.02) { const e = Math.abs(L(skinColor(t)) - l); if (e < d) { d = e; best = t; } } return best;
+};
+const PERSON_HAIR = { male: { buzz: 'buzzed', bald: 'none', mohawk: 'buzzed' }, female: { ponytail: 'buns', bun: 'buns', pixie: 'buzzedfemale', buzz: 'buzzedfemale', mohawk: 'buzzedfemale', bald: 'none' } };
+function personSpec(opts) {
+  const kind = opts.kind || 'human', K = PERSON_KINDS[kind];
+  const name = typeof opts.outfit === 'string' ? opts.outfit : opts.outfit?.preset, P = name ? OUTFITS[name] || {} : {};
+  const of = { ...P, ...(typeof opts.outfit === 'object' ? opts.outfit : {}) }, col = { ...(P.colors || {}), ...(opts.colors || {}) };
+  const sex = typeof opts.build === 'number' ? (opts.build >= 0.5 ? 'female' : 'male') : opts.build === 'female' || opts.build === 'male' ? opts.build : undefined;
+  const ranger = RANGER.has(name) || !!(of.hood || of.armour || of.jacket || of.coat);
+  const spec = {
+    scene: opts.scene, position: opts.position, heading: opts.heading, heightAt: opts.heightAt, snap: opts.snap, shadows: opts.shadows, world: opts.world,
+    seed: opts.seed ?? 1, sex, height: opts.height ?? K.height, build: opts.belly > 0.5 ? 1.1 : K.build, gait: opts.gait || K.gait,
+    outfit: ranger ? 'ranger' : 'peasant', hood: ranger && !!of.hood, pauldron: ranger ? of.armour === 'shoulders' || of.armour === 'full' : undefined,
+    beard: opts.beard, hairColor: col.hair || K.hairColor, skin: col.skin ? toneOf(col.skin) : undefined,
+    colors: { top: col.shirt || col.jacket || col.coat, bottom: col.trousers || col.skirt, feet: col.boots, hood: col.hat || col.coat },
+  };
+  if (opts.hair) { const s = spec.sex || 'male'; spec.hair = PERSON_HAIR[s]?.[opts.hair] ?? (s === 'female' ? 'long' : 'simpleparted'); if (!spec.sex) delete spec.hair; }
+  if (of.held) { const S = resolve(opts); spec.holding = heldMesh(of.held, S, !!opts.light); }
+  spec.fallback = () => buildFigure({ ...opts, scene: null, position: undefined });
+  return spec;
+}
+
+export function createFigure(opts = {}) {
+  if (opts.style === 'chibi' || opts.style === 'stylised' || opts.style === 'toon' || opts.kind === 'chibi') return createChibi(opts);
+  if (toPeople(opts, typeof document !== 'undefined')) return createPerson(personSpec(opts));
+  return buildFigure(opts);
+}
+const toPeople = (opts, browser) => browser && opts.engine !== 'figure' && !!PERSON_KINDS[opts.kind || 'human'] && (!opts.style || opts.style === 'realistic');
+export const __people = { toPeople, personSpec, PERSON_KINDS };   // for tools/check-people.mjs
+
+function buildFigure(opts = {}) {
+  if (opts.style && opts.style !== 'realistic') console.warn(`createFigure: unknown style '${opts.style}': use 'realistic' (default) or 'chibi'`);
+  const S = resolve(opts), C = buildCached(S), key = C.key;
   const { plan, geo, sc } = C;
   const object = new THREE.Group(); object.name = 'figure';
   const bones = plan.bones.map(b => { const B = new THREE.Bone(); B.name = b.name; return B; });
@@ -1035,6 +1539,30 @@ export function createFigure(opts = {}) {
   const skeleton = new THREE.Skeleton(bones); mesh.bind(skeleton);
   mesh.boundingSphere = new THREE.Sphere(V(0, S.height * 0.45, 0), S.height * 1.25);
   const named = {}; bones.forEach(b => (named[b.name] = b));
+  // hair: a second skinned mesh on the head / lid / brow bones plus spring-bone chains that swing
+  let hair = null, springs = null; const chainList = [];
+  if (C.hair) {
+    const H = C.hair, hb = [], J = plan.J, headP = plan.bones[plan.bi.head].p;
+    for (const k of H.keys) if (!k.startsWith('c')) hb.push(named[k]);
+    H.chains.forEach((c, ci) => { const w = c.pts.map(p => J.H(p.x, p.y, p.z)), list = []; let par = named.head, pp = headP;
+      for (let k = 0; k < w.length - 1; k++) { const B = new THREE.Bone(); B.name = 'hair' + ci + '_' + k; B.position.copy(w[k]).sub(pp).multiplyScalar(sc); par.add(B); list.push(B); hb.push(B); par = B; pp = w[k]; }
+      chainList.push({ bones: list, tip: w[w.length - 1].clone().sub(w[w.length - 2]).multiplyScalar(sc), stiff: c.stiff, damp: 0.9 }); });
+    mesh.updateMatrixWorld(true);
+    hair = new THREE.SkinnedMesh(H.geo, H.mat); hair.name = 'figure-hair'; hair.castShadow = opts.shadows !== false; hair.receiveShadow = opts.shadows !== false; hair.frustumCulled = false;
+    object.add(hair); hair.updateMatrixWorld(true); hair.bind(new THREE.Skeleton(hb), mesh.bindMatrix);
+    if (chainList.length) springs = springChains(chainList);
+  }
+  // cloth
+  const cloths = [];
+  if (S.plan === 'biped' && plan.J && S.cloth !== false) {
+    const sim = { ground: opts.heightAt || null, wind: opts.wind ?? 1 };
+    if (S.outfit.cape) cloths.push(createCloth('cape', S, plan, sc, named, typeof S.outfit.cape === 'string' ? S.outfit.cape : S.colors.cape, sim));
+    if (S.outfit.skirt) cloths.push(createCloth('skirt', S, plan, sc, named, S.colors.skirt, sim));
+    for (const c of cloths) object.add(c.mesh);
+  }
+  // LOD: a 'low' build of the same skeleton swapped in beyond lod.far metres from the camera passed to update
+  let lodC = null; const lodFar = opts.lod ? (opts.lod.far ?? 16) : 0; let farDt = 0, farN = 0;
+  if (opts.lod && S.detail !== 'low') lodC = buildCached({ ...S, detail: 'low' });
   // hand anchors
   const anchors = {};
   for (const side of ['left', 'right']) {
@@ -1043,9 +1571,14 @@ export function createFigure(opts = {}) {
   }
   let held = null;
   if (plan.held !== undefined || S.outfit.held) { held = heldMesh(S.outfit.held, S, !!opts.light); held.scale.setScalar(sc * 1.0); anchors.right?.add(held); }
-  if (opts.position) object.position.fromArray(Array.isArray(opts.position) ? opts.position : [opts.position.x, opts.position.y, opts.position.z]);
+  if (opts.position) object.position.fromArray(Array.isArray(opts.position) ? (opts.position.length === 2 ? [opts.position[0], 0, opts.position[1]] : opts.position) : [opts.position.x, opts.position.y, opts.position.z]); // [x, z]: on the ground there
   object.rotation.y = opts.heading || 0;
   const heightAt = opts.heightAt || null, snap = opts.snap !== false;
+  // a figure carried by a parent (a rider's moving rig, alpine leg 7) is grounded and distance-tested by where it is in the world: its local x, z are 0 there, so it was planted at the ground of (0, 0)
+  // (147 m above the rider) and read as far from the camera
+  const _gw = new THREE.Vector3(), _gp = new THREE.Vector3(); const carried = () => object.parent && !object.parent.isScene;
+  const worldPos = () => (carried() ? object.getWorldPosition(_gw) : object.position);
+  const groundY = () => groundedY(object, heightAt);
   if (heightAt && snap) object.position.y = heightAt(object.position.x, object.position.z);
   if (opts.scene) opts.scene.add(object);
   object.updateMatrixWorld(true);
@@ -1053,23 +1586,60 @@ export function createFigure(opts = {}) {
   const sampleIx = []; { const n = geo.attributes.position.count, st = Math.max(1, Math.floor(n / 250)); for (let i = 0; i < n; i += st) sampleIx.push(i); }
   const _sv = V(), probe = visit => { for (const i of sampleIx) { mesh.getVertexPosition(i, _sv); visit(_sv.x, _sv.y, _sv.z); } };
   const animator = createAnimator({ root: object, bones: named, probe, plan: S.plan === 'quad' ? 'quadruped' : 'biped', heightAt, gait: opts.gait || (S.kind === 'undead' || S.kind === 'creature' || S.kind === 'drowned' ? 'shamble' : 'normal'), seed: S.seed + (opts.instance || Math.random() * 100) });
-  let lookTarget = null; const _w = V();
+  // face rig state
+  const face = plan.face ? { rest: {}, cur: {}, tgt: { neutral: 1 }, vis: {}, visT: 0, mouth: 0, jaw: 0, squint: 0, wink: { L: 0, R: 0 } } : null;
+  if (face) for (const n of face.names = plan.face.names) if (named[n]) face.rest[n] = named[n].position.clone();
+  const fsc = sc * (plan.J ? plan.J.hs : 1), _fo = V(), _fq = new THREE.Quaternion(), XA = V(1, 0, 0);
+  function applyFace(dt, t) {
+    const k = 1 - Math.exp(-12 * dt), w = {};
+    face.visT -= dt; if (face.visT <= 0) for (const n in face.vis) face.vis[n] = 0;
+    for (const n in EXPRESSIONS) { face.cur[n] = lerp(face.cur[n] || 0, face.tgt[n] || 0, k); if (face.cur[n] > 1e-3) w['e:' + n] = face.cur[n]; }
+    let talk = face.mouth; // mouth() without visemes still shapes the lips: open, round and wide in turn
+    const auto = face.visT <= 0 && talk > 0.05 ? { A: talk * (0.6 + 0.4 * Math.sin(t * 9.1)), O: talk * Math.max(0, Math.sin(t * 4.3 + 1)) * 0.6, E: talk * Math.max(0, Math.sin(t * 6.7 + 2)) * 0.5 } : null;
+    for (const n in VISEMES) { const target = (face.vis[n] || 0) + (auto && auto[n] ? auto[n] : 0); face['v' + n] = lerp(face['v' + n] || 0, target, 1 - Math.exp(-22 * dt)); if (face['v' + n] > 1e-3) w['v:' + n] = face['v' + n]; }
+    const off = {}; let jaw = 0, squint = 0, winkL = 0, winkR = 0;
+    for (const id in w) { const D = id[0] === 'e' ? EXPRESSIONS[id.slice(2)] : VISEMES[id.slice(2)], a = w[id];
+      for (const key in D) { const v = D[key];
+        if (key === 'jaw') { jaw = Math.max(jaw, v * a); continue; } if (key === 'squint') { squint += v * a; continue; } if (key === 'winkL') { winkL += v * a; continue; } if (key === 'winkR') { winkR += v * a; continue; }
+        const sided = /[LR]$/.test(key) && key !== 'lipL', names = sided ? [key] : ['lipU', 'lipL'].includes(key) ? [key] : [key + 'L', key + 'R'];
+        for (const nm of names) { const m = nm.endsWith('R') && nm !== 'lipL' ? -1 : 1, o = off[nm] || (off[nm] = [0, 0, 0]); o[0] += v[0] * a * m; o[1] += v[1] * a; o[2] += v[2] * a; } } }
+    for (const n of face.names) { const B = named[n]; if (!B || !face.rest[n]) continue; const o = off[n]; B.position.copy(face.rest[n]); if (o) B.position.add(_fo.set(o[0], o[1], o[2]).multiplyScalar(fsc)); }
+    animator.mouth(Math.max(face.mouth, jaw));
+    for (const [n, v] of [['lidL', squint * 0.4 + winkL], ['lidR', squint * 0.4 + winkR]]) if (named[n] && Math.abs(v) > 1e-3) named[n].quaternion.multiply(_fq.setFromAxisAngle(XA, clamp(v, -0.35, 1) * 0.85));
+  }
+  let lookTarget = null, time = 0; const colliders = [{ c: V(), r: 0 }, { c: V(), r: 0 }, { c: V(), r: 0 }], _w = V();
   const body = {
-    object, mesh, skeleton, bones: named, animator, kind: S.kind, height: S.height, spec: S, held,
+    object, mesh, hair, cloth: cloths.map(c => c.mesh), skeleton, bones: named, animator, kind: S.kind, style: 'realistic', height: S.height, spec: S, held,
     get gait() { return animator.gait; }, set gait(g) { animator.gait = g; },
     get state() { return animator.state; }, get dead() { return animator.dead; },
     update(dt, o = {}) {
-      if (heightAt && snap) object.position.y = heightAt(object.position.x, object.position.z);
+      time += dt;
+      if (heightAt && snap) object.position.y = groundY();
       if (o.lookAt === undefined && lookTarget) o = { ...o, lookAt: lookTarget };
+      const far = lodFar > 0 && o.camera ? o.camera.position.distanceTo(worldPos()) > lodFar : false;
+      if (lodC) mesh.geometry = far ? lodC.geo : geo;
+      if (far) { farDt += dt; if (++farN % 2) return; dt = farDt; farDt = 0; } else farDt = farN = 0;   // far crowd: pose at half rate, no hair springs
       animator.update(dt, o);
+      if (face && !far) applyFace(dt, time);
+      if (cloths.length) object.updateMatrixWorld(true); else if (springs && !far) (named.neck || named.head).updateMatrixWorld(true);   // face rig + lids moved after the animator
+      if (springs && !far) { const hb = named.head; hb.localToWorld(colliders[0].c.set(0, 0.06 * sc * plan.J.hs, -0.005 * sc)); colliders[0].r = 0.103 * sc * plan.J.hs;
+        named.chest.localToWorld(colliders[1].c.set(0, 0.07 * sc, -0.03 * sc)); colliders[1].r = 0.15 * sc; named.neck.localToWorld(colliders[2].c.set(0, 0, 0)); colliders[2].r = 0.065 * sc;
+        springs.update(dt, colliders, { wind: o.wind }); }
+      for (const c of cloths) c.update(dt, time);
       if (held && held.userData.hang) { held.updateMatrixWorld(); held.getWorldQuaternion(_q0); held.quaternion.premultiply(_q0.invert()).normalize(); }   // the lantern hangs plumb
       if (held && held.userData.light) held.userData.light.intensity = 2.2 + 0.5 * Math.sin(performance.now() * 0.013) * Math.sin(performance.now() * 0.0071);
     },
-    setState: (n, o) => animator.setState(n, o), mouth: v => animator.mouth(v), blink: () => animator.blink(), look: p => { lookTarget = p || null; },
+    setState: (n, o) => animator.setState(n, o), mouth: v => { if (face) face.mouth = clamp(v, 0, 1); else animator.mouth(v); }, blink: () => animator.blink(), look: p => { lookTarget = p || null; },
+    expression(name, weight = 1) { if (!face) return; const t = face.tgt; for (const k in t) t[k] = 0;
+      if (typeof name === 'string') { if (!EXPRESSIONS[name]) { console.warn(`figure.expression('${name}'): unknown; use ${Object.keys(EXPRESSIONS).join(', ')}`); return; } t[name] = clamp(weight, 0, 1.5); }
+      else if (name) for (const k in name) if (EXPRESSIONS[k]) t[k] = name[k]; },
+    viseme(name, hold = 0.35) { if (!face) return; if (!VISEMES[name]) { console.warn(`figure.viseme('${name}'): unknown; use ${Object.keys(VISEMES).join(', ')}`); return; } for (const k in face.vis) face.vis[k] = 0; face.vis[name] = 1; face.visT = hold; },
+    gesture: (name, o) => animator.gesture(name, o), play: (name, o) => animator.play(name, o),
     react: (k, d, s) => animator.react(k, d, s), die: d => animator.die(d), revive: () => animator.revive(),
     hand: (side = 'right') => anchors[side === 'left' || side === 'L' ? 'left' : 'right'] || named.head,
     head: () => named.head,
-    dispose() { object.removeFromParent(); skeleton.dispose(); if (--C.users <= 0) { geo.dispose(); C.mat.dispose(); CACHE.delete(key); } },
+    dispose() { object.removeFromParent(); skeleton.dispose(); for (const c of cloths) c.dispose();
+      const drop = X => { if (--X.users <= 0) { X.geo.dispose(); X.mat.dispose(); if (X.hair) { X.hair.geo.dispose(); X.hair.mat.dispose(); } CACHE.delete(X.key); } }; drop(C); if (lodC) drop(lodC); },
   };
   return body;
 }

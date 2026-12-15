@@ -1,10 +1,10 @@
 /**
- * lens-graphics/traversal.js: Unreal Engine 5-style motion matching, trajectory prediction, dynamic turn banking,
+ * lens-graphics/traversal.js: trajectory prediction (not motion matching: no pose database), dynamic turn banking,
  * obstacle vaulting / ledge mantling, athletic gap leaps, and spring-bone secondary motion, for three.js r160 and later.
  *
  * Wraps any lens-graphics character (character.js + model.js or figure.js) with AAA locomotion responsiveness:
  *   - Trajectory prediction & banking: predicts the character's 0.6 s future curve from velocity and turn rate,
- *     leans the hips, spine, and shoulders dynamically into sharp cuts, and optionally draws the UE5 trajectory
+ *     leans the hips, spine, and shoulders dynamically into sharp cuts, and optionally draws the trajectory
  *     ribbon + velocity arrows on the ground (`debugTrajectory: true`).
  *   - Automatic vault & mantle traversal: probes forward against obstacles (`obstacles`: Box3[] or Object3D[]) so
  *     jumping near a waist-high block triggers a one-hand parkour vault (hand planted on ledge, legs tucked clear),
@@ -63,7 +63,7 @@ export function createTraversal(opts = {}) {
     hero.snap?.();
   }
 
-  // --- trajectory prediction history + UE5-style debug ribbon ---
+  // --- trajectory prediction history + debug ribbon ---
   const PAST = 8, FUT = 10;
   const pastPts = Array.from({ length: PAST }, () => hero.position.clone());
   const futPts = Array.from({ length: FUT }, () => hero.position.clone());
@@ -188,7 +188,7 @@ export function createTraversal(opts = {}) {
       const u = clamp(travT / travDur, 0, 1);
       const peak = Math.sin(u * Math.PI);
       const s = vaultSide;
-      // Athletic one-hand vault pose (inspired by UE5 Game Animation Sample):
+      // Athletic one-hand vault pose:
       // torso pitches forward & rolls over planting arm; legs tuck cleanly to opposite side
       mulRot(B.hips, 0.35 * peak, -0.3 * s * peak, 0.52 * s * peak);
       mulRot(B.spine, 0.22 * peak, 0.15 * s * peak, -0.18 * s * peak);

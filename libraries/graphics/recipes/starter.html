@@ -1,0 +1,49 @@
+<!doctype html>
+<!-- The smallest whole game on these parts, for any genre no recipe matches: write it first, see it play, then grow it into what was asked one part at a time, running it after each.
+     It already has what every 3D game needs, all from createShell: sky and light, ground, a title with Play and Settings, the controls shown, pause (P / Esc), restart (R), a results
+     screen and window.game for the look tool. The box and the post are stand-ins: swap the box for the player (figure.js + slide.js, character.js, vehicle.js...), the post for the goal.
+     How to adapt: shell options (title, terrain preset, weather, controls), the hero and goal, the onUpdate rules, the finish rows, what expose() reports.
+     URL: ?play=1 starts in the game. Keys: WASD / arrows move, Space jumps, R restarts, P pauses. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Starter</title><link rel="icon" href="data:,">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+  "lens-graphics/": "../src/"
+} }
+</script>
+</head><body><script type="module">
+import { createShell } from 'lens-graphics/shell.js';
+
+const shell = await createShell({
+  title: 'STARTER', subtitle: 'Reach the red post', terrain: { preset: 'hills', size: 800 }, foliage: { area: 300, clearCenter: 40 }, weather: false,
+  controls: [{ action: 'move', label: 'Move', keys: 'WASD', pad: 'LS', touch: 'stick' }, { action: 'jump', label: 'Jump', keys: 'Space', pad: 'A', touch: 'button' }],
+});
+const { THREE, scene, input, sfx, heightAt } = shell;
+
+// stand-ins: the player and the goal
+const hero = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.6, 0.8), new THREE.MeshStandardMaterial({ color: 0xd9482b, roughness: 0.6 })); hero.castShadow = true; scene.add(hero);
+const GOAL = [30, 60], post = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 6, 12), new THREE.MeshStandardMaterial({ color: 0xff2030, emissive: 0x550000 }));
+post.position.set(GOAL[0], heightAt(...GOAL) + 3, GOAL[1]); scene.add(post);
+
+// the run: reset on Play and R, rules every fixed step while playing
+const me = { position: hero.position, heading: 0, speed: 0, vy: 0, time: 0 };
+const reset = () => { hero.position.set(0, heightAt(0, 0) + 0.8, 0); Object.assign(me, { heading: 0, speed: 0, vy: 0, time: 0 }); };
+shell.onPlay(reset); reset();
+shell.follow(me, { distance: 7, height: 2.6 });
+shell.onUpdate((dt) => {
+  me.time += dt;
+  const turn = input.axis('left', 'right'), go = input.down('up') ? 1 : input.down('down') ? -0.5 : 0;
+  me.heading -= turn * 2.2 * dt; me.speed += (go * 9 - me.speed) * Math.min(1, 4 * dt);
+  hero.position.x += Math.sin(me.heading) * me.speed * dt; hero.position.z += Math.cos(me.heading) * me.speed * dt;
+  const ground = heightAt(hero.position.x, hero.position.z) + 0.8;
+  if (input.pressed('jump') && hero.position.y <= ground + 0.01) me.vy = 6;
+  me.vy -= 18 * dt; hero.position.y = Math.max(ground, hero.position.y + me.vy * dt); if (hero.position.y === ground) me.vy = 0;
+  hero.rotation.y = me.heading;
+  if (Math.hypot(hero.position.x - GOAL[0], hero.position.z - GOAL[1]) < 3) { sfx && sfx.play('coin'); shell.finish({ heading: 'Reached it', medal: me.time < 20 ? 'gold' : me.time < 40 ? 'silver' : 'bronze', rows: [['Time', me.time.toFixed(1) + ' s']] }); }
+});
+
+// what the look tool reads and does (window.game)
+shell.expose({ state: () => ({ player: { x: hero.position.x, y: hero.position.y, z: hero.position.z }, speed: me.speed, time: me.time }), actions: { toGoal: () => hero.position.set(GOAL[0], heightAt(GOAL[0], GOAL[1] - 2) + 0.8, GOAL[1] - 2) } });
+shell.warm();
+</script></body></html>

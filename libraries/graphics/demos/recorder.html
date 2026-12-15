@@ -1,0 +1,239 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics recorder</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#07080c;color:#e8ecf4;font:12px/1.4 system-ui}canvas{display:block}
+#out{position:fixed;inset:0;display:none;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;padding:10px;align-content:center;background:#07080c}
+#out figure{margin:0;background:#11131a;border:1px solid #262a36;border-radius:8px;overflow:hidden}#out canvas{width:100%;height:auto}#out figcaption{padding:6px 8px;white-space:pre-wrap;font:11px/1.35 ui-monospace,monospace}
+#l{position:fixed;left:10px;top:8px;z-index:9;text-shadow:0 1px 2px #000;white-space:pre}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="l">recorder demo</div><div id="out"></div><script type="module">
+// Renders a short camera-path film of an island (sky.js + ocean.js + sequence.js) with recorder.js OFFLINE, then decodes every file back in a <video>
+// and shows a frame taken from the decoded video next to its PSNR against the frame that was encoded.
+// query: fmt (comma list: auto | mp4 | webm | png-sequence | mediarecorder; default 'mp4,webm'), w (640), h (360), fps (30), dur (2), ss (2), mb (0: motion-blur
+//   sub-frames), audio (1), mode ('film' | 'still' (a 1920x1080 2x-supersampled poster) | 'replay' (record a game.js game's inputs, re-render it, compare states) | 'sync' (an impulse at 0.5 s must decode at 0.5 s) | 'alpha' (transparent background) | 'clip' (recordClip one-call gameplay clips + a broken setup warning) | 'buffer' (createReplayBuffer: the live island keeps its last 2 s, saved after 4 s)), panel (1: show the UI panel)
+import * as THREE from 'three';
+import { createRecorder, renderStill, probeCodecs, recordGameplay, replayGameplay, createRecorderPanel, recordClip, createReplayBuffer } from 'lens-graphics/recorder.js';
+const q = new URLSearchParams(location.search); const num = (k, d) => (q.has(k) ? Number(q.get(k)) : d);
+const label = document.getElementById('l'), out = document.getElementById('out');
+const log = (...a) => { const s = a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '); console.log('[recorder-demo] ' + s); label.textContent = s.slice(0, 400); };
+window.__frames = 0; window.__result = { done: false };
+const mode = q.get('mode') || 'film';
+
+function stats(ctx, w, h) { const d = ctx.getImageData(0, 0, w, h).data; let s = 0, s2 = 0; for (let i = 0; i < d.length; i += 4) { const y = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; s += y; s2 += y * y; } const n = d.length / 4, m = s / n; return { mean: +m.toFixed(1), std: +Math.sqrt(Math.max(0, s2 / n - m * m)).toFixed(1) }; }
+function psnr(a, b, w, h) { const x = a.getImageData(0, 0, w, h).data, y = b.getImageData(0, 0, w, h).data; let e = 0; for (let i = 0; i < x.length; i += 4) for (let c = 0; c < 3; c++) { const d = x[i + c] - y[i + c]; e += d * d; } const mse = e / (x.length / 4 * 3); return mse ? +(10 * Math.log10(255 * 255 / mse)).toFixed(2) : 99; }
+function figure(canvas, text) { const f = document.createElement('figure'), c = document.createElement('figcaption'); c.textContent = text; f.append(canvas, c); out.appendChild(f); out.style.display = 'grid'; }
+async function decodeVideo(blob, seekTo) {
+  const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = URL.createObjectURL(blob);
+  await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error('the <video> could not load it: ' + (v.error && v.error.message))); });
+  const duration = v.duration; v.currentTime = seekTo; await new Promise((r) => { v.onseeked = r; });
+  const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(v, 0, 0);
+  let audio = 'none';
+  try { const ab = await new OfflineAudioContext(2, 48000, 48000).decodeAudioData(await blob.arrayBuffer()); let s = 0; const d = ab.getChannelData(0); for (let i = 0; i < d.length; i++) s += d[i] * d[i]; audio = { seconds: +ab.duration.toFixed(3), rmsDb: +(10 * Math.log10(s / d.length + 1e-12)).toFixed(1) }; } catch (e) { audio = 'none (' + (e.message || e).slice(0, 60) + ')'; }
+  return { canvas: c, ctx: x, duration: +duration.toFixed(3), width: v.videoWidth, height: v.videoHeight, audio };
+}
+async function firstLastPng(blob) {   // read our stored zip: local headers, no compression
+  const b = new Uint8Array(await blob.arrayBuffer()), dv = new DataView(b.buffer), files = []; let o = 0;
+  while (o + 30 < b.length && dv.getUint32(o, true) === 0x04034b50) { const size = dv.getUint32(o + 18, true), nl = dv.getUint16(o + 26, true), name = new TextDecoder().decode(b.subarray(o + 30, o + 30 + nl)); files.push({ name, data: b.subarray(o + 30 + nl, o + 30 + nl + size) }); o += 30 + nl + size; }
+  return files;
+}
+
+// ------------------------------------------------------------------ the scene: an island at golden hour, filmed on a rail
+const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(1);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 12000);
+let world = null;
+async function buildWorld() {
+  const { createSky } = await import('lens-graphics/sky.js'); const { createOcean } = await import('lens-graphics/ocean.js'); const { createSequence } = await import('lens-graphics/sequence.js');
+  const sky = createSky({ renderer, scene, time: num('tod', 17.2), clouds: 0.4, shootingStars: false });
+  const IC = new THREE.Vector2(-230, -60);
+  const groundAt = (x, z) => { const r = Math.hypot(x - IC.x, z - IC.y); const n = 2.5 * Math.sin(x * 0.05 + 1.3) * Math.cos(z * 0.06) + 1.2 * Math.sin(x * 0.13 - z * 0.11);
+    return -45 + 29 * (1 - THREE.MathUtils.smoothstep(r, 190, 300)) + 13 * (1 - THREE.MathUtils.smoothstep(r, 120, 185 + n * 5)) + 34 * Math.exp(-((r / 80) ** 2)) + n * Math.exp(-((r / 120) ** 2)); };
+  const ig = new THREE.PlaneGeometry(440, 440, 200, 200); ig.rotateX(-Math.PI / 2); ig.translate(IC.x, 0, IC.y);
+  const p = ig.attributes.position, col = new Float32Array(p.count * 3), c = new THREE.Color();
+  for (let i = 0; i < p.count; i++) { const h = groundAt(p.getX(i), p.getZ(i)); p.setY(i, h);
+    if (h < 1.6) c.set(0xd9c89c); else if (h < 3) c.set(0xb8b07a).lerp(new THREE.Color(0x5d7a35), (h - 1.6) / 1.4); else c.set(0x4f6e2c).lerp(new THREE.Color(0x6b6455), THREE.MathUtils.smoothstep(h, 14, 28)); col.set([c.r, c.g, c.b], i * 3); }
+  ig.setAttribute('color', new THREE.BufferAttribute(col, 3)); ig.computeVertexNormals();
+  const island = new THREE.Mesh(ig, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 })); island.receiveShadow = island.castShadow = true; scene.add(island);
+  const ocean = createOcean({ renderer, scene, sky, groundAt, depthArea: { x: IC.x, z: IC.y, size: 440 } });
+  const boat = new THREE.Group();
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(6, 1.4, 2.4), new THREE.MeshStandardMaterial({ color: 0x8a2f22, roughness: 0.6 })); hull.position.y = 0.3;
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.4, 1.8), new THREE.MeshStandardMaterial({ color: 0xeeeeee, roughness: 0.5 })); cabin.position.set(-0.6, 1.6, 0);
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 6), new THREE.MeshStandardMaterial({ color: 0x333333 })); mast.position.set(1, 3.5, 0);
+  boat.add(hull, cabin, mast); boat.traverse((m) => { if (m.isMesh) m.castShadow = true; }); scene.add(boat);
+  const boatAt = (t) => new THREE.Vector3(-60 + t * 4, 0, -20 + t * 1.2);
+  const DUR = Math.max(2, num('dur', 2));
+  const seq = createSequence({ duration: DUR, autoplay: false, overlay: false, shots: [
+    { at: 0, duration: DUR, type: 'rail', points: [[30, 9, 40], [5, 6, 18], [-25, 4.5, 6], [-48, 4, 2]], target: (t) => boatAt(t).add(new THREE.Vector3(0, 1.5, 0)), focal: 32, ease: 'inOut' },
+  ] });
+  const UP = new THREE.Vector3(0, 1, 0), n = new THREE.Vector3(), qt = new THREE.Quaternion(), qy = new THREE.Quaternion().setFromAxisAngle(UP, 0.35);
+  // the frame at time t: everything posed from t (sequence, boat), the ocean and sky stepped by dt
+  const render = (t, dt) => {
+    seq.seek(t); seq.update(0, camera);
+    sky.update(dt, camera); ocean.time = 4 + t; ocean.update(0, camera);   // the ocean seeks too: any frame renders the same, in any order
+    boat.position.copy(boatAt(t)); boat.position.y = ocean.heightAt(boat.position.x, boat.position.z);
+    qt.setFromUnitVectors(UP, ocean.normalAt(boat.position.x, boat.position.z, undefined, n)); boat.quaternion.copy(qt).multiply(qy);
+    renderer.render(scene, camera);
+  };
+  return { render, duration: DUR };
+}
+
+async function film() {
+  world = await buildWorld();
+  // the live preview loop: the recorder pauses it while it records (virtual clock), and it resumes after
+  let lt = 0; renderer.setAnimationLoop((now) => { lt = (lt + 1 / 60) % world.duration; world.render(lt, 1 / 60); });
+  const w = num('w', 640), h = num('h', 360), fps = num('fps', 30), ss = num('ss', 2), mb = num('mb', 0);
+  const codecs = await probeCodecs({ width: w, height: h, fps }); log('codecs', codecs); window.__result.codecs = codecs;
+  if (q.get('panel') === '1') createRecorderPanel({ renderer, camera, render: world.render, duration: world.duration, fps, resolution: '720p' });
+  const results = [];
+  for (const fmt of (q.get('fmt') || 'mp4,webm').split(',')) {
+    const mid = Math.floor(world.duration * fps / 2); const snaps = {};
+    const rec = createRecorder({ renderer, camera, render: world.render, width: w, height: h, fps, duration: world.duration, format: fmt, supersample: ss, motionBlur: mb,
+      audio: q.get('audio') === '0' ? null : { style: 'orchestral-tension', seed: 7 },
+      onFrame: (f, canvas) => { if (Math.abs(f - mid) <= 1) { const c = snaps[f] = document.createElement('canvas'); c.width = canvas.width; c.height = canvas.height; c.getContext('2d', { willReadFrequently: true }).drawImage(canvas, 0, 0); } } });
+    const src = { getContext: () => snaps[mid].getContext('2d') };
+    // the decoded frame must match the encoded frame `mid` best, not its neighbours: proves the timestamps land exactly
+    const near = (ctx, w, h) => [mid - 1, mid, mid + 1].map((f) => (snaps[f] ? psnr(ctx, snaps[f].getContext('2d'), w, h) : null));
+    rec.onProgress = (p, s) => log(`${fmt}: frame ${s.frame}/${s.frames}  ${s.fps.toFixed(2)} fps render  eta ${s.eta.toFixed(0)} s`);
+    const t0 = performance.now();
+    let blob; try { blob = await rec.start(); } catch (e) { log(fmt + ' FAILED ' + e.message); results.push({ fmt, error: e.message }); continue; }
+    const r = { fmt, chosen: rec.info.format, codec: rec.info.codec, audioCodec: rec.info.audioCodec, bytes: blob.size, mime: blob.type, renderSeconds: +((performance.now() - t0) / 1000).toFixed(1), render: `${rec.info.renderWidth}x${rec.info.renderHeight}`, compositor: rec.info.compositor, warnings: rec.warnings };
+    if (rec.info.format === 'png') {
+      const files = await firstLastPng(blob); r.files = files.length; r.names = [files[0].name, files[files.length - 1].name];
+      const bmp = await createImageBitmap(new Blob([files[mid].data], { type: 'image/png' })); const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(bmp, 0, 0);
+      Object.assign(r, { width: c.width, height: c.height }, stats(x, c.width, c.height), { psnr: psnr(x, src.getContext('2d'), c.width, c.height), psnrPrevMidNext: near(x, c.width, c.height) });
+      figure(c, `${fmt} -> png zip, ${r.files} files, frame ${mid}\n${r.width}x${r.height}  mean ${r.mean} std ${r.std}  psnr ${r.psnr} dB`);
+    } else {
+      try {
+        const d = await decodeVideo(blob, (mid + 0.5) / fps);
+        Object.assign(r, { duration: d.duration, width: d.width, height: d.height, audio: d.audio }, stats(d.ctx, d.width, d.height), { psnr: psnr(d.ctx, src.getContext('2d'), d.width, d.height), psnrPrevMidNext: near(d.ctx, d.width, d.height) });
+        figure(d.canvas, `${fmt} -> ${r.chosen} ${r.codec}${r.audioCodec ? ' + ' + r.audioCodec : ''}  ${(r.bytes / 1024).toFixed(0)} KB\ndecoded ${r.width}x${r.height}, ${r.duration} s, frame ${mid}: mean ${r.mean} std ${r.std}, PSNR vs encoded ${r.psnr} dB (frames ${mid - 1}/${mid}/${mid + 1}: ${r.psnrPrevMidNext.join(' / ')})\naudio ${JSON.stringify(r.audio)}`);
+      } catch (e) { r.decodeError = e.message; }
+    }
+    log(r); results.push(r);
+  }
+  return results;
+}
+
+async function sync() {
+  // A/V sync: an impulse at exactly 0.5 s in the soundtrack must decode at 0.5 s (encoder priming is cut by the muxers: MP4 edit list, WebM CodecDelay)
+  renderer.domElement.remove();
+  const c = document.createElement('canvas'); c.style.cssText = 'width:64px;height:64px'; c.width = c.height = 64; document.body.appendChild(c); const x = c.getContext('2d');
+  const ab = new AudioBuffer({ length: 96000, numberOfChannels: 2, sampleRate: 48000 }); ab.getChannelData(0)[24000] = 1; ab.getChannelData(1)[24000] = 1;
+  const res = [];
+  for (const format of (q.get('fmt') || 'mp4,webm').split(',')) {
+    const rec = createRecorder({ canvas: c, width: 64, height: 64, fps: 30, duration: 2, format, audio: ab, render: (t) => { x.fillStyle = `hsl(${t * 180},70%,50%)`; x.fillRect(0, 0, 64, 64); } });
+    const blob = await rec.start();
+    const d = await new OfflineAudioContext(2, 48000, 48000).decodeAudioData(await blob.arrayBuffer());
+    const ch = d.getChannelData(0); let m = 0, at = 0; for (let i = 0; i < ch.length; i++) if (Math.abs(ch[i]) > m) { m = Math.abs(ch[i]); at = i; }
+    const v = await decodeVideo(blob, 1);
+    res.push({ format, audioCodec: rec.info.audioCodec, decodedSamples: d.length, decodedSeconds: +(d.length / 48000).toFixed(4), impulseAt: at, offsetSamples: at - 24000, offsetMs: +((at - 24000) / 48).toFixed(2), videoDuration: v.duration });
+  }
+  log(res); return res;
+}
+
+async function alpha() {
+  // transparent background: a lit knot on nothing; the decoded frame is drawn over a checkerboard, corner alpha must be 0 and the knot's 255
+  const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(1, 0.32, 220, 32), new THREE.MeshStandardMaterial({ color: 0xd8a24a, metalness: 0.6, roughness: 0.3 }));
+  scene.add(knot, new THREE.HemisphereLight(0xdfe8ff, 0x302820, 1.2)); const sun = new THREE.DirectionalLight(0xffffff, 2.5); sun.position.set(3, 4, 5); scene.add(sun);
+  camera.position.set(0, 0, 5.2); camera.lookAt(0, 0, 0); renderer.setClearColor(0x000000, 0);
+  const res = [];
+  for (const format of (q.get('fmt') || 'auto').split(',')) {
+    const rec = createRecorder({ renderer, camera, scene, transparent: true, width: 480, height: 270, fps: 30, duration: 1, supersample: 2, format, render: (t) => { knot.rotation.set(t * 0.9, t * 1.4, 0); renderer.render(scene, camera); } });
+    const blob = await rec.start(); let c, x;
+    if (rec.info.format === 'png') { const files = await firstLastPng(blob); const bmp = await createImageBitmap(new Blob([files[15].data], { type: 'image/png' })); c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height; x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(bmp, 0, 0); }
+    else ({ canvas: c, ctx: x } = await decodeVideo(blob, 0.5));
+    const a = (px, py) => x.getImageData(px, py, 1, 1).data[3];
+    const r = { format, chosen: rec.info.format, codec: rec.info.codec, bytes: blob.size, cornerAlpha: a(2, 2), maxAlpha: x.getImageData(0, 0, c.width, c.height).data.reduce((m, v, i) => (i % 4 === 3 && v > m ? v : m), 0), warnings: rec.warnings };
+    const show = document.createElement('canvas'); show.width = c.width; show.height = c.height; const sx = show.getContext('2d');
+    for (let j = 0; j < c.height; j += 15) for (let i = 0; i < c.width; i += 15) { sx.fillStyle = (i + j) / 15 % 2 ? '#c8c8c8' : '#7a7a7a'; sx.fillRect(i, j, 15, 15); }
+    sx.drawImage(c, 0, 0); figure(show, `transparent ${format} -> ${r.chosen} ${r.codec}: corner alpha ${r.cornerAlpha}, max alpha ${r.maxAlpha}`); res.push(r);
+  }
+  renderer.domElement.remove(); log(res); return res;
+}
+
+async function clip() {
+  // recordClip: (a) the island's own live loop filmed with no setup at all, (b) a live 2D game.js game with scripted inputs, (c) a broken setup must warn
+  world = await buildWorld(); let lt = 0, last = 0;   // a normal game loop: dt from the frame timestamp (under the recorder: exactly 1 / fps)
+  renderer.setAnimationLoop((now) => { const dt = last ? Math.min(0.1, (now - last) / 1000) : 0; last = now; lt += dt; world.render(lt % world.duration, dt); });
+  const res = [];
+  const a = await recordClip({ seconds: 1 });
+  const da = await decodeVideo(a.blob, 0.5); figure(da.canvas, `recordClip() of the live three.js loop: ${a.info.format} ${a.info.codec} ${da.width}x${da.height} ${da.duration} s\nwarnings: ${a.warnings.join(' | ') || 'none'}`);
+  res.push({ clip: 'live three.js loop', format: a.info.format, codec: a.info.codec, width: da.width, height: da.height, duration: da.duration, ...stats(da.ctx, da.width, da.height), warnings: a.warnings });
+  const bad = await createRecorder({ renderer, camera, width: 320, height: 180, fps: 10, duration: 0.3, render: () => {} });
+  renderer.setAnimationLoop(null); await bad.start().catch(() => {});
+  res.push({ clip: 'render that draws nothing', warnings: bad.warnings });
+  renderer.domElement.remove();
+  const G = await makeMiniGame(77, false); await new Promise((r) => setTimeout(r, 200));
+  const before = G.hook.state(); out.style.display = 'none';   // recordClip films the largest visible canvas: here the game's, not these result pictures
+  const b = await recordClip({ seconds: 1.5, inputs: [{ at: 0.1, action: 'right', for: 0.6 }, { at: 0.5, key: 'ArrowDown', for: 0.5 }] });
+  const after = G.hook.state(); G.game.stop();
+  const db = await decodeVideo(b.blob, 1.4); G.cv.remove(); out.style.display = 'grid';
+  figure(db.canvas, `recordClip() of a live game.js game with inputs: ${b.info.format} ${db.width}x${db.height} ${db.duration} s\nplayer ${JSON.stringify(before.player)} -> ${JSON.stringify(after.player)}`);
+  res.push({ clip: 'game.js + inputs', format: b.info.format, width: db.width, height: db.height, duration: db.duration, before: before.player, after: after.player, warnings: b.warnings });
+  log(res); return res;
+}
+
+async function buffer() {
+  // instant replay: the live loop runs in real time, the buffer keeps the last 2 s encoded; save() after 4 s gives a ~2 s file (from the keyframe before the window)
+  world = await buildWorld(); let lt = 0, last = 0;
+  renderer.setAnimationLoop((now) => { const dt = last ? Math.min(0.1, (now - last) / 1000) : 0; last = now; lt += dt; world.render(lt % world.duration, dt); });
+  const rb = await createReplayBuffer({ renderer, seconds: 2, fps: 30, width: 640, height: 360 }).start();
+  await new Promise((r) => setTimeout(r, 4000));
+  const blob = await rb.save(); rb.stop(); renderer.setAnimationLoop(null); renderer.domElement.remove();
+  const d = await decodeVideo(blob, 1);
+  const r = { mode: 'buffer', ...rb.info, bytes: blob.size, duration: d.duration, width: d.width, height: d.height, ...stats(d.ctx, d.width, d.height) };
+  figure(d.canvas, `replay buffer (last 2 s of the live loop): ${r.format} ${r.codec} ${d.width}x${d.height} ${d.duration} s, frame at 1 s`); log(r); return [r];
+}
+
+async function still() {
+  world = await buildWorld();
+  const t0 = performance.now();
+  const blob = await renderStill({ renderer, camera, render: world.render, t: num('t', 1), width: num('w', 1920), height: num('h', 1080), supersample: num('ss', 2) });
+  const bmp = await createImageBitmap(blob); const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(bmp, 0, 0);
+  const r = { mode: 'still', bytes: blob.size, type: blob.type, width: c.width, height: c.height, seconds: +((performance.now() - t0) / 1000).toFixed(1), ...stats(x, c.width, c.height) };
+  renderer.domElement.remove(); c.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;object-fit:contain'; document.body.appendChild(c); log(r);
+  return [r];
+}
+
+async function makeMiniGame(seed, paused) {
+  const { createGame, createInput, createRng } = await import('lens-graphics/game.js'); const { exposeGame } = await import('lens-graphics/testhook.js');
+    const cv = document.createElement('canvas'); cv.style.cssText = 'position:fixed;left:0;top:0;width:640px;height:360px'; document.body.appendChild(cv);
+    const input = createInput(), rng = createRng(seed);
+    const coins = Array.from({ length: 12 }, () => ({ x: rng.float(40, 600), y: rng.float(40, 320), got: false }));
+    const s = { x: 320, y: 180, vx: 0, vy: 0, score: 0 };
+    const game = createGame({ canvas: cv, input, autoStart: !paused,
+      update(dt) { const v = input.vector(); s.vx += v.x * 900 * dt; s.vy += v.y * 900 * dt; s.vx *= 0.92; s.vy *= 0.92; s.x = Math.max(10, Math.min(630, s.x + s.vx * dt)); s.y = Math.max(10, Math.min(350, s.y + s.vy * dt));
+        for (const c of coins) if (!c.got && Math.hypot(c.x - s.x, c.y - s.y) < 18) { c.got = true; s.score++; } },
+      render(a, g) { const x = g.ctx; const gr = x.createLinearGradient(0, 0, 0, 360); gr.addColorStop(0, '#1d2b53'); gr.addColorStop(1, '#7e2553'); x.fillStyle = gr; x.fillRect(0, 0, 640, 360);
+        for (const c of coins) if (!c.got) { x.fillStyle = '#ffd23f'; x.beginPath(); x.arc(c.x, c.y, 7, 0, 7); x.fill(); }
+        x.fillStyle = '#fff'; x.beginPath(); x.arc(s.x, s.y, 11, 0, 7); x.fill(); x.font = '600 18px system-ui'; x.fillText('score ' + s.score + '  step ' + g.steps, 12, 26); } });
+    const hook = exposeGame({ game, seed, input, state: () => ({ player: { x: s.x, y: s.y }, score: s.score, time: game.time }) });
+    if (paused) hook.pause();
+    return { game, hook, cv };
+  }
+
+async function replay() {
+  // a tiny game.js game: a ball steered with the arrow keys through seeded coins; played "live" for ~1.5 s by synthetic key presses, then re-rendered from the log
+  renderer.domElement.remove();
+  const A = await makeMiniGame(4242, false); const rec = recordGameplay({ hook: A.hook });
+  const press = (code, ms) => { window.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true })); return new Promise((r) => setTimeout(() => { window.dispatchEvent(new KeyboardEvent('keyup', { code, bubbles: true })); r(); }, ms)); };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await wait(150); await press('ArrowRight', 300); await press('ArrowUp', 250); await wait(80); await press('ArrowLeft', 350); await press('ArrowDown', 200); await wait(200);
+  const L = rec.stop(); A.game.stop(); const live = A.hook.state(); A.cv.remove();
+  log('live run', live, 'events', L.events.length, 'steps', L.frames);
+  const B = await makeMiniGame(L.seed, true);
+  const fps = 30, dur = L.frames / 60;
+  const vr = createRecorder({ canvas: B.cv, render: replayGameplay(L, { hook: B.hook }), width: 640, height: 360, fps, frames: Math.ceil(dur * fps) + 1, format: q.get('fmt') || 'auto' });
+  const blob = await vr.start(); const rep = B.hook.state();
+  const same = JSON.stringify(rep) === JSON.stringify(live);
+  const d = await decodeVideo(blob, Math.max(0, dur - 0.05));
+  const r = { mode: 'replay', live, replay: rep, identical: same, format: vr.info.format, codec: vr.info.codec, bytes: blob.size, duration: d.duration, width: d.width, height: d.height, ...stats(d.ctx, d.width, d.height) };
+  B.cv.remove(); figure(d.canvas, `replay ${same ? 'IDENTICAL' : 'DIFFERENT'}: live ${JSON.stringify(live)}\nreplayed ${JSON.stringify(rep)}\n${r.format} ${r.codec} ${d.width}x${d.height} ${d.duration} s (last frame shown)`);
+  log(r); return [r];
+}
+
+try {
+  const results = await (mode === 'still' ? still() : mode === 'replay' ? replay() : mode === 'sync' ? sync() : mode === 'alpha' ? alpha() : mode === 'clip' ? clip() : mode === 'buffer' ? buffer() : film());
+  window.__result = { done: true, results, codecs: window.__result.codecs };
+} catch (e) { window.__result = { done: true, error: e.message, stack: String(e.stack).slice(0, 600) }; log('ERROR ' + e.message); }
+renderer.setAnimationLoop(null);
+window.__frames = 10;
+</script></body></html>

@@ -1,16 +1,88 @@
 <!doctype html><html><head><meta charset="utf-8"><title>lens-graphics sky</title>
-<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}</style>
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
-</head><body><script type="module">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#hud{position:fixed;left:8px;bottom:6px;font:12px monospace;color:#cfd8e0;text-shadow:0 1px 2px #000}</style>
+<script>// the import map (three 0.170.0; ?three=0.186.1 checks the version Lens pages use)
+const tv = (new URLSearchParams(location.search).get('three') || '0.170.0').replace(/[^0-9.]/g, '');
+document.write(`<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@${tv}/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@${tv}/examples/jsm/","lens-graphics/":"../src/"}}<\/script>`);</script>
+</head><body><div id="hud"></div><script type="module">
+// queries: t (hour, 9.5), c (cloud cover, 0.45), a (aurora 0..1), h (haze, 1), m (moon phase, 0.5), cam (ground | mountains | high | up | sun | moon),
+//   tm (aces | agx | neutral | none), exp (exposure, 0.6), post (a post.js preset: photoreal, cinematic...), unit (metres per scene unit: 0.01 = a centimetre
+//   scene, 1000 = kilometres), debug (sky.debug: air | nan | aerial-off ...), hud=1 (fps), three=0.186.1
 import * as THREE from 'three';
 import { createSky } from 'lens-graphics/sky.js';
 const q = new URLSearchParams(location.search);
-const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6;
+const U = 1 / (Number(q.get('unit')) || 1);   // scene units per metre
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = { aces: THREE.ACESFilmicToneMapping, agx: THREE.AgXToneMapping, neutral: THREE.NeutralToneMapping, none: THREE.NoToneMapping }[q.get('tm') || 'aces'] ?? THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = Number(q.get('exp') ?? 0.6);
 document.body.appendChild(renderer.domElement);
-const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.5, 10000); camera.position.set(0, 6, 30); camera.lookAt(0, 8, -40);
-const sky = createSky({ renderer, scene, time: Number(q.get('t') || 9.5), clouds: Number(q.get('c') || 0.45) });
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshStandardMaterial({ color: 0x3f6b35, roughness: 0.95 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
-for (let i = 0; i < 3; i++) { const m = new THREE.Mesh(i ? new THREE.SphereGeometry(4, 48, 24) : new THREE.BoxGeometry(6, 6, 6), new THREE.MeshStandardMaterial({ color: [0xdddddd, 0xb04030, 0x3060c0][i], metalness: i === 2 ? 1 : 0, roughness: i === 2 ? 0.15 : 0.5 })); m.position.set(-14 + i * 14, 4, -10); m.castShadow = true; scene.add(m); }
-let last = performance.now(); window.__frames = 0;
-renderer.setAnimationLoop(() => { const now = performance.now(); sky.update((now - last) / 1000, camera); last = now; renderer.render(scene, camera); window.__frames++; });
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.3 * U, 40000 * U);
+const cams = { ground: [[0, 6, 30], [0, 8, -40]], mountains: [[0, 40, 60], [0, 140, -2000]], high: [[0, 1400, 2600], [0, 300, -4000]], up: [[0, 4, 30], [0, 60, -40]] };
+const [cp, ct] = cams[q.get('cam')] || cams.ground; camera.position.set(...cp).multiplyScalar(U); camera.lookAt(...ct.map((v) => v * U));
+const sky = createSky({ renderer, scene, time: Number(q.get('t') ?? 9.5), clouds: Number(q.get('c') ?? 0.45), aurora: Number(q.get('a') || 0), haze: Number(q.get('h') ?? 1),
+  moonPhase: Number(q.get('m') ?? 0.5), aerial: q.get('aerial') === '0' ? false : true, unit: 1 / U, shadowSize: 120 * U, radius: 4000 * U });
+window.__sky = sky;
+if (q.get('debug')) sky.debug = q.get('debug');
+if (q.get('cam') === 'sun' || q.get('cam') === 'moon') {   // face the sun's (or the moon's) side of the sky, the objects in front
+  const d = (q.get('cam') === 'sun' ? sky.sunDirection : sky.moonDirection).clone(); const h = Math.hypot(d.x, d.z);
+  camera.position.set(-d.x / h * 30, 6, -d.z / h * 30).multiplyScalar(U); camera.lookAt(d.x / h * 60 * U, Math.max(8, d.y / h * 60 * 0.8) * U, d.z / h * 60 * U);
+}
+
+// ground; three test objects (white, red, mirror metal); a white emissive panel and a ShaderMaterial with fog (it keeps plain fog); a mountain range in rows
+// 1.5 to 9 km away (aerial perspective turns them bluer and paler with distance). All sizes in metres x U.
+const std = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.6, ...o });
+const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x * U, y * U, z * U); m.scale.setScalar(U); m.castShadow = m.receiveShadow = true; scene.add(m); return m; };
+const ground = add(new THREE.PlaneGeometry(40000, 40000), std(0x3f6b35, { roughness: 0.95 }), 0, 0, 0); ground.rotation.x = -Math.PI / 2; ground.castShadow = false;
+add(new THREE.BoxGeometry(6, 6, 6), std(0xdddddd, { roughness: 0.5 }), -14, 4, -10);
+add(new THREE.SphereGeometry(4, 48, 24), std(0xb04030, { roughness: 0.5 }), 0, 4, -10);
+add(new THREE.SphereGeometry(4, 48, 24), std(0x3060c0, { metalness: 1, roughness: 0.15 }), 14, 4, -10);
+add(new THREE.BoxGeometry(3, 3, 0.3), std(0x000000, { emissive: 0xffffff, emissiveIntensity: 1.5 }), -24, 2.5, -4);
+const fogShader = new THREE.ShaderMaterial({ fog: true, uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uColor: { value: new THREE.Color(0.9, 0.6, 0.2) } }]),
+  vertexShader: '#include <fog_pars_vertex>\nvoid main() { vec4 mvPosition = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mvPosition;\n#include <fog_vertex>\n}',
+  fragmentShader: 'uniform vec3 uColor;\n#include <fog_pars_fragment>\nvoid main() { gl_FragColor = vec4(uColor, 1.0);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n#include <fog_fragment>\n}' });
+add(new THREE.TorusKnotGeometry(1.6, 0.5, 96, 12), fogShader, 24, 3, -4);
+const hash = (x) => { const s = Math.sin(x * 127.1) * 43758.5453; return s - Math.floor(s); };
+const vn = (x) => { const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f); return hash(i) * (1 - u) + hash(i + 1) * u; };
+const ridge = (x, k) => { let a = 0, amp = 1, fr = 1; for (let o = 0; o < 6; o++) { a += amp * (1 - Math.abs(vn(x * fr + k * 13.1) * 2 - 1)); amp *= 0.5; fr *= 2.1; } return a / 1.97; };
+[[1500, 260, 0x4a5e3a], [3000, 480, 0x56664a], [5200, 760, 0x5d6656], [9000, 1300, 0x6c7068]].forEach(([dist, hgt, col], k) => {
+  const W = dist * 3.2, seg = 360, g = new THREE.PlaneGeometry(W, 1, seg, 6); const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) { const x = p.getX(i), v = p.getY(i) + 0.5, h = Math.pow(ridge(x / (dist * 0.35), k), 1.6) * hgt; p.setXYZ(i, x, v * h, -dist - (1 - v) * dist * 0.08 + Math.sin(x * 0.001 + k) * dist * 0.05); }
+  g.computeVertexNormals(); const m = add(g, std(col, { roughness: 0.95, side: THREE.DoubleSide }), 0, 0, 0); m.castShadow = false;
+});
+let post = null;
+if (q.get('post')) { const { createPost } = await import('lens-graphics/post.js'); post = createPost({ renderer, scene, camera, sky, preset: q.get('post') }); }
+
+// check hooks (tools/check-sky.mjs): render now and read the red sphere, the white box, the mirror sphere and the sky off the screen (0..255)
+const TMS = { aces: THREE.ACESFilmicToneMapping, agx: THREE.AgXToneMapping, neutral: THREE.NeutralToneMapping, none: THREE.NoToneMapping };
+// counts the texels of scene.environment that are not finite numbers (one NaN texel in the env map turns every PBR material black)
+let scanRT = null, scanMat = null; const scanScene = new THREE.Scene(), scanCam = new THREE.Camera();
+const envScan = () => {
+  const env = scene.environment; if (!env || !env.image || !env.image.width) return -1;
+  const w = env.image.width, h = env.image.height;
+  if (!scanRT || scanRT.width !== w || scanRT.height !== h) { scanRT?.dispose(); scanRT = new THREE.WebGLRenderTarget(w, h, { type: THREE.FloatType }); }
+  if (!scanMat) { scanMat = new THREE.ShaderMaterial({ uniforms: { t: { value: null } }, vertexShader: 'varying vec2 u; void main(){ u = uv; gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: 'uniform sampler2D t; varying vec2 u; void main(){ gl_FragColor = vec4(texture2D(t, u).rgb, 1.0); }', toneMapped: false }); scanScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), scanMat)); }
+  scanMat.uniforms.t.value = env; const prev = renderer.getRenderTarget(); renderer.setRenderTarget(scanRT); renderer.render(scanScene, scanCam); renderer.setRenderTarget(prev);
+  const px = new Float32Array(w * h * 4); renderer.readRenderTargetPixels(scanRT, 0, 0, w, h, px); let bad = 0; for (let i = 0; i < px.length; i++) if (!Number.isFinite(px[i])) bad++; return bad;
+};
+window.__probe = () => {
+  if (post) post.render(1 / 60); else renderer.render(scene, camera);
+  const gl = renderer.getContext(), W = gl.drawingBufferWidth, H = gl.drawingBufferHeight, v = new THREE.Vector3();
+  const at = (x, y, z) => { v.set(x * U, y * U, z * U).project(camera); return [Math.round((v.x * 0.5 + 0.5) * W), Math.round((v.y * 0.5 + 0.5) * H)]; };
+  const read = ([x, y]) => { const px = new Uint8Array(100); gl.readPixels(x - 2, y - 2, 5, 5, gl.RGBA, gl.UNSIGNED_BYTE, px); const c = [0, 0, 0]; for (let i = 0; i < 25; i++) for (let k = 0; k < 3; k++) c[k] += px[i * 4 + k] / 25; return c.map((n) => Math.round(n)); };
+  return { sphere: read(at(0, 4, -6)), envBad: envScan(), box: read(at(-14, 4, -7)), metal: read(at(14, 4, -6)), sky: read([W >> 1, H - 12]), sunY: +sky.sunDirection.y.toFixed(3), problems: sky.diagnose ? sky.diagnose().problems : [] };
+};
+window.__set = (s) => {
+  if (s.t !== undefined) sky.setTime(s.t); if (s.a !== undefined) sky.setAurora(s.a); if (s.c !== undefined) sky.setClouds(s.c);
+  if (s.tm) renderer.toneMapping = TMS[s.tm]; if (s.exp !== undefined) renderer.toneMappingExposure = s.exp;
+  for (let i = 0; i < 3; i++) sky.update(0.1, camera);
+  sky.refreshEnv('now'); return window.__probe();
+};
+
+const hud = document.getElementById('hud'); const showHud = q.get('hud') === '1';
+let last = performance.now(), acc = 0, n = 0; window.__frames = 0; window.__fps = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = (now - last) / 1000; last = now;
+  sky.update(Math.min(dt, 0.1), camera); if (post) post.render(dt); else renderer.render(scene, camera); window.__frames++;
+  acc += dt; n++; if (acc > 0.5) { window.__fps = n / acc; acc = 0; n = 0; if (showHud) hud.textContent = `${window.__fps.toFixed(0)} fps  ${renderer.info.render.calls} draws`; }
+});
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); if (!post) renderer.setSize(innerWidth, innerHeight); });
 </script></body></html>

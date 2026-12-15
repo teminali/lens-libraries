@@ -19,7 +19,8 @@
  *   physics.step(dt);                                                     // fixed steps + interpolation; the fps camera sits at the player's eyes
  *   // (inside a game.js update: physics.step(dt) there, and physics.interpolate(alpha) in render for smooth drawing)
  *
- * createPhysics({ gravity: [0,-9.81,0], scene (for debug lines, rope, reticle and default character bodies), fixedStep: 1/60, maxSteps: 5, debug: false, RAPIER })
+ * createPhysics({ gravity: [0,-9.81,0], scene (for debug lines, rope, reticle and default character bodies), fixedStep: 1/60, maxSteps: 5, debug: false, RAPIER,
+ *   contactFrequency: 120 (contact stiffness in Hz; Rapier's 30 lets bodies rest visibly inside walls and stacks) })
  *   -> physics { RAPIER, world, alpha, time, debug (set true to draw every collider), step(dt), interpolate(alpha), add(object, opts) -> entry,
  *      addHeightfield(heightAt, { size: 200, segments: 128, center: [0,0], friction }) -> entry, remove(entry), entryOf(collider),
  *      raycast(origin, dir, maxDist = 1000, { exclude, filter(entry) }) -> { point, normal, distance, entry, object, collider } | null,
@@ -31,7 +32,7 @@
  *      volume({ position, size | radius, force: [0,12,0] (m/s² on characters and dynamic bodies), wind: null ([x,y,z] air speed: drags things toward it) }) -> { remove() },
  *      character(opts) -> controller, dispose() }
  * add(object, { type: 'fixed' | 'dynamic' | 'kinematic', shape: 'auto' | 'box' | 'sphere' | 'capsule' | 'cylinder' | 'hull' | 'trimesh', friction: 0.7, restitution: 0,
- *   density: 1, oneWay: false (characters pass up through it and land on top), sensor: false, ccd: false, userData }) -> entry { body, colliders, object, type, remove() }.
+ *   density: 1, oneWay: false (characters pass up through it and land on top), sensor: false, ccd: true for dynamic bodies (false: may tunnel when fast), userData }) -> entry { body, colliders, object, type, remove() }.
  *   A Group gets one collider per child mesh. Meshes must sit in world space (parent = scene) when dynamic. 'auto' reads the geometry type; trimesh only for fixed.
  * character({ preset: 'fps' | 'platformer3d' | 'twinstick' | 'grapple', position: [0,0,0] (feet), radius: 0.35, height: 1.8, crouchHeight: 1.0, stepHeight: 0.4,
  *   maxSlope: 46 (degrees), input (game.js createInput: actions left right up down + 'leap' Space/pad A, 'sprint' Shift, 'crouch' C/Ctrl, 'hook' Mouse2/Q,
@@ -47,6 +48,7 @@
 import * as THREE from 'three';
 
 let RAPIER_READY = null;
+const p3 = (a, d) => v3(Array.isArray(a) && a.length === 2 ? [a[0], 0, a[1]] : a, d); // a position: [x, z] is on y 0 there
 const v3 = (a, d = [0, 0, 0]) => (a == null ? new THREE.Vector3(...d) : a.isVector3 ? a.clone() : new THREE.Vector3(a[0] ?? a.x, a[1] ?? a.y, a[2] ?? a.z));
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const damp = (a, b, rate, dt) => a + (b - a) * (1 - Math.exp(-rate * dt));
@@ -64,7 +66,7 @@ const CTRL_BINDINGS = { leap: ['Space', 'PadA'], sprint: ['ShiftLeft', 'ShiftRig
   reel: ['KeyE', 'PadY'], boost: ['KeyF', 'PadR'] };
 
 export async function createPhysics(opts = {}) {
-  const o = { gravity: [0, -9.81, 0], fixedStep: 1 / 60, maxSteps: 5, debug: false, ...opts };
+  const o = { gravity: [0, -9.81, 0], fixedStep: 1 / 60, maxSteps: 5, debug: false, contactFrequency: 120, ...opts };
   let R = o.RAPIER;
   if (!R) { const m = await import('@dimforge/rapier3d-compat'); R = m.default || m; }
   if (!RAPIER_READY) RAPIER_READY = R.init();
@@ -72,6 +74,8 @@ export async function createPhysics(opts = {}) {
   const g = v3(o.gravity);
   const world = new R.World({ x: g.x, y: g.y, z: g.z });
   world.timestep = o.fixedStep;
+  // stiff contacts: Rapier's soft default (30) let a CCD-stopped ball rest 2.9 cm in a wall and a 6-box stack sink 1.6 cm; 120 keeps both under 1 cm, stacks still sleep
+  try { world.integrationParameters.contact_natural_frequency = o.contactFrequency; } catch (_) {}
   const scene = o.scene || null;
   const entries = new Map();                       // collider handle -> entry
   const moving = [], platforms = [], triggers = [], volumes = [], controllers = [];
@@ -121,7 +125,7 @@ export async function createPhysics(opts = {}) {
     const pos = new THREE.Vector3(), quat = new THREE.Quaternion(); object.matrixWorld.decompose(pos, quat, new THREE.Vector3());
     const bd = type === 'dynamic' ? R.RigidBodyDesc.dynamic() : type === 'kinematic' ? R.RigidBodyDesc.kinematicPositionBased() : R.RigidBodyDesc.fixed();
     bd.setTranslation(pos.x, pos.y, pos.z).setRotation(quat);
-    if (a.ccd) bd.setCcdEnabled(true);
+    if (type === 'dynamic' && a.ccd !== false) bd.setCcdEnabled(true); // fast bodies (bullets, thrown balls) never pass through thin walls; ccd: false opts out
     const e = makeEntry(world.createRigidBody(bd), object, type, a);
     const inv = new THREE.Matrix4().compose(pos, quat, new THREE.Vector3(1, 1, 1)).invert();
     let top = -Infinity;
@@ -185,7 +189,7 @@ export async function createPhysics(opts = {}) {
 
   // ---- triggers, force volumes, platforms ---------------------------------------------------------------------------------------------------
   P.trigger = (a = {}) => {
-    const t = { position: v3(a.position), shape: a.radius ? { ball: a.radius } : { box: (a.size || [2, 2, 2]).map((s) => s / 2) }, inside: new Set(), now: new Set(), a, done: false };
+    const t = { position: p3(a.position), shape: a.radius ? { ball: a.radius } : { box: (a.size || [2, 2, 2]).map((s) => s / 2) }, inside: new Set(), now: new Set(), a, done: false };
     t.rs = toShape(t.shape);
     t.remove = () => { const i = triggers.indexOf(t); if (i >= 0) triggers.splice(i, 1); };
     triggers.push(t); return t;
@@ -201,7 +205,7 @@ export async function createPhysics(opts = {}) {
   }
   P.volume = (a = {}) => {
     const half = a.radius ? null : v3((a.size || [4, 4, 4]).map((s) => s / 2));
-    const vol = { center: v3(a.position), half, radius: a.radius || 0, force: v3(a.force ?? (a.wind ? [0, 0, 0] : [0, 12, 0])), wind: a.wind ? v3(a.wind) : null, drag: a.drag ?? 2 };
+    const vol = { center: p3(a.position), half, radius: a.radius || 0, force: v3(a.force ?? (a.wind ? [0, 0, 0] : [0, 12, 0])), wind: a.wind ? v3(a.wind) : null, drag: a.drag ?? 2 };
     vol.contains = (p) => (vol.half ? Math.abs(p.x - vol.center.x) <= vol.half.x && Math.abs(p.y - vol.center.y) <= vol.half.y && Math.abs(p.z - vol.center.z) <= vol.half.z
       : p.distanceTo(vol.center) <= vol.radius);
     vol.accel = (vel, out) => { out.copy(vol.force); if (vol.wind) out.addScaledVector(_w.subVectors(vol.wind, vel), vol.drag); return out; };
@@ -223,7 +227,7 @@ export async function createPhysics(opts = {}) {
   P.platform = (object, a = {}) => {
     const e = P.add(object, { ...a, type: 'kinematic' });
     const start = e.p1.clone();
-    const pts = (a.path || [start, a.to || start]).map((p) => v3(p));
+    const pts = (a.path || [start, a.to || start]).map((p) => p3(p));
     let L = 0; const seg = []; for (let i = 1; i < pts.length + (a.loop ? 1 : 0); i++) { const l = pts[i % pts.length].distanceTo(pts[i - 1]); seg.push(l); L += l; }
     e.platform = { pts, seg, L, s: 0, dir: 1, wait: 0, speed: a.speed ?? 2, pause: a.wait ?? 0.6, loop: !!a.loop, spin: a.spin ?? 0, center: start.clone(), dp: new THREE.Vector3(),
       dq: new THREE.Quaternion(), angle: 0, next: new THREE.Vector3(), prevCenter: start.clone() };
@@ -309,7 +313,7 @@ function createController(P, opts = {}) {
   const o = { radius: 0.35, height: 1.8, crouchHeight: 1.0, stepHeight: 0.4, maxSlope: 46, sensitivity: 0.0022, ...PRESET_DEFAULTS[preset], ...opts };
   const g = -P.gravity.y || 9.81, rad = o.radius;
   const halfOf = (h) => Math.max(0.01, h / 2 - rad);
-  const feet = v3(opts.position), prev = feet.clone();
+  const feet = p3(opts.position), prev = feet.clone();
   feet.y += 0.03; prev.y += 0.03;                                     // start clear of the floor: the KCC cannot see a surface it already touches
   const body = world.createRigidBody(R.RigidBodyDesc.kinematicPositionBased().setTranslation(feet.x, feet.y + o.height / 2, feet.z));
   const col = world.createCollider(R.ColliderDesc.capsule(halfOf(o.height), rad).setFriction(0), body);
@@ -627,7 +631,7 @@ function createController(P, opts = {}) {
     }
     if (reticle) reticle.position.set(c.aimPoint.x, reticleY, c.aimPoint.z);
   };
-  c.teleport = (p) => { const t = v3(p); t.y += 0.03; feet.copy(t); prev.copy(t); body.setTranslation({ x: t.x, y: t.y + c.height / 2, z: t.z }, true); c.velocity.set(0, 0, 0); world.propagateModifiedBodyPositionsToColliders(); return c; };
+  c.teleport = (p) => { const t = p3(p); t.y += 0.03; feet.copy(t); prev.copy(t); body.setTranslation({ x: t.x, y: t.y + c.height / 2, z: t.z }, true); c.velocity.set(0, 0, 0); world.propagateModifiedBodyPositionsToColliders(); return c; };
   c.dropThrough = () => { dropT = 0.3; c.grounded = false; };
   c.dispose = () => {
     const i = P.controllers.indexOf(c); if (i >= 0) P.controllers.splice(i, 1);

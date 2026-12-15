@@ -22,7 +22,7 @@
  * Options (all optional): mixer (lens createMixer: routes through its buses; its context is used), volume (0.8), ocean (0), wind (0.3 when no bed is named, else 0), jungle (0), rain (0),
  * thunder (0: how often thunder rolls by itself, 0..1), forest (0), coast (0), animals (0), time (10: hours 0..24 for the wildlife), sky (a createSky: its
  * time is followed), engine ('jeep': the kind engine() uses), bus ('ambience': the beds' mixer bus), autoStart (true), dom (window), context (AudioContext).
- * Returned: { context, mixer, sfx (the lens sfx.js player it uses), start(), set(name, value) (beds above, 'thunder', 'master'; with a mixer also 'music', 'sfx',
+ * Returned: { context, mixer, sfx (the lens sfx.js player it uses; there from the first line: until start() (the first click or key) its calls play nothing), start(), set(name, value) (beds above, 'thunder', 'master'; with a mixer also 'music', 'sfx',
  * 'ambience', 'ui', 'voice' set its buses), get(name), time (get/set), setTime(h), thunder(distance 0..1 = 0.5), call(name, position?, volume = 1),
  * engine(speed m/s | { kind, speed, throttle, position, rpm } | null to stop, throttle 0..1, position?, rpm 0..1?, kind?), engineVoice(kind, { position, volume })
  * -> { kind, rpm, set(speed, throttle, rpm01?, position?), silence(), stop() }, step(surface, speed m/s, position?), footstep(surface = 'grass', position?, volume = 1),
@@ -31,6 +31,12 @@
  * Surfaces: grass, dirt, sand, rock, gravel, snow, mud, metal, wood, water (stone, concrete, tile -> rock; floor, planks -> wood; leaves -> grass; ice -> rock).
  * Exported: BEDS, ENGINE_KINDS, ENGINES (profiles: cylinders, rpm range, gears m/s, filter, extras), timeOfDay(h) -> { day, night, dawn, dusk }.
  * Without Web Audio (node, old browsers) every call is a silent no-op.
+ *
+ * API: createAudio({ mixer, volume: 0.8, wind, forest, jungle, ocean, rain, coast, animals, thunder (0..1 by itself), time (hours), sky, engine: 'jeep' }) -> audio (shell.audio is one)
+ *   audio: start() (the first click or key does it), set(name, value) (a bed: 'wind' 'rain' 'forest' ..., 'thunder', 'master'), get(name), setTime(h), thunder(distance 0..1),
+ *   call(name, position, volume), sfx (sfx.js player), engine(speed | { kind, speed, throttle, position, rpm } | null), engineVoice(kind, { position, volume }) -> { set, silence(), stop() },
+ *   step(surface, speed, position), footstep(surface, position, volume), source(kind, position, volume) -> { setVolume, setPosition, stop() }, update(dt, camera), dispose()
+ *   surfaces: grass dirt sand rock gravel snow mud metal wood water; timeOfDay(h) -> { day, night, dawn, dusk }
  */
 import { createSfx, SURFACES } from './sfx.js';
 
@@ -68,10 +74,14 @@ export function createAudio(opts = {}) {
   const levels = { ocean: o.ocean, wind: o.wind, jungle: o.jungle, rain: o.rain, thunder: o.thunder, forest: o.forest, coast: o.coast, animals: o.animals, master: o.volume };
   const AC = typeof window !== 'undefined' ? window.AudioContext || window.webkitAudioContext : null;
   let ctx = null, master = null, amb = null, sfxOut = null, noise = null, timer = null, nextThunder = 0, eng = null, sfx = null, offline = false, time = o.time;
+  // audio.sfx works from the first line: the real player is made by start() (on the first click or key), and before that it plays nothing instead of
+  // throwing on null (alpine leg 6, 2026-12-06: `audio.sfx.play` on a page that had not been clicked yet)
+  const sfxStandIn = new Proxy({}, { get: (_, k) => { if (k === 'then') return undefined; if (!sfx) return () => null; const v = sfx[k]; return typeof v === 'function' ? v.bind(sfx) : v; },
+    set: (_, k, v) => { if (sfx) sfx[k] = v; return true; } });
   const beds = {}, sources = new Set(), voices = new Set(), lis = { x: 0, y: 0, z: 0, seen: false };
 
   const api = {
-    get context() { return ctx; }, mixer, get sfx() { return sfx; }, get time() { return o.sky ? o.sky.time : time; }, set time(h) { time = +h || 0; },
+    get context() { return ctx; }, mixer, get sfx() { return sfxStandIn; }, get time() { return o.sky ? o.sky.time : time; }, set time(h) { time = +h || 0; },
     start, set, get, setTime: h => { time = +h || 0; return api; }, thunder, call, engine, engineVoice, step, footstep, source, update, render, dispose,
   };
 

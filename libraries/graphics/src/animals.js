@@ -69,6 +69,7 @@
  *   takes its place (riders on the mounts move over). animal.engine says which body it wears.
  */
 import * as THREE from 'three';
+import { groundedY } from './animator.js';
 import { currentQuality } from './settings.js';
 import { PACK, packBody } from './animal-pack.js';
 
@@ -1654,7 +1655,7 @@ export function createAnimal(opts = {}) {
     a.heading += yawRate * dt; object.rotation.y = a.heading;
     _fw.set(Math.sin(a.heading), 0, Math.cos(a.heading));
     stepAnimal(a, object.position, _fw.x * a.speed * dt, _fw.z * a.speed * dt);
-    if (heightAt) object.position.y = heightAt(object.position.x, object.position.z);
+    if (heightAt) object.position.y = groundedY(object, heightAt);
     a.velocity.copy(object.position).sub(_prev).divideScalar(dt); _prev.copy(object.position);
     // pose: explicit play() wins, then the brain's
     if (a.poseT > 0) a.poseT -= dt; const pose = a.poseT > 0 ? a.pose : a.brain ? a.brain.pose : a.pose || {};

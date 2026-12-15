@@ -19,5 +19,14 @@ const bare = level(createAudio({ autoStart: false }));
 ok('with no bed named: a light wind and nothing else', bare.wind === 0.3 && beds.filter(b => b !== 'wind').every(b => bare[b] === 0), JSON.stringify(bare));
 const jungle = level(createAudio({ wind: 0.35, jungle: 0.5, ocean: 0.4, autoStart: false }));
 ok('the open-world recipe still gets its jungle (asked by name)', jungle.jungle === 0.5 && jungle.ocean === 0.4, JSON.stringify(jungle));
+// audio.sfx is usable from the first line: the player is made on the first click or key (browsers allow sound only then), and before that `audio.sfx.play(...)`
+// threw on null (found 2026-12-06, alpine leg 6, through shell.sfx; the shell got a stand-in, a page calling createAudio itself did not: library header audit 2026-12-07)
+{
+  const { createAudio: mk } = await import(new URL('../src/audio.js', import.meta.url));
+  const a = mk(); let threw = null; let got;
+  try { got = a.sfx.play('coin'); a.sfx.play('impact-wood', { volume: 0.5 }); } catch (e) { threw = e; }
+  ok('audio.sfx before the first click: there, and play() does nothing yet (no throw)', a.sfx != null && !threw && got === null, threw ? threw.message : String(a.sfx));
+  ok('it is not mistaken for a promise (await audio.sfx stays the object)', !threw && a.sfx != null && a.sfx.then === undefined, String(a.sfx));
+}
 console.log(bad ? `\n${bad} failed` : '\nall passed');
 process.exit(bad ? 1 : 0);

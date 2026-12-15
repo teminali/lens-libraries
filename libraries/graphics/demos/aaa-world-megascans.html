@@ -105,7 +105,7 @@ terrain.mesh.traverse((m) => {
 });
 
 // Stream real CC0 Poly Haven Photoscanned 3D Environment Props in parallel!
-const [cliffs, boulders, rocks, ferns, trunks, barrels, crates, lantern, soldierBody, mannyBody] = await Promise.all([
+const [cliffs, boulders, rocks, ferns, trunks, barrels, crates, lantern, soldierBody, mechBody] = await Promise.all([
   scatterProps('cliff', [
     { x: -16, z: -18, scale: 1.0, rotY: 0.4, yOffset: -0.9 },
     { x: 17, z: -20, scale: 1.1, rotY: -1.1, yOffset: -1.0 },
@@ -141,7 +141,7 @@ const [cliffs, boulders, rocks, ferns, trunks, barrels, crates, lantern, soldier
   loadProp('crate', { scene, position: [3.05, 0, -3.35], scale: 1.05, rotation: 0.35, heightAt, sky, materials, timeout: 15000 }),
   loadProp('lantern', { scene, position: [2.65, 0, -2.55], scale: 1.05, rotation: 0.2, heightAt, yOffset: 0.96, sky, materials, timeout: 15000 }),
   loadCharacter('soldier', { scene: null, height: 1.82, snap: false, sky }),
-  loadCharacter('ue5_manny', { scene, position: [1.45, 0, -1.75], heading: -0.52, height: 1.82, heightAt, sky, mocap: true }),
+  loadCharacter('mech', { scene, position: [1.45, 0, -1.75], heading: -0.52, height: 1.82, heightAt, sky, mocap: true }),
 ]);
 
 // Warm flickering outpost lantern light
@@ -216,7 +216,7 @@ function animate() {
   dust.rotation.y = tAcc * 0.012;
   hero.update(dt, camera);
   traversal.update(dt);
-  mannyBody.update(dt, { speed: 0, lookAt: camera.position });
+  mechBody.update(dt, { speed: 0, lookAt: camera.position });
   controls.update();
   foliage.update(dt, camera);
   terrain.update(dt, camera);
@@ -226,7 +226,7 @@ function animate() {
 }
 animate();
 
-window.game = { setShot, hero, mannyBody, traversal };
+window.game = { setShot, hero, mechBody, traversal };
 </script>
 </body>
 </html>

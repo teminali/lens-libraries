@@ -1,0 +1,128 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics slalom</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><script type="module">
+// An alpine downhill slalom built ONLY from library parts, no recipe: shell.js (the page), course.js (the run down a landscape: the ground along a line, the gates, the kickers), slide.js (the skier's motion,
+// smooth between fixed steps, wrecked by what shell.world holds), rules.js (18 gates, penalties, combo, medals, the run), terrain / foliage / weather / sky (the mountain), figure.js and gear.js (the skier in the
+// glide pose on skis with poles; a wipeout throws them off), props.js (slalom poles and the banners), trail.js (the ski tracks), particles.js (snow spray), building.js (the lodge). What is written here is the game, not the world.
+//   ?play=1 starts in the game, ?tier=low|medium|high fixes the quality tier, ?nopost=1 plain rendering (software GL: the tests), ?nohdri=1. A/D or arrows carve, W/Up tuck, S/Down brake, Space jumps, R restarts, P pauses.
+import { createShell } from 'lens-graphics/shell.js';
+import { createCourse } from 'lens-graphics/course.js';
+import { createSlider } from 'lens-graphics/slide.js';
+import { createRules } from 'lens-graphics/rules.js';
+import { createFigure } from 'lens-graphics/figure.js';
+import { createGear } from 'lens-graphics/gear.js';
+import { createTrail } from 'lens-graphics/trail.js';
+import { createProp } from 'lens-graphics/props.js';
+import { createParticles } from 'lens-graphics/particles.js';
+import { createBuilding, levelGround } from 'lens-graphics/building.js';
+
+// ---- the run: a line down the valley with two bends, three kickers, a level run-out at the lodge ------------------------------------------------------------------------------
+const GATES = 18, GATE_S0 = 120, GATE_DS = 36, FINISH_S = 790, LODGE_S = 860;
+const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const course = createCourse({
+  points: [[0, -30], [16, 200], [-22, 420], [18, 640], [0, 860], [0, 960]], width: 46, shoulder: 12, top: 330, relief: 1, seed: 7,
+  drop: (s) => 0.3 * (1 - ss(700, 840, s)) + 0.015,
+  features: [GATE_S0 + 5 * GATE_DS + 18, GATE_S0 + 11 * GATE_DS + 18, GATE_S0 + 15 * GATE_DS + 18].map((s) => ({ kind: 'kicker', s, height: 1.8, length: 7 })),
+});
+const lodgeAt = course.at(LODGE_S), lodgeY = lodgeAt.y - 0.3;
+const ground = levelGround(course.heightAt, { kind: 'cabin', position: [lodgeAt.x + 30, lodgeY, lodgeAt.z], rotation: Math.PI, margin: 5, blend: 14 });
+
+const q = new URLSearchParams(location.search);
+const shell = await createShell({
+  course, title: 'ALPINE SLALOM', subtitle: 'Carve 18 gates and three jumps down to the lodge', theme: 'glass', seed: 7,
+  sky: { time: 17.2, clouds: 0.5 }, hdri: q.has('nohdri') ? false : 'golden_hour', heightAt: ground,
+  terrain: { preset: 'alpine', size: 1800, height: ground, snowLine: 40, maxHeight: 420, erosion: 0 },
+  foliage: { viewDistance: 260, rules: [
+    { species: 'pine', density: 2.6, scale: [0.9, 1.6], clump: 0.5, where: (x, z) => course.project(x, z).distance > 30 && z > -60 && z < 980 },
+    { species: 'spruce', density: 1.6, scale: [0.9, 1.5], clump: 0.5, where: (x, z) => course.project(x, z).distance > 32 && z > -60 && z < 980 },
+    { species: 'boulder', density: 0.12, where: (x, z) => { const p = course.project(x, z); return Math.abs(p.offset) > 16 && Math.abs(p.offset) < 42 && p.s > 60 && p.s < FINISH_S; } },
+    { species: 'rock', density: 0.4, where: (x, z) => { const p = course.project(x, z); return Math.abs(p.offset) > 24 && p.s > 0 && p.s < LODGE_S; } } ] },
+  weather: { type: 'snow', intensity: 0.25, darken: false }, quality: q.has('tier') ? { tier: q.get('tier'), auto: false } : {}, post: q.has('nopost') ? false : {},
+  controls: [{ action: 'move', label: 'Carve', keys: 'A D', pad: 'LS', touch: 'stick' }, { action: 'tuck', label: 'Tuck', keys: 'W', pad: 'RT', touch: 'button' },
+    { action: 'brake', label: 'Brake', keys: 'S', pad: 'LT', touch: 'button' }, { action: 'jump', label: 'Jump', keys: 'Space', pad: 'A', touch: 'button' },
+    { action: 'restart', label: 'Restart', keys: 'R', hint: false }],
+});
+const { THREE, scene, camera, input, ui, sfx, audio, world, heightAt, mats } = shell;
+const propOf = (name, o = {}) => createProp(name, { renderer: shell.renderer, sky: shell.sky, materials: mats, ...o });
+
+// ---- the lodge, the finish banner, the start banner, pennants ----------------------------------------------------------------------------------------------------------------
+const lodge = createBuilding({ renderer: shell.renderer, scene, sky: shell.sky, heightAt: ground, world, kind: 'cabin', position: [lodgeAt.x + 30, lodgeY, lodgeAt.z], rotation: Math.PI });
+const place = (prop, s, off = 0) => { const p = course.pointAt(s, off); prop.object.position.set(p.x, p.y, p.z); prop.object.rotation.y = p.heading; scene.add(prop.object); world.add(prop); return prop; };
+place(propOf('finish_banner', { variant: 0, width: 28 }), FINISH_S);
+place(propOf('finish_banner', { variant: 1, width: 24, color: 0x2a6fd6 }), 28);
+for (const s of [0, 40, FINISH_S - 30, FINISH_S + 30]) for (const off of [-20, 20]) place(propOf('pennant', { variant: (s / 10) % 3 }), s, off);
+
+// ---- the gates: two poles each (red and blue alternating), declared once to the rules and drawn from the same numbers ---------------------------------------------------------------
+const rules = createRules({ penalty: 2, combo: { window: 3 } });
+const gateSpecs = course.gates({ count: GATES, from: GATE_S0, spacing: GATE_DS, half: 2.6, zigzag: 7 }).map((g) => ({ ...g, points: 100 }));
+for (let i = 0; i < GATES; i++) for (const [x, z] of [gateSpecs[i].a, gateSpecs[i].b]) { const p = propOf('slalom_pole', { variant: i % 2 }); p.object.position.set(x, heightAt(x, z), z); scene.add(p.object); }
+const fa = course.pointAt(FINISH_S, -14), fb = course.pointAt(FINISH_S, 14);
+rules.course({ forward: [0, 1], gates: gateSpecs, finish: { a: [fa.x, fa.z], b: [fb.x, fb.z] } });
+rules.medals({ gold: 62, silver: 76, bronze: 96 });
+
+// ---- the skier: a figure in the glide pose on skis with poles, moved by the slider, drawn between the fixed steps -------------------------------------------------------------------
+const root = new THREE.Group(); scene.add(root);
+const skier = createFigure({ kind: 'human', build: 'male', outfit: { preset: 'winter', hat: 'skiHelmet', goggles: true, boots: true, gloves: true }, colors: { jacket: '#d9302a', trousers: '#1b2b4a', hat: '#f2c230' }, detail: 'medium', heightAt: () => 0, snap: false });
+root.add(skier.object);
+const gear = createGear(skier, { kind: 'skis', poles: true, materials: mats, heightAt: (x, z) => heightAt(x, z) });
+const start = course.at(20);
+const rider = createSlider({ heightAt: ground, world, kind: 'ski', position: [start.x, start.z], heading: start.heading });
+const trail = createTrail({ scene, heightAt: ground, rails: 2, gauge: 0.23, width: 0.09, color: '#7c8aa6', opacity: 0.6 });   // two ski tracks that lie on the snow behind the skier
+const spray = createParticles({ scene, preset: 'spray', scale: 0.7, emitting: false, color: [0.95, 0.97, 1] });
+shell.follow(root, { distance: 7.5, height: 2.6, pitch: 0.2, recenter: 'always', recenterDelay: 0.4 });
+
+// ---- the run ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+const hudSpeed = ui.bar({ label: 'Speed', value: 0, max: 130, format: (v) => `${v.toFixed(0)} km/h`, slot: 'bottom-left' });
+const hudTime = ui.bar({ label: 'Time', value: 0, max: 1, format: () => rules.time.toFixed(2) + ' s', slot: 'top-left' });
+const hudGates = ui.bar({ label: 'Gates', value: 0, max: GATES, segments: 18, format: (v) => `${v} / ${GATES}`, slot: 'top-center' });
+const hudScore = ui.bar({ label: 'Combo', value: 1, max: 5, format: () => `x${rules.stats().multiplier}  ·  ${rules.stats().score}`, slot: 'top-right' });
+const hudCourse = ui.bar({ label: 'Course', value: 0, max: 1, format: (v) => `${Math.round(v * 100)}%`, slot: 'bottom-right' });
+const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
+
+rules.on('gate', (e) => { sfx && sfx.play('coin', { pitch: 0.9 + Math.min(e.combo, 12) * 0.05, volume: 0.8 }); ui.toast(`Gate ${e.index + 1}  +${e.points}${e.combo > 1 ? `  ·  x${e.multiplier}` : ''}`, { kind: 'good', time: 0.9 }); hudGates.set(rules.stats().gatesHit, GATES); });
+rules.on('miss', (e) => { sfx && sfx.play('hurt', { volume: 0.5 }); ui.toast(`Missed gate ${e.index + 1}  +${e.penalty.toFixed(1)} s`, { kind: 'bad', time: 1.2 }); });
+rules.on('finish', (r) => { sfx && sfx.play('powerup', { volume: 0.85 }); shell.finish({ heading: r.medal ? r.medal[0].toUpperCase() + r.medal.slice(1) + ' medal' : 'Finished', medal: r.medal,
+  rows: [['Time', fmt(r.time)], ['Penalties', r.penaltyTime ? '+' + r.penaltyTime.toFixed(1) + ' s' : 'none'], ['Gates', `${r.gates.hit} / ${r.gates.total}`], ['Score', String(r.score)]] }); });
+let wipeout = 0, lost = null;                                                       // the body falls first, then the results screen
+rules.on('lose', (r) => { sfx && sfx.play('hurt', { volume: 0.9 }); wipeout = 1.5; lost = r; });
+rider.on('crash', (e) => { rules.fail(e.reason); skier.die(new THREE.Vector3(rider.velocity.x, 0, rider.velocity.z)); gear.release({ x: rider.velocity.x, z: rider.velocity.z }); });
+rider.on('jump', () => sfx && sfx.play('swoosh', { volume: 0.5 }));
+rider.on('land', (e) => { if (e.airTime > 0.3) { sfx && sfx.play('swoosh', { volume: 0.7, pitch: 0.7 }); shell.cam && shell.cam.shake(Math.min(0.5, e.impact / 25)); } });
+
+function newRun() {
+  skier.revive(); gear.reset(); trail.reset(); wipeout = 0; lost = null;
+  const s0 = course.at(20); rider.reset({ position: [s0.x, s0.z], heading: s0.heading, speed: 3 }); rules.restart(); hudGates.set(0, GATES); skier.object.position.set(0, 0, 0);
+}
+shell.onPlay(newRun); newRun();
+
+shell.onUpdate((dt) => {
+  const left = input.down('left') ? 1 : 0, right = input.down('right') ? 1 : 0;
+  rider.update(dt, { steer: right - left, tuck: input.down('up') ? 1 : 0, brake: input.down('down') ? 1 : 0, jump: input.down('jump') });
+  rules.update(dt, { player: rider.position });
+  trail.add(rider.position.x, rider.position.z, rider.heading, { on: rider.grounded && rider.state === 'riding' && rider.speed > 2, strength: 0.45 + 0.4 * rider.carve + 0.3 * rider.slip });   // a mark on every fixed step: the same at any frame rate
+  if (course.project(rider.position.x, rider.position.z).s > LODGE_S + 40 && rules.state === 'running') rules.fail('missed the finish');
+});
+shell.onFrame((dt, sh, alpha) => {
+  rider.applyTo(root, alpha);                                                       // between the last two fixed steps: smooth at any refresh rate
+  const p = rider.position;
+  if (rider.state === 'crashed') {
+    skier.update(dt, {}); gear.update(dt, {});
+    if (wipeout > 0 && (wipeout -= dt) <= 0 && lost) { const r = lost; lost = null;
+      shell.finish({ heading: 'Wipeout', subtitle: r.reason === 'tree' ? 'You hit a pine tree' : r.reason === 'boulder' ? 'You hit a boulder' : 'You crashed', again: 'Retry', rows: [['Time', fmt(r.time)], ['Gates', `${r.gates.hit} / ${r.gates.total}`], ['Score', String(r.score)]] }); }
+  } else { const air = rider.grounded ? 0 : 1; skier.update(dt, { state: 'glide', glide: { lean: rider.lean, crouch: rider.crouch, air, kind: 'ski' }, grounded: true, speed: 0 }); gear.update(dt, { crouch: rider.crouch, air }); }
+  const fx = Math.sin(rider.heading), fz = Math.cos(rider.heading); spray.moveTo(new THREE.Vector3(p.x - fx * 0.7, p.y + 0.15, p.z - fz * 0.7));
+  spray.setEmitting(rider.grounded && rider.state === 'riding' && rider.speed > 6 && (rider.carve > 0.3 || rider.slip > 0.35 || input.down('down')));
+  spray.update(dt, camera); lodge.update(dt, camera);
+  if (audio) audio.set('wind', Math.min(1, rider.speed / 30) * 0.8);
+  const prog = course.project(p.x, p.z).s;
+  hudSpeed.set(rider.kmh, 130); hudTime.set(Math.min(rules.time / 90, 1), 1); hudScore.set(rules.stats().multiplier, 5); hudCourse.set(Math.min(1, Math.max(0, (prog - 20) / (FINISH_S - 20))), 1);
+});
+
+shell.expose({
+  state: () => { const st = rules.stats(), n = rules.stats().nextIndex; return { player: { x: rider.position.x, y: rider.position.y, z: rider.position.z }, speed: +rider.speed.toFixed(2), kmh: Math.round(rider.kmh), heading: +rider.heading.toFixed(3),
+    rider: rider.state, grounded: rider.grounded, rules: rules.toJSON(), nextGate: n >= 0 ? { x: (gateSpecs[n].a[0] + gateSpecs[n].b[0]) / 2, z: gateSpecs[n].a[1] } : null, time: rules.time, score: st.score, won: rules.state === 'won', s: course.project(rider.position.x, rider.position.z).s }; },
+  actions: { restart: () => shell.restart(), teleport: (x, z, h = 0) => rider.reset({ position: [x, z], heading: h, speed: 8 }), teleportTo: (s, off = 0) => { const p = course.pointAt(s, off); rider.reset({ position: [p.x, p.z], heading: p.heading, speed: 8 }); } },
+  debug: { rider, rules, skier, gear, trail, course, world, foliage: shell.foliage, post: shell.post, sky: shell.sky, renderer: shell.renderer, THREE, mats },
+});
+shell.warm();
+</script></body></html>

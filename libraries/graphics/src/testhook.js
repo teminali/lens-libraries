@@ -17,10 +17,15 @@
  * window.game.pause(); window.game.step(120); window.game.state() -- step(n) calls game.js game.step() n times (fixedStep, 1/60 s each) and redraws; steps that fall
  * in a hit-stop freeze the game as they do in play, so game.time can advance less than n / 60. Same seed + same steps + same inputs = the same state.
  * The page also sets window.game.ready = true once exposeGame ran, and collects uncaught errors in window.game.errors.
+ * DEBUG HANDLES. A three.js game also passes debug: { renderer, scene, camera, THREE, ...any (sky, post, hero) }: they are kept as they are (not cleaned) on
+ * window.game.debug, so a look run reads and changes the live scene (window.game.debug.sky.setTime(12), .scene.environment, .renderer.info) with no TEMP edit and no
+ * reload, and the look tool's render check of a dark shot can probe-render it (THREE lets it build an unlit and a lit probe material). Bench island-world 2026-12-05:
+ * 5 TEMP `window.__dbg = ...` edits and 18 reloads of 25 s each, all to reach objects the page already had.
  *
- * exposeGame({ state: () => ({}), actions: {}, seed, game (game.js), input (game.js; defaults to game.input), name: document.title, step: (n, dt) => {} (your own
- *   stepper when there is no game.js game), pauseOnLoad: ?paused=1 in the URL, global: 'game' })
- *   -> window.game = { version: 1, name, seed, ready, errors [], state(), actions [names], act(name, ...args), press(action), hold(action, on = true),
+ * API: exposeGame({ state: () => ({}), actions: {}, seed, game (game.js), input (game.js; defaults to game.input), name: document.title, step: (n, dt) => {} (your own
+ *   stepper when there is no game.js game), pauseOnLoad: ?paused=1 in the URL, global: 'game',
+ *   debug: { renderer, scene, camera, THREE, ... } (three.js games: live handles for debugging, see DEBUG HANDLES) })
+ *   -> window.game = { version: 1, name, seed, ready, errors [], debug ({} when none was passed), state(), actions [names], act(name, ...args), press(action), hold(action, on = true),
  *        pause(), resume(), paused, step(n = 1) -> state(), time (game seconds), frame, log [] (game.log(name, data) to record events a scorer can read) }
  * testSeed(fallback) -> number: ?seed= from the URL, else window.__seed, else fallback (default: a time-based seed).
  * clean(value) -> the JSON-safe copy state() returns (exported for scorers and tests).
@@ -57,6 +62,7 @@ export function exposeGame(opts = {}) {
   const errors = [];
   const g = {
     version: 1, name, seed: opts.seed ?? null, ready: false, errors, log: [],
+    debug: opts.debug && typeof opts.debug === 'object' ? opts.debug : {}, // live handles, never cleaned: { renderer, scene, camera, THREE, ... }
     actions: Object.keys(actions),
     state: () => clean(state()),
     act(n, ...args) { if (!actions[n]) throw new Error(`window.game.act: no action "${n}" (have: ${Object.keys(actions).join(', ')})`); const r = actions[n](...args); return r === undefined ? g.state() : clean(r); },

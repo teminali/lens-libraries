@@ -23,6 +23,10 @@
  * Cost: drops are thinned with distance (far ones are faint single-pixel lines) and unseen ones are never rasterised; shaders compile on the first frame, not when
  * the rain starts. Quality: registers the knob 'rain' (drop count 1 -> 0.3, splashes off at the last step) with settings.js createQuality.
  * Returned: { intensity, update(dt, camera), setIntensity(v, seconds = 0), setType(t), setWind(v), flash(), showRainbow(strength 0..1 | false), dispose() }.
+ *
+ * API: createWeather({ scene, camera (required), sky, type: 'rain' | 'snow', intensity: 0..1, heightAt, wind: [x, y, z], radius, storm: 'auto' | true | false,
+ *   rainbow: 'auto', onLightning: (distanceM) => thunder distance / 343 s later, audio }) ->
+ *   { intensity, update(dt, camera) (every frame), setIntensity(v, seconds), setType(t), setWind(v), flash(), showRainbow(strength | false), dispose() }
  */
 import * as THREE from 'three';
 import { registerKnob } from './settings.js';

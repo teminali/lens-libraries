@@ -1,0 +1,429 @@
+<!doctype html>
+<!-- A first-person survival horror game at night: a fog-drowned pine forest behind an iron fence, an abandoned cabin with six rooms (boarded windows, stained plaster, blood, a flickering bulb), a shed and a car wreck,
+     a flashlight with real shadows and a visible beam in the fog, distant lightning, and a tall stalker (figure.js undead, nav.js paths, ai.js perception) that patrols, hears you run, sees your light,
+     searches where it lost you and hunts you down. Find three keys, unlock the three padlocks on the gate and get out. Stamina, crouch-sneaking, a heartbeat that quickens as it nears,
+     a sting when it spots you, a jump-scare when it catches you, film grain, vignette and chromatic fringes in post.
+     Keys: WASD move, mouse look (click to lock the pointer), Shift sprint (stamina), C crouch (quiet), F flashlight, E pick up / unlock, Esc pauses.
+     How to adapt: PLAN lists the cabin's walls (x0, z0, x1, z1, openings); KEY_SPOTS where keys may lie; STALKER sets its speeds, senses and patrol; swap the figure options for any monster;
+     sky time / fog / weather set the mood. URL: ?play=1 straight in, ?at=SECONDS simulate ahead, ?auto=1 a scripted walk, ?stalker=x,z put the stalker there hunting, ?look=yaw,pitch. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hollow Pines</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: Georgia, 'Times New Roman', serif; }
+  canvas { display: block; }
+  #hh { position: fixed; inset: 0; pointer-events: none; z-index: 20; display: none; color: #d9d2c5; }
+  #hh.on { display: block; }
+  #keys { display: flex; color: #d9d2c5; font-family: Georgia, serif; gap: 10px; align-items: center; font-size: 14px; letter-spacing: 0.12em; text-transform: uppercase; text-shadow: 0 2px 6px #000; }
+  #keys i { width: 22px; height: 22px; border-radius: 50%; border: 1px solid rgba(217,210,197,0.5); display: inline-flex; align-items: center; justify-content: center; font-style: normal; font-size: 12px; opacity: 0.45; }
+  #keys i.got { opacity: 1; border-color: #e0b35a; color: #e0b35a; box-shadow: 0 0 12px rgba(224,179,90,0.5); }
+  #obj { margin-top: 8px; color: #d9d2c5; font-family: Georgia, serif; font-size: 15px; font-style: italic; opacity: 0.85; text-shadow: 0 2px 6px #000; }
+  #dot { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; border-radius: 50%; background: rgba(230,225,215,0.55); }
+  #msg { position: absolute; left: 50%; top: 30%; transform: translateX(-50%); font-size: 24px; font-style: italic; letter-spacing: 0.06em; text-shadow: 0 2px 12px #000; opacity: 0; transition: opacity 0.8s; white-space: nowrap; }
+  #blood { position: fixed; inset: 0; pointer-events: none; z-index: 30; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 35%, rgba(120,0,0,0.85) 100%); opacity: 0; transition: opacity 0.2s; }
+  #end { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; flex-direction: column; background: rgba(0,0,0,0.82); color: #d9d2c5; text-align: center; }
+  #end[hidden] { display: none; }
+  #end h2 { font-size: 64px; margin: 0 0 8px; letter-spacing: 0.08em; font-weight: 400; } #end p { font-style: italic; opacity: 0.8; margin: 0 0 26px; }
+  #end button { padding: 12px 34px; background: transparent; color: #d9d2c5; border: 1px solid rgba(217,210,197,0.6); font: inherit; font-size: 18px; letter-spacing: 0.14em; cursor: pointer; }
+  #end button:hover { background: rgba(217,210,197,0.12); }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+  "lens-graphics/": "../src/"
+} }
+</script>
+</head>
+<body>
+<div id="hh">
+  <div id="keys">Keys <i>1</i><i>2</i><i>3</i></div><div id="obj">Find the three keys to the gate.</div>
+  <div id="dot"></div><div id="msg"></div>
+</div>
+<div id="blood"></div>
+<div id="end" hidden><h2 id="endT">IT FOUND YOU</h2><p id="endP">The pines keep what they catch.</p><button id="endB">TRY AGAIN</button></div>
+<script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain, createHeightfield } from 'lens-graphics/terrain.js';
+import { createFoliage } from 'lens-graphics/foliage.js';
+import { createMaterials, createDecals } from 'lens-graphics/materials.js';
+import { createKit } from 'lens-graphics/kit.js';
+import { createWeather } from 'lens-graphics/weather.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createFigure } from 'lens-graphics/figure.js';
+import { createNavGrid } from 'lens-graphics/nav.js';
+import { patrolChaseAttack } from 'lens-graphics/ai.js';
+import { createAudio } from 'lens-graphics/audio.js';
+import { createSfx } from 'lens-graphics/sfx.js';
+import { createCollisionWorld } from 'lens-graphics/collide.js';
+import { createGameUI } from 'lens-graphics/ui.js';
+import { createQuality } from 'lens-graphics/settings.js';
+import { createRng } from 'lens-graphics/game.js';
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+
+const q = new URLSearchParams(location.search);
+const $ = (id) => document.getElementById(id);
+const seed = testSeed(13), rng = createRng(seed);
+const STALKER = { walk: 1.9, run: 4.9, sight: 11, sightLit: 22, hear: 15, catch: 1.15 };
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const quality = createQuality({ renderer, target: 60, setPixelRatio: false });
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 600);
+scene.add(camera);
+
+// ---- 1. night, fog, the ground ---------------------------------------------------------------------------------------------------------------------
+const sky = createSky({ renderer, scene, time: 0.6, clouds: 0.8, moonPhase: 0.18, nightLight: 0.9, shootingStars: false, shadowSize: 70 });
+scene.fog.density = 0.05; const MIST = new THREE.Color(0x3c4552);                                                    // thick ground fog (the sky keeps its colour in step with the night)
+const hf = createHeightfield({ preset: 'hills', size: 900, seed, maxHeight: 12 });
+const Y0 = hf.heightAt(0, 0);
+const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const heightAt = (x, z) => { const r = Math.min(Math.hypot(x, z * 1.2), Math.hypot(x - 24, z - 14) + 10); return Y0 + (hf.heightAt(x, z) - Y0) * ss(20, 44, r); };   // flat clearing round the cabin and the shed
+const terrain = createTerrain({ renderer, scene, camera, preset: 'hills', height: heightAt, size: 900, seed, water: false, colors: { grass: 0x26301c, dryGrass: 0x3b3a26, forest: 0x1d2416 } });
+const weather = createWeather({ scene, camera, sky, intensity: 0.32, heightAt, storm: true, rainbow: false, wind: [1.2, 0, 0.5] });
+
+// ---- 2. the cabin -----------------------------------------------------------------------------------------------------------------------------------
+const mats = createMaterials({ renderer });
+const kit = createKit({ renderer, scene, materials: mats, sky, seed });
+const M = {
+  outer: mats.get('planks', { color: 0x6b6253, mapping: 'world', dirt: 0.6, soot: 0.5, grime: 0.8, wear: 0.6, variation: 0.6 }),
+  inner: mats.get('plaster', { color: 0x9a9179, mapping: 'world', dirt: 0.7, soot: 0.65, grime: 0.9, wear: 0.7 }),
+  floor: mats.get('planks', { color: 0x4a3b2b, mapping: 'world', dirt: 0.5, grime: 0.8, wear: 0.5 }),
+  roof: mats.get('metal_rusted', { mapping: 'world', dirt: 0.4 }),
+  wood: mats.get('wood', { color: 0x3f2f22, mapping: 'object', wear: 0.6, dirt: 0.4 }),
+  cloth: mats.get('fabric', { color: 0x4a3f3a, mapping: 'object', dirt: 0.7, grime: 0.8 }),
+  metal: mats.get('metal_rusted', { mapping: 'object' }),
+};
+const world = createCollisionWorld({ heightAt });
+const navRects = [];                                                          // the same walls for the stalker's grid
+const solid = (mesh, nav = true) => { mesh.castShadow = mesh.receiveShadow = true; scene.add(mesh); world.add(mesh); if (nav) { mesh.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(mesh); navRects.push({ minX: b.min.x, minY: b.min.z, maxX: b.max.x, maxY: b.max.z }); } return mesh; };
+const box = (w, h, d, mat, x, y, z, ry = 0) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); m.rotation.y = ry; return m; };
+const FL = Y0 + 0.3, WH = 2.8, WT = 0.18;                                    // floor top, wall height, wall thickness
+// walls: [x0, z0, x1, z1, outer?, openings [{ at (m from the start), w, kind: 'door' | 'window' | 'boarded' }]]
+const PLAN = [
+  [-10, -7, 10, -7, 1, [{ at: 4, w: 1.4, kind: 'boarded' }, { at: 10, w: 1.2, kind: 'door' }, { at: 16, w: 1.4, kind: 'window' }]],
+  [-10, 7, 10, 7, 1, [{ at: 5, w: 1.4, kind: 'window' }, { at: 14, w: 1.1, kind: 'door' }]],
+  [-10, -7, -10, 7, 1, [{ at: 7, w: 1.4, kind: 'boarded' }]], [10, -7, 10, 7, 1, [{ at: 9, w: 1.4, kind: 'window' }]],
+  [-2, -7, -2, 7, 0, [{ at: 3.5, w: 1.0, kind: 'door' }, { at: 10.5, w: 1.0, kind: 'door' }]], [2, -7, 2, 7, 0, [{ at: 4, w: 1.0, kind: 'door' }, { at: 11, w: 1.0, kind: 'door' }]],
+  [-10, 0, -2, 0, 0, [{ at: 2, w: 1.0, kind: 'door' }]], [2, 1, 10, 1, 0, []], [6, 1, 6, 7, 0, [{ at: 3, w: 1.0, kind: 'door' }]],
+];
+const wallMeshes = [];
+for (const [x0, z0, x1, z1, outer, open] of PLAN) {
+  const len = Math.hypot(x1 - x0, z1 - z0), dx = (x1 - x0) / len, dz = (z1 - z0) / len, ry = Math.atan2(dx, dz) - Math.PI / 2, mat = outer ? M.outer : M.inner;
+  const piece = (a, b, y0, y1) => { if (b - a < 0.02) return; const c = (a + b) / 2; const m = solid(box(b - a, y1 - y0, WT, mat, x0 + dx * c, FL + (y0 + y1) / 2, z0 + dz * c, ry), y0 < 1); wallMeshes.push(m); };
+  let s = 0;
+  for (const o of [...open].sort((a, b) => a.at - b.at)) {
+    const a = o.at - o.w / 2, b = o.at + o.w / 2; piece(s, a, 0, WH);
+    if (o.kind === 'door') piece(a, b, 2.1, WH);
+    else { piece(a, b, 0, 0.9); piece(a, b, 2.0, WH);
+      if (o.kind === 'boarded') for (let k = 0; k < 3; k++) { const pl = box(o.w + 0.3, 0.16, 0.035, M.wood, x0 + dx * o.at, FL + 1.2 + k * 0.3, z0 + dz * o.at, ry); pl.rotation.z = (k - 1) * 0.12 + 0.05; pl.position.addScaledVector(new THREE.Vector3(-dz, 0, dx), outer ? 0.12 : 0); pl.castShadow = true; scene.add(pl); world.add({ type: 'box', size: [o.w, 1.1, 0.3], position: [x0 + dx * o.at, FL + 1.45, z0 + dz * o.at], rotation: ry }); }
+      else { const sill = box(o.w + 0.1, 0.06, 0.28, M.wood, x0 + dx * o.at, FL + 0.92, z0 + dz * o.at, ry); scene.add(sill); world.add({ type: 'box', size: [o.w, 1.1, 0.3], position: [x0 + dx * o.at, FL + 1.45, z0 + dz * o.at], rotation: ry }); } }
+    s = b;
+  }
+  piece(s, len, 0, WH);
+}
+{ const floor = box(20.4, 0.3, 14.4, M.floor, 0, FL - 0.15, 0); floor.receiveShadow = true; scene.add(floor); world.add(floor);
+  const ceil = box(20.4, 0.12, 14.4, M.inner, 0, FL + WH + 0.06, 0); ceil.receiveShadow = true; scene.add(ceil);
+  // gable roof along x
+  for (const sd of [-1, 1]) { const r = box(21.6, 0.08, 8.6, M.roof, 0, FL + WH + 1.15, sd * 3.75); r.rotation.x = sd * 0.42; r.castShadow = r.receiveShadow = true; scene.add(r); }
+  const gab = new THREE.Shape([new THREE.Vector2(-7.2, 0), new THREE.Vector2(7.2, 0), new THREE.Vector2(0, 2.95)]);
+  for (const sd of [-1, 1]) { const g = new THREE.Mesh(new THREE.ShapeGeometry(gab), M.outer); g.position.set(sd * 10.05, FL + WH, 0); g.rotation.y = sd * Math.PI / 2; g.castShadow = true; scene.add(g); const g2 = g.clone(); g2.rotation.y += Math.PI; scene.add(g2); }
+  // porch and steps at the front door
+  scene.add(Object.assign(box(4, 0.12, 2.2, M.floor, 0, FL - 0.06, -8.2), { receiveShadow: true })); world.add({ type: 'box', size: [4, 0.3, 2.2], position: [0, FL - 0.15, -8.2] });
+  for (const sd of [-1, 1]) { const p = solid(box(0.16, 2.6, 0.16, M.wood, sd * 1.85, FL + 1.3, -9.2), false); }
+  const awn = box(4.4, 0.08, 2.6, M.roof, 0, FL + 2.65, -8.3); awn.rotation.x = -0.12; awn.castShadow = true; scene.add(awn);
+}
+// furniture (boxes dressed in lens materials: cheap, solid, cast shadows)
+function furn(w, h, d, mat, x, z, ry = 0, y = 0) { const m = box(w, h, d, mat, x, FL + y + h / 2, z, ry); return solid(m, h > 0.4 && y === 0); }
+// living room (SW)
+furn(2.2, 0.45, 0.9, M.cloth, -6, -6.2); furn(2.2, 0.5, 0.2, M.cloth, -6, -6.6, 0, 0.45); furn(1.2, 0.05, 0.7, M.wood, -6, -4.6, 0.1, 0.45); furn(0.4, 2.0, 1.4, M.wood, -9.7, -3.5);
+{ const chair = box(0.5, 0.5, 0.5, M.wood, -4.2, FL + 0.25, -3.2); chair.rotation.set(1.3, 0.6, 0); chair.castShadow = true; scene.add(chair); }
+// kitchen (SE)
+furn(3.6, 0.9, 0.6, M.wood, 7.6, -6.6); furn(0.6, 0.9, 2.6, M.wood, 9.6, -4.6); furn(1.4, 0.75, 0.9, M.wood, 5.2, -3.2, 0.25); furn(0.6, 1.8, 0.6, M.metal, 3, -6.5);
+// bedrooms (NW, NE) and bathroom (E)
+furn(1.6, 0.5, 2.1, M.cloth, -8.6, 5.6); furn(1.2, 2.0, 0.55, M.wood, -4, 6.6); furn(0.5, 0.6, 0.5, M.wood, -9.5, 3.9);
+furn(1.4, 0.5, 2.0, M.cloth, 3.1, 5.8, 0.15); furn(0.6, 1.9, 1.0, M.wood, 5.5, 2); furn(1.7, 0.6, 0.8, M.metal, 8.9, 6.4);
+// the bulb that still flickers in the kitchen
+const bulb = new THREE.PointLight(0xffb36b, 4, 9, 2); bulb.position.set(6, FL + 2.35, -3); scene.add(bulb);
+const bulbMesh = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), new THREE.MeshStandardMaterial({ color: 0x111111, emissive: 0xffb36b, emissiveIntensity: 6 })); bulbMesh.position.copy(bulb.position); scene.add(bulbMesh);
+// blood and scrawl on the plaster
+const decals = createDecals({ scene, max: 24 });
+const decalOn = (kind, wallIdx, at, y, size, color) => { const w = wallMeshes[wallIdx]; if (!w) return; const n = new THREE.Vector3(0, 0, 1).applyQuaternion(w.quaternion); decals.add(kind, { mesh: w, point: w.position.clone().addScaledVector(n, WT / 2).add(new THREE.Vector3(0, y - (w.position.y - FL), 0)).addScaledVector(new THREE.Vector3(1, 0, 0).applyQuaternion(w.quaternion), at), normal: n, size, color }); };
+for (let i = 0; i < 5; i++) decalOn('blood', rng.int(0, wallMeshes.length - 1), rng.float(-0.5, 0.5), rng.float(0.6, 1.8), rng.float(0.5, 1.2));
+decals.add('blood', { mesh: scene.children.find((m) => m.geometry?.parameters?.width === 20.4 && m.position.y < FL), point: new THREE.Vector3(-0.3, FL, -1.5), normal: new THREE.Vector3(0, 1, 0), size: 1.6 });
+// shed with a workbench, car wreck, the fence and the gate
+{ const sx = 24, sz = 14;
+  solid(box(4.2, 2.4, WT, M.outer, sx, Y0 + 1.2, sz + 2)); solid(box(WT, 2.4, 4, M.outer, sx - 2.1, Y0 + 1.2, sz)); solid(box(WT, 2.4, 4, M.outer, sx + 2.1, Y0 + 1.2, sz));
+  solid(box(1.4, 2.4, WT, M.outer, sx - 1.4, Y0 + 1.2, sz - 2)); solid(box(1.4, 2.4, WT, M.outer, sx + 1.4, Y0 + 1.2, sz - 2));
+  const sr = box(4.8, 0.08, 4.8, M.roof, sx, Y0 + 2.5, sz); sr.rotation.x = 0.12; sr.castShadow = true; scene.add(sr);
+  solid(box(2.2, 0.9, 0.6, M.wood, sx, Y0 + 0.45, sz + 1.55), false);
+  const car = kit.props('car', [{ position: [-26, heightAt(-26, 22), 22], rotation: 2.2, color: 0x3d2a22 }]); scene.add(car.object); world.add(car);
+  car.object.traverse((m) => { if (m.isMesh) { m.castShadow = true; } });
+  navRects.push({ minX: -29, minY: 19, maxX: -23, maxY: 25 });
+  const crates = kit.props('crate', [{ position: [11.5, Y0, -4], rotation: 0.3 }, { position: [11.8, Y0, -2.8], rotation: 1.1, scale: 0.8 }, { position: [21, Y0, 11], rotation: 0.6 }]); scene.add(crates.object); world.add(crates);
+  const barrels = kit.props('barrel', [{ position: [-11.6, Y0, 5], rotation: 0 }, { position: [26.5, Y0, 11.2], rotation: 0 }]); scene.add(barrels.object); world.add(barrels);
+}
+const FENCE_R = 62, GATE = new THREE.Vector3(0, 0, FENCE_R);
+{ // wrought-iron fence on the ground all round (a gap for the gate at +Z); posts are solid for the player
+  const bar = new THREE.CylinderGeometry(0.018, 0.018, 2.3, 5); bar.translate(0, 1.15, 0);
+  const n = Math.floor(Math.PI * 2 * FENCE_R / 0.16), bars = new THREE.InstancedMesh(bar, M.metal, n), m4 = new THREE.Matrix4(); let c = 0;
+  const rail = []; for (let i = 0; i < 3; i++) rail.push([]);
+  for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2, x = Math.sin(a) * FENCE_R, z = Math.cos(a) * FENCE_R; if (Math.abs(x) < 2.2 && z > 0) continue;
+    const y = heightAt(x, z) - 0.05; m4.makeTranslation(x, y, z); bars.setMatrixAt(c++, m4); if (i % 6 === 0) { world.add({ x, z, radius: 0.12, height: 2.4 }); [0.15, 1.2, 2.15].forEach((h, k) => rail[k].push(new THREE.Vector3(x, y + h, z))); } }
+  bars.count = c; bars.castShadow = true; scene.add(bars);
+  for (const pts of rail) { const g = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, false), pts.length * 2, 0.03, 5); const r = new THREE.Mesh(g, M.metal); r.castShadow = true; scene.add(r); }
+}
+const gate = { leaves: [], locks: [], open: 0, unlocked: 0 };
+{ const gy = heightAt(GATE.x, GATE.z), half = 1.9;
+  for (const sd of [-1, 1]) { solid(box(0.3, 3.0, 0.3, M.metal, sd * (half + 0.1), gy + 1.5, GATE.z));
+    const leafPivot = new THREE.Group(); leafPivot.position.set(sd * half, gy, GATE.z); scene.add(leafPivot);
+    const leaf = new THREE.Group(); leaf.position.x = -sd * half / 2; leafPivot.add(leaf);
+    for (let k = 0; k < 9; k++) { const bar = box(0.04, 2.3, 0.04, M.metal, -half / 2 + (k + 0.5) * half / 9, 1.25, 0); bar.castShadow = true; leaf.add(bar); }
+    for (const y of [0.3, 1.25, 2.3]) { const rail = box(half, 0.07, 0.06, M.metal, 0, y, 0); rail.castShadow = true; leaf.add(rail); }
+    gate.leaves.push({ pivot: leafPivot, sd, col: world.add({ type: 'box', size: [half, 2.4, 0.3], position: [sd * half / 2, gy + 1.2, GATE.z] }) }); }
+  const chainM = M.metal;
+  for (let i = 0; i < 3; i++) { const lock = new THREE.Group(); lock.position.set(0, gy + 0.9 + i * 0.35, GATE.z - 0.12);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, 0.05), mats.get('metal_brushed', { color: 0xb08a3a, mapping: 'object' })); lock.add(body);
+    const shackle = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.012, 6, 16, Math.PI), chainM); shackle.position.y = 0.07; lock.add(shackle); scene.add(lock); gate.locks.push(lock); }
+  navRects.push({ minX: -2.2, minY: GATE.z - 0.3, maxX: 2.2, maxY: GATE.z + 0.3 });
+}
+// keys: one in the cabin, one in the shed, one in the forest (spots picked by the seed)
+const KEY_SPOTS = [
+  [[-8.6, FL + 0.55, 5.4], [7.6, FL + 0.95, -6.5], [-6, FL + 0.52, -4.6], [8.9, FL + 0.65, 6.2]],
+  [[24, Y0 + 0.95, 15.5]],
+  [[-26, null, 19.5], [30, null, -30], [-36, null, -18]],
+];
+const keyGeo = (() => { const g = new THREE.Group(); const m = mats.get('metal_brushed', { color: 0xc9a04a, mapping: 'object', wear: 0.5 });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.009, 8, 20), m); ring.rotation.x = Math.PI / 2; g.add(ring); const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.008, 0.11), m); shaft.position.z = 0.09; g.add(shaft);
+  const bit = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.008, 0.02), m); bit.position.set(0.018, 0, 0.13); g.add(bit); return g; })();
+const keys = KEY_SPOTS.map((list) => { const [x, y, z] = list[rng.int(0, list.length - 1)]; const k = keyGeo.clone(); k.position.set(x, y ?? heightAt(x, z) + 0.03, z); k.rotation.y = rng.float(0, 6.28); scene.add(k);
+  const glint = new THREE.Mesh(new THREE.SphereGeometry(0.012, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffe2a0 })); glint.position.set(0, 0.02, 0); k.add(glint); return { obj: k, glint, got: false }; });
+// the forest: dense dark conifers and undergrowth, clear around the buildings
+const inClear = (x, z) => Math.hypot(x, z * 1.25) < 17 || (Math.abs(x + Math.sin(z * 0.11) * 1.2) < 3.4 && z > -50 && z < -10) ||   // the clearing, and a trail from the start to it (you spawned inside the spruces' branches)
+  Math.hypot(x - 24, z - 14) < 6 || Math.hypot(x, z - FENCE_R) < 6 || Math.hypot(x + 26, z - 22) < 5;
+const ok = (x, z, h, s) => !inClear(x, z) && s < 1;
+const foliage = createFoliage({ renderer, scene, heightAt, seed, waterLevel: -100, area: { minX: -150, maxX: 150, minZ: -150, maxZ: 150 }, viewDistance: 140, nearFade: 0.6,
+  rules: [{ species: 'spruce', density: 1.5, clump: 0.5, scale: [0.9, 1.5], tint: [0.55, 0.62, 0.55], where: ok }, { species: 'pine', density: 0.7, clump: 0.5, tint: [0.55, 0.6, 0.5], where: ok },
+    { species: 'oak', density: 0.12, tint: [0.45, 0.42, 0.36], where: ok }, { species: 'fern', density: 3, clump: 0.7, tint: [0.5, 0.55, 0.45], where: (x, z) => !inClear(x, z) },
+    { species: 'shrub', density: 1.4, clump: 0.6, tint: [0.45, 0.5, 0.4], where: ok }, { species: 'grass', density: 5, clump: 0.6, tint: [0.55, 0.55, 0.42], where: (x, z) => Math.hypot(x, z * 1.2) > 11 },
+    { species: 'log', density: 0.12, where: ok }, { species: 'rock', density: 0.3, clump: 0.6, where: ok }, { species: 'boulder', density: 0.04, where: ok }] });
+world.add(foliage);
+
+// ---- 3. the stalker: nav grid over walls and trunks, perception, a patrol through the woods and the cabin ----------------------------------------
+const trees = foliage.collidersNear(0, 0, 95).map((t) => ({ x: t.x, y: t.z, r: (t.radius || 0.3) + 0.1 }));
+const grid = createNavGrid({ width: 150, height: 150, cellSize: 1, origin: { x: -75, y: -75 }, colliders: [...navRects, ...trees], agentRadius: 0.35, walkable: (x, y) => Math.hypot(x, y) < FENCE_R - 1.5 });
+const PATROL = [{ x: -30, y: 30 }, { x: -12, y: -14 }, { x: 0, y: -10 }, { x: 0, y: 3 }, { x: -6, y: 3.5 }, { x: 0, y: 3 }, { x: 4, y: -2 }, { x: 0, y: -10 }, { x: 24, y: 8 }, { x: 34, y: -20 }, { x: 0, y: -40 }, { x: -38, y: -10 }]
+  .map((p) => { const c = grid.nearestWalkable(p); return c >= 0 ? grid.center(c) : p; });
+const brain = patrolChaseAttack({ patrol: PATROL, grid, patrolSpeed: STALKER.walk / STALKER.run, attackRange: STALKER.catch, searchTime: 9, pause: 2.5,
+  perception: { fov: 2.0, sightRange: STALKER.sight, hearRange: STALKER.hear, memory: 7, nearSense: 2.2, lineOfSight: (a, b) => grid.lineOfSight(a, b) } });
+const stalkerStart = PATROL[0];
+const stalker = createFigure({ scene, kind: 'undead', seed: 66, height: 2.15, limbs: 0.85, arms: 1.18, hunch: 0.35, heightAt: (x, z) => sGround(x, z), position: [stalkerStart.x, 0, stalkerStart.y],
+  outfit: { coat: 'long', hood: true, ragged: 0.8, boots: false, shirt: false }, colors: { skin: '#8d918a', coat: '#121212', trousers: '#151515', glow: '#ff3a22' }, gait: 'normal', detail: 'medium' });
+stalker.object.traverse((m) => { if (m.isMesh) m.castShadow = true; });
+function sGround(x, z) { return Math.abs(x) < 10.1 && Math.abs(z) < 7.1 ? FL : heightAt(x, z); }
+const S = { x: stalkerStart.x, y: stalkerStart.y, facing: 0, hp: 1, maxHp: 1, prevState: 'patrol', speed: 0 };
+
+// ---- 4. the player: first-person body, flashlight with shadows and a beam -------------------------------------------------------------------------
+const P = { pos: new THREE.Vector3(0, 0, -44), vel: new THREE.Vector3(), yaw: 0, pitch: 0.02, stamina: 1, exhausted: false, crouch: 0, light: true, bob: 0, noise: 0, keys: 0, alive: true, won: false, caughtT: 0, stepT: 0 };
+P.pos.y = heightAt(P.pos.x, P.pos.z);
+const flash = new THREE.SpotLight(0xfff1dc, 55, 34, 0.46, 0.55, 1.6); flash.position.set(0.2, -0.19, -0.47); flash.castShadow = true;   // at the torch's lens (from behind the eye it lit the torch and hand into a white blob)
+flash.shadow.mapSize.set(1024, 1024); flash.shadow.camera.near = 0.2; flash.shadow.camera.far = 34; flash.shadow.bias = -0.0004; flash.shadow.normalBias = 0.02;
+camera.add(flash); camera.add(flash.target); flash.target.position.set(0.05, -0.12, -10);
+const beam = new THREE.Mesh((() => { const g = new THREE.ConeGeometry(4.2, 16, 32, 1, true); g.translate(0, -8, 0); g.rotateX(-Math.PI / 2); return g; })(),
+  new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, uniforms: { k: { value: 1 } },
+    vertexShader: 'varying float vA; varying vec3 vN; varying vec3 vV; void main(){ vA = -position.z / 16.0; vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }',
+    fragmentShader: 'uniform float k; varying float vA; varying vec3 vN; varying vec3 vV; void main(){ float edge = pow(abs(dot(vN, vV)), 2.0); float f = pow(1.0 - clamp(vA, 0.0, 1.0), 2.2) * smoothstep(0.0, 0.08, vA); gl_FragColor = vec4(vec3(1.0, 0.95, 0.85) * f * edge * 0.035 * k, 1.0); }' }));
+beam.position.copy(flash.position); beam.lookAt(flash.target.position); camera.add(beam);
+const hands = new THREE.Group(); camera.add(hands);                         // the torch in the right hand
+{ const body = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 0.2, 14), mats.get('metal_painted', { color: 0x1a1c1f, mapping: 'object', wear: 0.5 })); body.rotation.x = Math.PI / 2; body.position.set(0.2, -0.19, -0.3); hands.add(body);
+  const head = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.026, 0.05, 14), mats.get('metal_brushed', { mapping: 'object' })); head.rotation.x = Math.PI / 2; head.position.set(0.2, -0.19, -0.42); hands.add(head);
+  const lens = new THREE.Mesh(new THREE.CircleGeometry(0.03, 14), new THREE.MeshBasicMaterial({ color: 0xfff3dd })); lens.position.set(0.2, -0.19, -0.446); lens.rotation.y = Math.PI; hands.add(lens); hands.userData.lens = lens;
+  const hand = new THREE.Mesh(new THREE.CapsuleGeometry(0.04, 0.08, 4, 10), mats.get('skin', { color: 0xb08a72 })); hand.rotation.x = Math.PI / 2; hand.position.set(0.2, -0.21, -0.27); hands.add(hand); }
+const keysDown = new Set();
+addEventListener('keydown', (e) => { keysDown.add(e.code); if (e.code === 'Space') e.preventDefault(); });
+addEventListener('keyup', (e) => keysDown.delete(e.code));
+addEventListener('blur', () => keysDown.clear());
+addEventListener('mousemove', (e) => { if (!ui.playing || !P.alive || document.pointerLockElement !== renderer.domElement) return; P.yaw -= e.movementX * 0.0022; P.pitch = THREE.MathUtils.clamp(P.pitch - e.movementY * 0.0022, -1.35, 1.35); });
+
+// ---- 5. sound: night forest, rain, heartbeat, stings ---------------------------------------------------------------------------------------------------
+const audio = createAudio({ forest: 0.5, wind: 0.45, time: 0.6 });
+const sfx = createSfx();
+sfx.define('heart', { layers: [{ src: 'sine', freq: 62, to: 38, sweep: 0.12, env: { a: 0.004, d: 0.16 }, gain: 1 }, { src: 'sine', freq: 52, to: 34, sweep: 0.12, env: { a: 0.004, d: 0.14 }, gain: 0.8, delay: 0.21 }, { src: 'brown', env: { a: 0.002, d: 0.06 }, gain: 0.25, filter: { type: 'lowpass', freq: 180 } }], level: 0.9, vary: { pitch: 0.15, time: 0.02, tone: 0.05, gain: 0.05 } });
+sfx.define('sting', { layers: [{ src: 'saw', freq: 1480, to: 1320, sweep: 1.4, env: { a: 0.005, h: 0.4, d: 1.2 }, gain: 0.5, vibrato: [7, 0.6], filter: { type: 'bandpass', freq: 2600, q: 1.5 } },
+  { src: 'saw', freq: 1561, to: 1400, sweep: 1.4, env: { a: 0.005, h: 0.4, d: 1.2 }, gain: 0.45, vibrato: [6.3, 0.7] }, { src: 'noise', env: { a: 0.002, d: 0.5 }, gain: 0.6, filter: { type: 'highpass', freq: 3000 } },
+  { src: 'sine', freq: 70, to: 30, sweep: 1.2, env: { a: 0.002, d: 1.4 }, gain: 1, drive: 2 }], level: 1, reverb: { wet: 0.45, size: 0.8 } });
+sfx.define('spotted', { layers: [{ src: 'saw', freq: 220, to: 233, sweep: 2, env: { a: 0.4, h: 0.6, d: 1.5 }, gain: 0.5, filter: { type: 'lowpass', freq: 900 } }, { src: 'saw', freq: 311, to: 330, sweep: 2, env: { a: 0.4, h: 0.6, d: 1.5 }, gain: 0.4, filter: { type: 'lowpass', freq: 1200 } }, { src: 'pink', env: { a: 0.3, d: 1.6 }, gain: 0.3, filter: { type: 'bandpass', freq: 500, q: 2 } }], level: 0.7, reverb: { wet: 0.5, size: 0.9 } });
+sfx.define('breath', { layers: [{ src: 'pink', env: { a: 0.12, h: 0.1, d: 0.35 }, gain: 1, filter: { type: 'bandpass', freq: 900, q: 0.8 } }], level: 0.35 });
+weather.update(0, camera);
+
+// ---- 6. screens -----------------------------------------------------------------------------------------------------------------------------------
+const ui = createGameUI({ theme: 'glass', title: 'HOLLOW PINES', subtitle: 'Find three keys. Do not let it hear you.', camera, audio, quality, sfx, tokens: { accent: '#b8382c' },
+  start: q.has('play') ? 'play' : 'title', pointerLock: renderer.domElement,
+  controls: [{ action: 'move', label: 'Move', keys: 'WASD', pad: 'LS', touch: 'stick' }, { action: 'look', label: 'Look', keys: 'Mouse', pad: 'RS', touch: 'drag' }, { action: 'run', label: 'Sprint', keys: 'Shift', pad: 'LB', touch: 'button' },
+    { action: 'crouch', label: 'Crouch', keys: 'KeyC', pad: 'B', touch: 'button' }, { action: 'light', label: 'Flashlight', keys: 'KeyF', pad: 'Y', touch: 'button' }, { action: 'use', label: 'Use', keys: 'KeyE', pad: 'X', touch: 'button' }] });
+ui.on('play', () => { audio.start(); $('hh').classList.add('on'); });
+// HUD from the kit: slots for the keys and the objective, a stamina bar, a prompt that follows what you look at
+ui.hud.add('top-left', $('keys')); ui.hud.add('top-left', $('obj'));
+const stamBar = ui.bar({ label: 'Stamina', value: 100, color: '#b8382c', slot: 'bottom-center', width: 220, format: () => '' });
+const usePrompt = ui.prompt({ text: '', action: 'use', at: new THREE.Vector3(), camera, onPress: () => use() }); usePrompt.hide();
+ui.on('look', (dx, dy) => { P.yaw -= dx * 0.004; P.pitch = THREE.MathUtils.clamp(P.pitch - dy * 0.004, -1.35, 1.35); });
+let msgT = 0; const say = (t) => { $('msg').textContent = t; $('msg').style.opacity = 1; msgT = 3; };
+addEventListener('keydown', (e) => { if (e.repeat || !ui.playing || !P.alive) return; if (e.code === 'KeyF') { P.light = !P.light; sfx.play('click', { volume: 0.5 }); } if (e.code === 'KeyE') use(); });
+$('endB').addEventListener('click', restart);
+function restart() {
+  $('end').hidden = true; Object.assign(P, { yaw: 0, pitch: 0.02, stamina: 1, exhausted: false, crouch: 0, light: true, keys: 0, alive: true, won: false, caughtT: 0 }); P.pos.set(0, heightAt(0, -44), -44); P.vel.set(0, 0, 0);
+  keys.forEach((k) => { k.got = false; k.obj.visible = true; }); gate.unlocked = 0; gate.open = 0; gate.locks.forEach((l) => (l.visible = true)); gate.leaves.forEach((l) => (l.pivot.rotation.y = 0));
+  S.x = stalkerStart.x; S.y = stalkerStart.y; brain.perception.forget(); stalker.revive?.(); $('blood').style.opacity = 0; renderKeys(); $('obj').textContent = 'Find the three keys to the gate.';
+}
+function renderKeys() { document.querySelectorAll('#keys i').forEach((el, i) => el.classList.toggle('got', i < P.keys)); }
+let useTarget = null;
+function use() {
+  aim(); if (!useTarget) return;
+  if (useTarget.key) { useTarget.key.got = true; useTarget.key.obj.visible = false; P.keys++; renderKeys(); sfx.play('coin', { volume: 0.35, pitch: 0.6 }); say(P.keys < 3 ? `A rusted key. ${3 - P.keys} more.` : 'Three keys. The gate, north.'); if (P.keys === 3) $('obj').textContent = 'Unlock the gate to the north.';
+    brain.perception.noise({ x: P.pos.x, y: P.pos.z }, 0.6); }
+  else if (useTarget.gate) { if (P.keys <= gate.unlocked) { say('Locked. You need another key.'); sfx.play('ui-error', { volume: 0.4 }); return; }
+    gate.locks[gate.unlocked].visible = false; gate.unlocked++; sfx.play('door-metal', { volume: 0.6 }); brain.perception.noise({ x: GATE.x, y: GATE.z }, 1.2);
+    if (gate.unlocked === 3) { say('The gate swings open. RUN.'); gate.leaves.forEach((l) => world.remove(l.col)); $('obj').textContent = 'Escape through the gate.'; } else say(`${3 - gate.unlocked} lock${3 - gate.unlocked > 1 ? 's' : ''} left.`); }
+}
+function caught() {
+  if (!P.alive) return; P.alive = false; P.caughtT = 0; sfx.play('sting', { volume: 1 }); $('blood').style.opacity = 1; shake = 1;
+  setTimeout(() => { $('endT').textContent = 'IT FOUND YOU'; $('endB').textContent = 'TRY AGAIN'; $('endP').textContent = `Keys found: ${P.keys} of 3.`; $('end').hidden = false; document.exitPointerLock?.(); }, q.has('at') ? 0 : 1800);
+}
+function escaped() { P.won = true; P.alive = false; sfx.play('powerup', { volume: 0.5, pitch: 0.7 }); $('endT').textContent = 'YOU GOT OUT'; $('endB').textContent = 'PLAY AGAIN'; $('endP').textContent = 'Behind you, the pines close again.'; $('end').hidden = false; document.exitPointerLock?.(); }
+
+// ---- 7. the step -----------------------------------------------------------------------------------------------------------------------------------
+const _f = new THREE.Vector3(), _r = new THREE.Vector3(), _v = new THREE.Vector3(), _w = new THREE.Vector3();
+const auto = q.has('auto');
+const AUTO_PATH = [[0, -30], [0, -12], [0, -8.5], [0, -3], [-3.2, -3.5], [-6, -4]];
+let huntT = 0, shake = 0, heartT = 0, breathT = 0, simT = 0, flicker = 1;
+const insideCabin = (x, z) => Math.abs(x) < 10 && Math.abs(z) < 7;
+function stepPlayer(dt) {
+  let fx = 0, fz = 0, run = false, crouch = false;
+  if (auto) { const tgt = AUTO_PATH.find((p) => Math.hypot(p[0] - P.pos.x, p[1] - P.pos.z) > 1.2 && AUTO_PATH.indexOf(p) >= (P.autoI || 0));
+    if (tgt) { P.autoI = AUTO_PATH.indexOf(tgt); const want = Math.atan2(tgt[0] - P.pos.x, tgt[1] - P.pos.z); let d = want - P.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); P.yaw += d * Math.min(1, dt * 3); fz = 1; } }
+  else if (ui.playing && P.alive) { fz = (keysDown.has('KeyW') || keysDown.has('ArrowUp') ? 1 : 0) - (keysDown.has('KeyS') || keysDown.has('ArrowDown') ? 1 : 0); fx = (keysDown.has('KeyD') || keysDown.has('ArrowRight') ? 1 : 0) - (keysDown.has('KeyA') || keysDown.has('ArrowLeft') ? 1 : 0);
+    if (ui.touch?.enabled) { fx += ui.touch.vector.x; fz -= ui.touch.vector.y; }
+    run = keysDown.has('ShiftLeft') || keysDown.has('ShiftRight'); crouch = keysDown.has('KeyC'); }
+  if (!P.alive) fx = fz = 0;
+  const moving = fx || fz;
+  if (P.stamina < 0.05) P.exhausted = true; if (P.exhausted && P.stamina > 0.35) P.exhausted = false;
+  const sprint = run && moving && !P.exhausted && !crouch && fz > 0;
+  P.stamina = THREE.MathUtils.clamp(P.stamina + dt * (sprint ? -1 / 6 : P.exhausted ? 1 / 11 : 1 / 7), 0, 1);
+  P.crouch += ((crouch ? 1 : 0) - P.crouch) * Math.min(1, dt * 8);
+  const speed = sprint ? 5.8 : crouch ? 1.4 : 2.7;
+  _f.set(Math.sin(P.yaw), 0, Math.cos(P.yaw)); _r.set(-Math.cos(P.yaw), 0, Math.sin(P.yaw));
+  _v.copy(_f).multiplyScalar(fz).addScaledVector(_r, fx); if (_v.lengthSq() > 1) _v.normalize(); _v.multiplyScalar(speed);
+  P.vel.x += (_v.x - P.vel.x) * Math.min(1, dt * 10); P.vel.z += (_v.z - P.vel.z) * Math.min(1, dt * 10);
+  P.pos.x += P.vel.x * dt; P.pos.z += P.vel.z * dt;
+  world.resolveCircle(P.pos, 0.32, crouch ? 1.1 : 1.7, { velocity: P.vel, step: 0.35 });
+  const top = world.groundAt(P.pos.x, P.pos.z, P.pos.y, 0.4), g = Math.max(heightAt(P.pos.x, P.pos.z), top);
+  P.pos.y += (g - P.pos.y) * Math.min(1, dt * 14);
+  const hs = Math.hypot(P.vel.x, P.vel.z);
+  P.noise = !moving ? 0.03 : sprint ? 1 : crouch ? 0.1 : 0.42;
+  if (hs > 0.5) { P.bob += dt * hs * 2.1; P.stepT -= dt * hs; if (P.stepT <= 0) { P.stepT = 1.55; audio.step(insideCabin(P.pos.x, P.pos.z) ? 'wood' : 'leaves', hs, P.pos); } }
+  if (Math.hypot(P.pos.x - GATE.x, P.pos.z - GATE.z - 2.5) < 2 && gate.unlocked === 3 && P.alive) escaped();
+}
+function stepStalker(dt) {
+  if (!P.alive && P.caughtT > 0) return;
+  const lit = P.light, me = { x: P.pos.x, y: P.pos.z, noise: P.noise };
+  brain.perception.sightRange = lit ? STALKER.sightLit : STALKER.sight;
+  if (huntT > 0) { huntT -= dt; brain.perception.noise({ x: P.pos.x, y: P.pos.z }, 50); }
+  const intent = brain.update(dt, S, { target: me, lineOfSight: (a, b) => grid.lineOfSight(a, b) });
+  const st = brain.state;
+  if ((st === 'chase' || st === 'attack') && S.prevState !== 'chase' && S.prevState !== 'attack') { sfx.play('spotted', { volume: 0.8 }); }
+  S.prevState = st;
+  const want = intent.moveTo ? intent.speed * STALKER.run : 0;
+  S.speed += (want - S.speed) * Math.min(1, dt * 3);
+  if (intent.moveTo) { const dx = intent.moveTo.x - S.x, dy = intent.moveTo.y - S.y, d = Math.hypot(dx, dy); if (d > 0.05) { const k = Math.min(d, S.speed * dt) / d; S.x += dx * k; S.y += dy * k; } }
+  const face = intent.face || intent.moveTo; if (face) { const a = Math.atan2(face.x - S.x, face.y - S.y); let d = a - S.facing; d = Math.atan2(Math.sin(d), Math.cos(d)); S.facing += d * Math.min(1, dt * 6); }
+  stalker.object.position.set(S.x, sGround(S.x, S.y), S.y); stalker.object.rotation.y = S.facing;
+  const dist = Math.hypot(P.pos.x - S.x, P.pos.z - S.y);
+  if (P.alive && (dist < STALKER.catch * 0.85 || (st === 'attack' && dist < STALKER.catch))) caught();
+  return dist;
+}
+function step(dt) {
+  simT += dt;
+  stepPlayer(dt);
+  const dist = stepStalker(dt) ?? 99;
+  if (!P.alive && !P.won) P.caughtT += dt;
+  // heartbeat and breath
+  const near = THREE.MathUtils.clamp(1 - dist / 28, 0, 1), chased = brain.state === 'chase' || brain.state === 'attack';
+  heartT -= dt; if (heartT <= 0 && P.alive && (near > 0.05 || chased || P.stamina < 0.3)) { const bpm = 62 + near * 70 + (chased ? 30 : 0) + (1 - P.stamina) * 20; heartT = 60 / bpm; sfx.play('heart', { volume: 0.25 + near * 0.75 }); }
+  breathT -= dt; if (breathT <= 0 && P.stamina < 0.45 && P.alive) { breathT = 0.5 + P.stamina; sfx.play('breath', { volume: 0.6 - P.stamina }); }
+  // gate swings once unlocked
+  if (gate.unlocked === 3) { gate.open = Math.min(1, gate.open + dt * 0.5); gate.leaves.forEach((l) => (l.pivot.rotation.y = -l.sd * gate.open * 1.4)); }
+  return dist;
+}
+function view(dt, dist) {
+  // eye: crouch, head bob, the caught lunge
+  const eye = 1.62 - P.crouch * 0.6, bobY = Math.sin(P.bob * 2) * 0.035, bobX = Math.cos(P.bob) * 0.025;
+  camera.position.set(P.pos.x + _r.x * bobX, P.pos.y + eye + bobY, P.pos.z + _r.z * bobX);
+  if (!P.alive && !P.won) {                                                 // jump-scare: wrench the view onto its face; it lunges in
+    const head = _w.set(S.x, sGround(S.x, S.y) + 1.95, S.y); const want = Math.atan2(head.x - camera.position.x, head.z - camera.position.z);
+    let d = want - P.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); P.yaw += d * Math.min(1, dt * 18); P.pitch += (Math.atan2(head.y - camera.position.y, Math.hypot(head.x - camera.position.x, head.z - camera.position.z)) - P.pitch) * Math.min(1, dt * 18);
+    const lunge = Math.min(1, P.caughtT * 4); S.x += (camera.position.x + Math.sin(P.yaw) * 0.55 - S.x) * lunge * 0.3; S.y += (camera.position.z + Math.cos(P.yaw) * 0.55 - S.y) * lunge * 0.3;
+    stalker.object.position.set(S.x, sGround(S.x, S.y), S.y);
+  }
+  camera.rotation.set(P.pitch, P.yaw + Math.PI, 0, 'YXZ');
+  if (shake > 0) { camera.rotation.z += (Math.random() - 0.5) * shake * 0.08; camera.rotation.x += (Math.random() - 0.5) * shake * 0.05; }
+  hands.position.set(bobX * 0.6, bobY * 0.7 - P.crouch * 0.02, 0); hands.rotation.set(-P.vel.length() * 0.005, 0, 0);
+  // flashlight: flickers when it is close
+  flicker = dist < 12 && P.alive ? (Math.random() < 0.12 + (12 - dist) / 40 ? Math.random() * 0.4 : 1) : 1;
+  const on = P.light ? flicker : 0; flash.intensity = 55 * on; beam.material.uniforms.k.value = on; hands.userData.lens.material.color.setScalar(0.12 + on * 0.38);   // (full white bloomed into a fist-sized blob under the dark auto-exposure)
+  bulb.intensity = Math.random() < 0.06 ? 0 : 4 * (0.85 + Math.random() * 0.15); bulbMesh.material.emissiveIntensity = bulb.intensity * 1.5;
+  stalker.update(dt, { lookAt: brain.state === 'chase' || !P.alive ? camera.position : null });
+  keys.forEach((k, i) => { if (!k.got) k.glint.visible = Math.sin(simT * 3 + i * 2) > 0.85; });
+}
+function aim() {   // what the eye is on: a key within 2 m in front, or the gate (use() asks too, so tests that step without frames can pick things up)
+  useTarget = null; let label = '';
+  _f.set(0, 0, -1).applyQuaternion(camera.quaternion);
+  for (const k of keys) { if (k.got) continue; _v.copy(k.obj.position).sub(camera.position); const d = _v.length(); if (d < 2.2 && _v.normalize().dot(_f) > 0.85) { useTarget = { key: k }; label = 'Pick up the key'; } }
+  if (!useTarget && Math.hypot(P.pos.x - GATE.x, P.pos.z - GATE.z) < 3 && gate.unlocked < 3) { useTarget = { gate: true }; label = P.keys > gate.unlocked ? 'Unlock a padlock' : `Locked (${3 - gate.unlocked} padlocks)`; }
+  return label;
+}
+function hud(dt) {
+  stamBar.set(P.stamina * 100);
+  const label = aim();
+  if (useTarget && P.alive) { usePrompt.set({ text: label, at: useTarget.key ? useTarget.key.obj.position : GATE.clone().setY(heightAt(GATE.x, GATE.z) + 1.2) }); usePrompt.show(); } else usePrompt.hide();
+  if (msgT > 0 && (msgT -= dt) <= 0) $('msg').style.opacity = 0;
+}
+
+const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic', dof: false, godRays: 0, motionBlur: 0.18, bloom: { strength: 0.55, radius: 0.4, threshold: 1.1 },
+  grain: 0.09, vignette: 0.68, chromaticAberration: 0.0028, autoExposure: { key: 0.16, min: 0.5, max: 2.2, strength: 0.45, speedUp: 1.5, speedDown: 0.6 },
+  grade: { lift: [0.0, 0.006, 0.016], gamma: [1, 1, 1.03], gain: [0.98, 1.0, 1.04], saturation: 0.62, contrast: 1.16 } });
+exposeGame({ seed, debug: { renderer, scene, camera, sky, post, foliage, THREE, P, S, keys, gate, GATE }, state: () => ({ scene: P.won ? 'won' : !P.alive ? 'gameover' : ui.state === 'hud' ? 'play' : ui.state, player: P.pos, stamina: P.stamina, flashlight: P.light, keys: P.keys, locks: 3 - gate.unlocked,
+  stalker: { state: brain.state, x: S.x, z: S.y, distance: Math.hypot(P.pos.x - S.x, P.pos.z - S.y), alert: brain.perception.alert }, noise: P.noise, time: simT, over: !P.alive, won: P.won }),
+  actions: { restart, flashlight: () => (P.light = !P.light), use }, input: { press: (a) => (a === 'use' ? use() : a === 'light' ? (P.light = !P.light) : 0), hold: () => {} },
+  step: (n, dt = 1 / 60) => { for (let i = 0; i < n; i++) { const d = step(dt); view(dt, d); } } });
+
+if (q.get('stalker')) { const [x, z] = q.get('stalker').split(',').map(Number); S.x = x; S.y = z; huntT = 2; }   // it hears you from anywhere for 2 s: it comes hunting
+if (q.get('look')) { const [y, p] = q.get('look').split(',').map(Number); P.yaw = y; P.pitch = p || 0; }
+if (q.get('pos')) { const [x, z] = q.get('pos').split(',').map(Number); P.pos.set(x, heightAt(x, z), z); }
+let preSim = Number(q.get('at') || 0), warm = 0, last = performance.now();
+renderer.setAnimationLoop((now) => {
+  quality.update();
+  const dt = Math.min(Math.max((now - last) / 1000, 0), 1 / 20); last = now;
+  if (ui.paused) { post.render(0); return; }
+  if (preSim > 0 && ui.playing) { for (let i = 0; i < preSim * 60; i++) { const d = step(1 / 60); view(1 / 60, d); } preSim = 0; warm = 6; for (let i = 0; i < 20; i++) terrain.update(0, camera); foliage.refresh?.(camera); post.resetExposure?.(); }
+  let dist = 99;
+  if (ui.playing || !P.alive) dist = step(dt); else { P.yaw += dt * 0.03; }
+  shake = Math.max(0, shake - dt * 1.2);
+  view(dt, dist);
+  sky.update(dt, camera); scene.fog.color.lerp(MIST, 0.65);   // moonlit mist: trees stand out black against it
+  weather.update(dt, camera); terrain.update(dt, camera); foliage.update(dt, camera); kit.update(dt); audio.update(dt, camera); sfx.update?.(dt, camera);
+  if (ui.state === 'hud') hud(dt);
+  post.render(dt);
+  if (warm > 0) { warm--; return; }
+  if (ui.state === 'loading' || (q.has('play') && !ui.playing && ui.state !== 'pause')) return;   // screenshots and tests count frames once the screen is live
+  window.__frames = (window.__frames || 0) + 1;
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,36 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics shell</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><script type="module">
+// The shell's demo: a boxy runner on rolling hills. Everything around the box (sky, light, shadows, snow, UI, loop, pause, results, test hook) is createShell.
+//   ?play=1 starts in the game, ?seed=N, ?snow=0 turns the snow off. Arrow keys / WASD move, R restarts, P pauses; reach the red post to finish.
+import { createShell } from 'lens-graphics/shell.js';
+import { createHills, heightAt as hillsAt } from './hills.js';
+
+const q = new URLSearchParams(location.search);
+const shell = await createShell({
+  title: 'SHELL DEMO', subtitle: 'Reach the red post', heightAt: hillsAt, weather: q.get('snow') === '0' ? false : { type: 'snow', intensity: 0.3 },
+  controls: [{ action: 'move', label: 'Move', keys: 'WASD', pad: 'LS', touch: 'stick' }, { action: 'jump', label: 'Jump', keys: 'Space', pad: 'A', touch: 'button' }],
+});
+const { THREE, scene, input, sfx } = shell;
+createHills({ scene, size: 600, segments: 160, water: false });
+
+const hero = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.6, 0.8), new THREE.MeshStandardMaterial({ color: 0xd9482b, roughness: 0.6 })); hero.castShadow = true; scene.add(hero);
+const post = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 6, 12), new THREE.MeshStandardMaterial({ color: 0xff2030, emissive: 0x550000 })); post.position.set(30, hillsAt(30, 60) + 3, 60); scene.add(post);
+const me = { position: hero.position, heading: 0, speed: 0 };
+const start = () => { hero.position.set(0, hillsAt(0, 0) + 0.8, 0); me.heading = 0; me.speed = 0; };
+shell.onPlay(start); start();
+shell.follow(me, { distance: 7, height: 2.6 });
+
+let time = 0;
+shell.onUpdate((dt) => {
+  time += dt;
+  const turn = input.axis('left', 'right'), go = input.down('up') ? 1 : input.down('down') ? -0.5 : 0;
+  me.heading -= turn * 2.2 * dt; me.speed += (go * 9 - me.speed) * Math.min(1, 4 * dt);
+  hero.position.x += Math.sin(me.heading) * me.speed * dt; hero.position.z += Math.cos(me.heading) * me.speed * dt;
+  hero.position.y = hillsAt(hero.position.x, hero.position.z) + 0.8; hero.rotation.y = me.heading;
+  if (hero.position.distanceTo(post.position) < 4) { sfx && sfx.play('coin'); shell.finish({ heading: 'Reached it', medal: time < 30 ? 'gold' : 'silver', rows: [['Time', time.toFixed(1) + ' s']] }); }
+});
+shell.onPlay(() => { time = 0; });
+shell.expose({ state: () => ({ player: { x: hero.position.x, y: hero.position.y, z: hero.position.z }, time }), actions: { teleportToPost: () => hero.position.set(30, hillsAt(30, 58) + 0.8, 58) } , debug: { renderer: shell.renderer, THREE: shell.THREE, mats: shell.mats } });
+shell.warm();
+</script></body></html>

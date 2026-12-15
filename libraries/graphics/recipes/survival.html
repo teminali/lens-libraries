@@ -1,0 +1,469 @@
+<!doctype html>
+<!-- An open survival-crafting game: rolling hills (terrain.js) with forests and rocks (foliage.js), berry bushes, a full day-night cycle (sky.js time of day: golden dusk, moonlit night with stars) and passing rain (weather.js); a third-person HD hero (character.js + follow camera) who chops trees, mines rocks and picks berries with a swing drawn by two-bone IK over the animator; a hotbar inventory and backpack (gameplay.js createInventory), a crafting menu (createCrafting: axe, pickaxe, spear, campfire, shelter), hunger / health / stamina bars, buildables placed on the ground with a green / red ghost (campfire: light, warmth, keeps creatures away; shelter: sleep through the night), night creatures (figure.js undead) that hunt you after dark and burn at dawn, a minimap (minimap.js) with your builds, and a localStorage save (Continue on the title), title / pause / settings / death screens.
+     Keys: WASD move, Shift sprint (stamina), Space jump, mouse drag orbits the camera, left click or E acts (chop / mine / pick / hit / place), 1-8 or the wheel pick a hotbar slot, F eats berries, C opens crafting, R turns a buildable, Esc / P pause.
+     How to adapt: ITEMS (stack sizes, icons, food value, tool power), RECIPES (gameplay.js createCrafting format), NODES (what each foliage species / bush gives and how much), DAY (seconds per day, dawn / dusk hours: night effects follow the time of day, never fixed options), CREATURE (figure kind, hp, damage, speed, how many per night), the terrain preset ('hills' | 'island' | 'mountains' | 'alpine' | 'canyon') and seed. Saves under SAVE_KEY; ?new=1 ignores the save, ?play=1 starts playing, ?hour=H starts at that hour (21 = night), ?t=N fast-forwards N seconds, ?demo=1 lets a bot gather. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wildlands</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0f14; font-family: system-ui, -apple-system, Segoe UI, sans-serif; color: #fff; }
+  canvas { display: block; }
+  #hotbar { display: flex; gap: 6px; padding: 6px; background: #0a0d12b0; border: 1px solid #ffffff22; border-radius: 12px; backdrop-filter: blur(6px); pointer-events: auto; }
+  .slot { position: relative; width: 52px; height: 52px; border-radius: 9px; background: #ffffff10; border: 2px solid #ffffff18; display: grid; place-items: center; font-size: 26px; cursor: pointer; }
+  .slot.sel { border-color: #ffd36a; background: #ffd36a22; box-shadow: 0 0 14px #ffb30055; }
+  .slot b { position: absolute; right: 4px; bottom: 1px; font: 800 12px system-ui; text-shadow: 0 1px 2px #000; }
+  .slot i { position: absolute; left: 4px; top: 2px; font: 700 10px system-ui; font-style: normal; opacity: .5; }
+  #clock { font: 800 14px system-ui; letter-spacing: .14em; text-shadow: 0 2px 6px #000; text-align: center; }
+  #craft { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(560px, 92vw); background: #0d1218f0; border: 1px solid #ffffff26; border-radius: 16px; padding: 18px 20px; z-index: 40; box-shadow: 0 30px 80px #000a; }
+  #craft[hidden] { display: none; }
+  #craft h2 { margin: 0 0 12px; font: 900 22px system-ui; letter-spacing: .12em; }
+  #craft .row { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 10px; background: #ffffff08; margin-bottom: 8px; }
+  #craft .row .ic { font-size: 30px; width: 40px; text-align: center; }
+  #craft .row .nm { flex: 1; } #craft .row .nm b { display: block; font-size: 16px; } #craft .row .nm span { font-size: 12px; opacity: .7; }
+  #craft .row .nm span.miss { color: #ff8a7a; opacity: 1; }
+  #craft button { font: 800 13px system-ui; letter-spacing: .1em; padding: 9px 16px; border-radius: 8px; border: 0; background: #ffd36a; color: #221800; cursor: pointer; }
+  #craft button:disabled { background: #ffffff1a; color: #ffffff60; cursor: default; }
+  #dead { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(#3a000088, #000e); z-index: 60; text-align: center; }
+  #dead[hidden] { display: none; }
+  #dead h1 { font: 900 64px system-ui; letter-spacing: .1em; margin: 0; } #dead p { opacity: .8; }
+  #dead button { font: 900 16px system-ui; letter-spacing: .1em; padding: 13px 30px; border: 0; border-radius: 8px; margin: 0 6px; cursor: pointer; background: #ffd36a; color: #221800; }
+  #dead button.alt { background: #ffffff20; color: #fff; }
+  #banner { position: fixed; left: 0; right: 0; top: 28%; text-align: center; font: 900 64px Georgia, serif; letter-spacing: .12em; text-shadow: 0 4px 24px #000; opacity: 0; transition: opacity 1s; pointer-events: none; z-index: 25; }
+  #banner.on { opacity: 1; } #banner small { display: block; font: 700 16px system-ui; letter-spacing: .4em; opacity: .8; }
+  #ghostTip { position: fixed; left: 50%; bottom: 120px; transform: translateX(-50%); font: 700 13px system-ui; letter-spacing: .1em; text-shadow: 0 2px 6px #000; z-index: 21; pointer-events: none; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+  "lens-graphics/": "../src/"
+} }
+</script>
+</head>
+<body>
+<div id="craft" hidden><h2>CRAFTING</h2><div id="craftRows"></div><div style="font-size:12px;opacity:.6;margin-top:6px">C or Esc to close</div></div>
+<div id="dead" hidden><div><h1>YOU DIED</h1><p id="deadText"></p><button id="btnLoad">LOAD LAST SAVE</button><button id="btnNew" class="alt">NEW WORLD</button></div></div>
+<div id="banner"></div><div id="ghostTip"></div>
+<script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+import { createFoliage } from 'lens-graphics/foliage.js';
+import { createWeather } from 'lens-graphics/weather.js';
+import { createMaterials } from 'lens-graphics/materials.js';
+import { createKit } from 'lens-graphics/kit.js';
+import { createParticles } from 'lens-graphics/particles.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createCharacter } from 'lens-graphics/character.js';
+import { createFigure } from 'lens-graphics/figure.js';
+import { createFollowCamera } from 'lens-graphics/camera.js';
+import { createCollisionWorld } from 'lens-graphics/collide.js';
+import { createAudio } from 'lens-graphics/audio.js';
+import { createSfx } from 'lens-graphics/sfx.js';
+import { createMinimap } from 'lens-graphics/minimap.js';
+import { createJuice } from 'lens-graphics/juice.js';
+import { createInventory, createCrafting, persist } from 'lens-graphics/gameplay.js';
+import { createGame, createInput, createRng, createSave } from 'lens-graphics/game.js';
+import { createGameUI } from 'lens-graphics/ui.js';
+import { createQuality } from 'lens-graphics/settings.js';
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+
+// ---- tuning --------------------------------------------------------------------------------------------------------------------------------------
+const ITEMS = {
+  wood: { name: 'Wood', icon: '🪵', stack: 40 }, stone: { name: 'Stone', icon: '🪨', stack: 40 }, berries: { name: 'Berries', icon: '🫐', stack: 20, food: 14 },
+  axe: { name: 'Axe', icon: '🪓', stack: 1, tool: { wood: 3, creature: 18 } }, pickaxe: { name: 'Pickaxe', icon: '⛏️', stack: 1, tool: { stone: 3, creature: 14 } },
+  spear: { name: 'Spear', icon: '🔱', stack: 1, tool: { creature: 34 } }, campfire: { name: 'Campfire', icon: '🔥', stack: 5, build: 'campfire' }, shelter: { name: 'Shelter', icon: '⛺', stack: 2, build: 'shelter' },
+};
+const RECIPES = {
+  axe: { in: { wood: 3, stone: 2 }, out: { axe: 1 } }, pickaxe: { in: { wood: 3, stone: 3 }, out: { pickaxe: 1 } }, spear: { in: { wood: 4, stone: 1 }, out: { spear: 1 } },
+  campfire: { in: { wood: 5, stone: 4 }, out: { campfire: 1 } }, shelter: { in: { wood: 14, stone: 2 }, out: { shelter: 1 } },
+};
+const NODES = { tree: { item: 'wood', hp: 6, per: 1, regrow: 240 }, rock: { item: 'stone', hp: 5, per: 1, regrow: 300 }, bush: { item: 'berries', hp: 3, per: 2, regrow: 150 } };
+const DAY = { seconds: 300, dawn: 5.6, dusk: 19.4, start: 8.5 };
+const CREATURE = { kind: 'undead', hp: 60, dmg: 11, speed: 3.3, perNight: 3, max: 6 };
+const SAVE_KEY = 'lens-wildlands';
+const FIST = { wood: 1, stone: 1, creature: 8, berries: 1 };   // bare hands get a little of everything: every recipe needs stone, so stone 0 locked a new game out of all tools
+
+// ---- renderer, world -----------------------------------------------------------------------------------------------------------------------------
+const q = new URLSearchParams(location.search);
+const seed = testSeed(17), rng = createRng(seed);
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight); renderer.shadowMap.enabled = true;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.1, 4000);
+const quality = createQuality({ renderer, target: 60, setPixelRatio: false });
+const startHour = q.has('hour') ? +q.get('hour') : DAY.start;
+const sky = createSky({ renderer, scene, time: startHour, clouds: 0.4, csm: { camera, cascades: 3, maxFar: 160 } });
+const terrain = createTerrain({ renderer, scene, camera, preset: 'hills', seed: 4, size: 1600 });
+const heightAt = (x, z) => terrain.heightAt(x, z);
+const foliage = createFoliage({ renderer, scene, heightAt, biomeAt: (x, z) => terrain.biomeAt(x, z), seed: 4, area: 520, viewDistance: 240 });
+const world = createCollisionWorld({ heightAt }); world.add(foliage);
+const weather = createWeather({ scene, camera, sky, intensity: 0, heightAt });
+const mats = createMaterials({ renderer });
+const kit = createKit({ renderer, scene, materials: mats, sky });
+const audio = createAudio({ wind: 0.3, forest: 0.55, sky });
+const sfx = createSfx();
+
+// the spawn: flat grass near the centre, with trees and rocks around
+const spawnPt = terrain.randomPoint({ biome: 'grass', maxSlope: 0.12, near: [0, 0], radius: 120, random: () => rng.next() }) || new THREE.Vector3(0, heightAt(0, 0), 0);
+
+// ---- berry bushes (our own resource nodes; trees and rocks come from foliage) ----------------------------------------------------------------------
+const bushes = [];
+{ const leafGeo = new THREE.IcosahedronGeometry(0.55, 1), berryGeo = new THREE.SphereGeometry(0.06, 6, 5);
+  const leafMat = new THREE.MeshStandardMaterial({ color: 0x2f5a24, roughness: 0.85 }), berryMat = new THREE.MeshStandardMaterial({ color: 0x3a2a8a, roughness: 0.35, emissive: 0x0a0420 });
+  const N = 70, leaves = new THREE.InstancedMesh(leafGeo, leafMat, N * 3), berries = new THREE.InstancedMesh(berryGeo, berryMat, N * 10);
+  const m = new THREE.Matrix4(), qq = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(); let li = 0, bi = 0;
+  for (let i = 0; i < N; i++) {
+    const pt = terrain.randomPoint({ near: [spawnPt.x, spawnPt.z], radius: i < 8 ? 25 : 110, maxSlope: 0.2, minHeight: 1, random: () => rng.next() }); if (!pt) continue;
+    const b = { x: pt.x, z: pt.z, y: pt.y, berries: [], hp: NODES.bush.hp, regrow: 0 }; bushes.push(b);
+    for (let k = 0; k < 3; k++) { p.set(pt.x + rng.float(-0.35, 0.35), pt.y + 0.35 + k * 0.12, pt.z + rng.float(-0.35, 0.35)); s.set(rng.float(0.8, 1.2), rng.float(0.6, 0.9), rng.float(0.8, 1.2)); leaves.setMatrixAt(li++, m.compose(p, qq.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, rng.float(0, 6)), s)); }
+    for (let k = 0; k < 10; k++) { const a = rng.float(0, 6.28), r = rng.float(0.45, 0.62), y = rng.float(0.2, 0.75); b.berries.push(bi); p.set(pt.x + Math.cos(a) * r, pt.y + y, pt.z + Math.sin(a) * r); berries.setMatrixAt(bi++, m.compose(p, qq.identity(), s.setScalar(1))); }
+  }
+  leaves.count = li; berries.count = bi; leaves.castShadow = true; leaves.receiveShadow = true; scene.add(leaves, berries);
+  for (const mesh of [leaves, berries]) sky.setupMaterial(mesh.material);
+  bushes.mesh = berries; bushes.matrix = m;
+}
+function showBerries(b, on) { const m = new THREE.Matrix4(); for (const i of b.berries) { bushes.mesh.getMatrixAt(i, m); const e = m.elements; const sc = on ? 1 : 0.0001; const len = Math.hypot(e[0], e[1], e[2]) || 1; for (const k of [0, 1, 2, 4, 5, 6, 8, 9, 10]) e[k] *= sc / len; bushes.mesh.setMatrixAt(i, m); } bushes.mesh.instanceMatrix.needsUpdate = true; }
+
+// ---- the hero, camera, input, juice ---------------------------------------------------------------------------------------------------------------
+const input = createInput({ bindings: { act: ['Mouse0', 'KeyE', 'PadX'], eat: ['KeyF', 'PadY'], craft: ['KeyC', 'PadSelect'], rotate: ['KeyR', 'PadB'], restart: ['Enter'],
+  s1: ['Digit1'], s2: ['Digit2'], s3: ['Digit3'], s4: ['Digit4'], s5: ['Digit5'], s6: ['Digit6'], s7: ['Digit7'], s8: ['Digit8'] } });
+const game = createGame({ canvas: renderer.domElement, context: null, input, update: (dt) => tick(dt), render: () => draw() });
+const ui = createGameUI({ theme: 'fantasy', title: 'WILDLANDS', subtitle: 'Gather. Build a fire. Live until dawn.', camera, game, quality, audio, sfx,
+  continue: !q.has('new') && !!localStorage.getItem(SAVE_KEY), start: q.has('play') ? 'play' : 'title',
+  controls: [{ action: 'move', label: 'Move', keys: 'WASD', pad: 'LS', touch: 'stick' }, { action: 'run', label: 'Sprint', keys: 'Shift', pad: 'LB' },
+    { action: 'act', label: 'Gather / Hit / Place', keys: ['Mouse0', 'KeyE'], pad: 'X', touch: 'button' }, { action: 'eat', label: 'Eat', keys: 'KeyF', pad: 'Y', touch: 'button' },
+    { action: 'craft', label: 'Craft', keys: 'KeyC', pad: 'Select', touch: 'button' }, { action: 'rotate', label: 'Turn build', keys: 'KeyR', hint: false }] });
+let craftOpen = false;
+const hero = createCharacter({ scene, heightAt, position: [spawnPt.x, spawnPt.y, spawnPt.z], heading: 0, world, audio, active: () => ui.playing && !craftOpen && !S.dead, walkSpeed: 3.4, runSpeed: 7.2 });
+const cam = createFollowCamera({ camera, target: hero, heightAt, world, dom: renderer.domElement, distance: 5.6, height: 1.7, pitch: 0.28 });
+const juice = createJuice({ game, camera });
+const map = createMinimap({ terrain, parent: ui.hud.slot('top-right'), range: 220, diameter: 170 });
+const chips = createParticles({ scene, preset: 'dust', scale: 0.4, emitting: false, color: [0.7, 0.55, 0.35] });
+const sparks = createParticles({ scene, preset: 'sparks', scale: 0.35, emitting: false });
+const ash = createParticles({ scene, preset: 'smoke', scale: 0.6, emitting: false });
+
+// ---- inventory, crafting, stats, save -------------------------------------------------------------------------------------------------------------
+const inv = createInventory({ items: ITEMS, slots: 24 });
+const craft = createCrafting({ inventory: inv, recipes: RECIPES });
+const S = { hp: 100, hunger: 100, stamina: 100, day: 1, clock: startHour, sel: 0, dead: false, swing: 0, swingHit: false, buildRot: 0, sleeping: 0, rainT: 60 + rng.float(0, 120), raining: 0 };
+const save = createSave(SAVE_KEY, { version: 1, defaults: {} });
+const store = persist(save, { inv });
+const builds = [];   // { kind, x, z, rot, obj, light?, fire? }
+const nodeState = new Map();   // depleted trees / rocks: key -> { hp, regrow }
+function saveGame() {
+  if (S.dead || mode !== 'play') return;
+  store.save();
+  save.set('state', { hp: S.hp, hunger: S.hunger, stamina: S.stamina, day: S.day, clock: S.clock, sel: S.sel, pos: [hero.position.x, hero.position.z], builds: builds.map((b) => [b.kind, b.x, b.z, b.rot]) });
+}
+function loadGame() {
+  store.load(); const st = save.get('state'); if (!st) return false;
+  Object.assign(S, { hp: st.hp, hunger: st.hunger, stamina: st.stamina, day: st.day, clock: st.clock, sel: st.sel, dead: false });
+  hero.teleport(st.pos[0], st.pos[1]); for (const [k, x, z, r] of st.builds) placeBuild(k, x, z, r, true); sky.setTime(S.clock); return true;
+}
+
+// ---- buildables --------------------------------------------------------------------------------------------------------------------------------------
+const logMat = mats.get('bark'), plankMat = mats.get('planks', { mapping: 'world' }), stoneMat = mats.get('stone', { mapping: 'object' });
+for (const m of [logMat, plankMat, stoneMat]) sky.setupMaterial(m);
+function buildMesh(kind) {
+  const g = new THREE.Group();
+  if (kind === 'campfire') {
+    for (let i = 0; i < 9; i++) { const a = i / 9 * Math.PI * 2, r = new THREE.Mesh(kit.rock({ size: 0.22, seed: i + 3 }), stoneMat); r.position.set(Math.cos(a) * 0.55, 0.08, Math.sin(a) * 0.55); r.castShadow = true; g.add(r); }
+    for (let i = 0; i < 4; i++) { const l = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.8, 8), logMat); l.rotation.set(0.9, i * Math.PI / 2 + 0.4, 0); l.position.y = 0.22; l.castShadow = true; g.add(l); }
+  } else {
+    for (const sx of [-1, 1]) { const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 2.1, 8), logMat); post.position.set(sx * 1.4, 1.05, -0.9); post.castShadow = true; g.add(post); }
+    const ridge = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 3.1, 8).rotateZ(Math.PI / 2), logMat); ridge.position.set(0, 2.05, -0.9); g.add(ridge);
+    const roof = new THREE.Mesh(kit.box(3.0, 0.08, 2.6), plankMat); roof.position.set(0, 1.1, 0.15); roof.rotation.x = -0.92; roof.castShadow = roof.receiveShadow = true; g.add(roof);
+    const bed = new THREE.Mesh(kit.box(1.0, 0.12, 1.9), mats.get('fabric', { color: 0x5a4a30 })); bed.position.set(0.3, 0.06, 0.2); g.add(bed);
+  }
+  return g;
+}
+function placeBuild(kind, x, z, rot, silent) {
+  const obj = buildMesh(kind); obj.position.set(x, heightAt(x, z), z); obj.rotation.y = rot; scene.add(obj);
+  const b = { kind, x, z, rot, obj };
+  if (kind === 'campfire') {
+    b.fire = createParticles({ scene, preset: 'fire', position: [x, obj.position.y + 0.15, z], scale: 0.45 }); b.smoke = createParticles({ scene, preset: 'smoke', position: [x, obj.position.y + 0.8, z], scale: 0.35, rate: 0.5 });
+    b.embers = createParticles({ scene, preset: 'embers', position: [x, obj.position.y + 0.3, z], scale: 0.4 });
+    b.light = new THREE.PointLight(0xff9a40, 26, 16, 1.6); b.light.position.set(x, obj.position.y + 0.8, z); b.light.castShadow = !silent && builds.filter((o) => o.light?.castShadow).length < 1; scene.add(b.light);
+    b.sound = audio.source ? audio.source('fire', b.light.position, 0.6) : null;
+    world.add({ x, z, radius: 0.6, height: 0.4 });
+  } else world.add({ type: 'box', size: [3, 2.1, 2.2], position: [x, obj.position.y + 1.05, z], rotation: rot });
+  b.marker = map.addMarker({ x, z, color: kind === 'campfire' ? '#ff9a40' : '#e8d7a0', shape: kind === 'campfire' ? 'dot' : 'diamond' });
+  builds.push(b); if (!silent) { sfx.play('impact-wood', { at: obj.position, volume: 0.8 }); chips.moveTo(obj.position); chips.burst(20); saveGame(); }
+  return b;
+}
+const ghost = { kind: null, obj: null, ok: false, x: 0, z: 0 };
+const ghostOk = new THREE.MeshBasicMaterial({ color: 0x5cff8a, transparent: true, opacity: 0.38, depthWrite: false }), ghostBad = new THREE.MeshBasicMaterial({ color: 0xff4a4a, transparent: true, opacity: 0.38, depthWrite: false });
+function updateGhost() {
+  const it = selItem(), kind = it && ITEMS[it.id].build;
+  if (kind !== ghost.kind) { if (ghost.obj) scene.remove(ghost.obj); ghost.kind = kind; ghost.obj = kind ? buildMesh(kind) : null; if (ghost.obj) scene.add(ghost.obj); }
+  tipEl.textContent = kind ? 'Click to place  ·  R to turn' : '';
+  if (!kind) return;
+  const d = kind === 'shelter' ? 3.2 : 2.2; ghost.x = hero.position.x + Math.sin(hero.heading) * d; ghost.z = hero.position.z + Math.cos(hero.heading) * d;
+  const y = heightAt(ghost.x, ghost.z), slope = terrain.slopeAt(ghost.x, ghost.z), blocked = world.near(ghost.x, ghost.z, kind === 'shelter' ? 1.8 : 0.9).length > 0;
+  ghost.ok = slope < 0.25 && !blocked && y > terrain.seaLevel + 0.3;
+  ghost.obj.position.set(ghost.x, y, ghost.z); ghost.obj.rotation.y = hero.heading + S.buildRot;
+  ghost.obj.traverse((m) => { if (m.isMesh) m.material = ghost.ok ? ghostOk : ghostBad; });
+}
+
+// ---- gathering, fighting: the swing ---------------------------------------------------------------------------------------------------------------
+const nodeKey = (x, z) => `${Math.round(x * 4)},${Math.round(z * 4)}`;
+function target() { // the nearest thing in front within reach: a creature, a bush, a tree or rock from foliage
+  const hx = hero.position.x, hz = hero.position.z, fx = Math.sin(hero.heading), fz = Math.cos(hero.heading);
+  let best = null, bs = Infinity;
+  const consider = (o) => { const dx = o.x - hx, dz = o.z - hz, d = Math.hypot(dx, dz) - (o.r || 0); if (d > 2.0) return; const dot = (dx * fx + dz * fz) / (Math.hypot(dx, dz) || 1); if (dot < 0.2) return; const s = d - dot; if (s < bs) { bs = s; best = o; } };
+  for (const c of creatures) if (!c.dead) consider({ kind: 'creature', x: c.x, z: c.z, r: 0.3, ref: c });
+  for (const b of bushes) if (b.regrow <= 0) consider({ kind: 'bush', x: b.x, z: b.z, r: 0.5, ref: b });
+  for (const t of foliage.collidersNear(hx, hz, 4)) {
+    const sp = String(t.species || ''), rock = /rock|boulder/.test(sp), tree = !rock && t.radius < 1.2;
+    if (!rock && !tree) continue; const st = nodeState.get(nodeKey(t.x, t.z)); if (st && st.regrow > 0) continue;
+    consider({ kind: rock ? 'rock' : 'tree', x: t.x, z: t.z, r: t.radius || 0.3, ref: t });
+  }
+  return best;
+}
+let swingTarget = null;
+function act() {
+  if (S.swing > 0 || S.dead) return;
+  const it = selItem(), kind = it && ITEMS[it.id].build;
+  if (kind) { if (ghost.ok) { inv.remove(it.id, 1); placeBuild(kind, ghost.x, ghost.z, hero.heading + S.buildRot); } else { sfx.play('ui-error'); ui.toast('Needs flat open ground', { kind: 'warn', time: 1.2 }); } return; }
+  if (S.stamina < 6) { ui.toast('Too tired', { kind: 'warn', time: 1 }); return; }
+  S.swing = 0.5; S.swingHit = false; S.stamina -= 6; swingTarget = target();
+  if (swingTarget) hero.heading = Math.atan2(swingTarget.x - hero.position.x, swingTarget.z - hero.position.z);
+  sfx.play('whoosh', { volume: 0.35, pitch: 1.2 });
+}
+function strike() {
+  const t = swingTarget; if (!t) return;
+  const it = selItem(), tool = (it && ITEMS[it.id].tool) || {};
+  const at = new THREE.Vector3(t.x, heightAt(t.x, t.z) + 1.0, t.z);
+  if (t.kind === 'creature') { hurtCreature(t.ref, tool.creature || FIST.creature); return; }
+  const N = NODES[t.kind], power = tool[N.item] ?? FIST[N.item] ?? 1;
+  if (power <= 0) { sfx.play('impact-stone', { at, volume: 0.5, pitch: 1.4 }); ui.toast('You need a pickaxe for stone', { kind: 'warn', time: 1.4 }); return; }
+  if (t.kind === 'bush') { const b = t.ref; const got = N.per; if (inv.add('berries', got) < got) toastItem('berries', got); b.regrow = N.regrow; showBerries(b, false); sfx.play('swoosh', { at, volume: 0.4, pitch: 1.6 }); return; }
+  const key = nodeKey(t.x, t.z), st = nodeState.get(key) || { hp: N.hp, regrow: 0 }; nodeState.set(key, st);
+  const got = Math.min(st.hp, power); st.hp -= got; if (st.hp <= 0) { st.regrow = N.regrow; st.hp = N.hp; ui.toast(t.kind === 'tree' ? 'The tree is spent for now' : 'The rock is spent for now', { time: 1.4 }); }
+  const left = inv.add(N.item, got * N.per); if (left < got * N.per) toastItem(N.item, got * N.per - left); else ui.toast('Backpack full', { kind: 'bad', time: 1.2 });
+  sfx.play(t.kind === 'tree' ? 'impact-wood' : 'impact-stone', { at, volume: 0.8 }); juice.shake.add(0.06);
+  if (t.kind === 'tree') { chips.moveTo(at); chips.burst(12); } else { sparks.moveTo(at); sparks.burst(8); chips.moveTo(at); chips.burst(8); }
+}
+function toastItem(id, n) { ui.toast(`+${n} ${ITEMS[id].name}  ${ITEMS[id].icon}`, { kind: 'good', time: 1.1 }); }
+function eat() {
+  const it = selItem(); const id = it && ITEMS[it.id].food ? it.id : inv.has('berries') ? 'berries' : null;
+  if (!id || S.hunger > 98) return; inv.remove(id, 1); S.hunger = Math.min(100, S.hunger + ITEMS[id].food); sfx.play('magic-heal', { volume: 0.4, pitch: 1.4 });
+}
+const selItem = () => inv.slots[S.sel];
+// the swing pose: right hand up and back, then down through the target, on top of the animator (two-bone IK)
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _t = new THREE.Vector3(), _e = new THREE.Vector3(), _n = new THREE.Vector3(), _d1 = new THREE.Vector3(), _d2 = new THREE.Vector3();
+const _qa = new THREE.Quaternion(), _qb = new THREE.Quaternion(), _qc = new THREE.Quaternion();
+function aimBone(bone, from, to) { _qa.setFromUnitVectors(from, to); bone.getWorldQuaternion(_qb); _qa.multiply(_qb); bone.parent.getWorldQuaternion(_qc).invert(); bone.quaternion.copy(_qc.multiply(_qa)); bone.updateMatrixWorld(true); }
+function reach(upper, lower, end, target, pole, w) {
+  if (!upper || !lower || !end || w <= 0.001) return;
+  upper.getWorldPosition(_a); lower.getWorldPosition(_b); end.getWorldPosition(_c);
+  const l1 = _a.distanceTo(_b), l2 = _b.distanceTo(_c); _t.copy(_c).lerp(target, w);
+  _d1.subVectors(_t, _a); const d = THREE.MathUtils.clamp(_d1.length(), 0.05, (l1 + l2) * 0.999); _d1.normalize();
+  _n.subVectors(pole, _a); _n.addScaledVector(_d1, -_n.dot(_d1)); if (_n.lengthSq() < 1e-8) _n.set(0, -1, 0); _n.normalize();
+  const cosA = THREE.MathUtils.clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1);
+  _e.copy(_a).addScaledVector(_d1, l1 * cosA).addScaledVector(_n, l1 * Math.sqrt(1 - cosA * cosA));
+  aimBone(upper, _d2.subVectors(_b, _a).normalize(), _e.sub(_a).normalize());
+  lower.getWorldPosition(_b); end.getWorldPosition(_c); _t.copy(_a).addScaledVector(_d1, d);
+  aimBone(lower, _d2.subVectors(_c, _b).normalize(), _t.sub(_b).normalize());
+}
+const toolMesh = new THREE.Group(); let toolShown = null;
+function updateTool() { // what the hero holds in the right hand
+  const id = selItem()?.id; if (id === toolShown || !hero.body?.hand) return; toolShown = id; toolMesh.clear();
+  if (!ITEMS[id]?.tool) return;
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, id === 'spear' ? 1.6 : 0.6, 8), logMat); handle.position.y = id === 'spear' ? 0.5 : 0.18; toolMesh.add(handle);
+  const head = new THREE.Mesh(id === 'axe' ? kit.box(0.16, 0.12, 0.03) : id === 'pickaxe' ? new THREE.CylinderGeometry(0.02, 0.03, 0.34, 6).rotateZ(Math.PI / 2) : new THREE.ConeGeometry(0.04, 0.18, 6), mats.get('metal_brushed'));
+  head.position.set(id === 'axe' ? 0.06 : 0, id === 'spear' ? 1.38 : 0.45, 0); toolMesh.add(head); toolMesh.traverse((m) => { m.castShadow = true; });
+  if (!toolMesh.parent) hero.body.hand('right').add(toolMesh);
+}
+function swingPose() {
+  const B = hero.body?.bones; if (!B || S.swing <= 0) return;
+  hero.object.updateMatrixWorld(true);
+  const u = 1 - S.swing / 0.5, h = hero.heading, f = (x, y, z, out) => out.set(x, y, z).applyAxisAngle(THREE.Object3D.DEFAULT_UP, h).add(hero.position);
+  const up = [-0.25, 1.95, -0.05], down = [0.05, 0.75, 0.75], p = u < 0.45 ? up : down, k = u < 0.45 ? Math.sin(u / 0.45 * Math.PI / 2) : 1 - Math.max(0, (u - 0.75) / 0.25);
+  const tgt = f(...p, new THREE.Vector3()), pole = f(-0.7, 1.0, -0.4, new THREE.Vector3());
+  reach(B.upperArmR, B.lowerArmR, B.handR, tgt, pole, k);
+}
+
+// ---- night creatures --------------------------------------------------------------------------------------------------------------------------------
+const creatures = [];
+const isNight = () => S.clock > DAY.dusk + 0.4 || S.clock < DAY.dawn - 0.2;
+function spawnCreature() {
+  const a = rng.float(0, Math.PI * 2), r = rng.float(24, 34), x = hero.position.x + Math.cos(a) * r, z = hero.position.z + Math.sin(a) * r;
+  if (heightAt(x, z) < terrain.seaLevel + 0.5 || builds.some((b) => b.kind === 'campfire' && Math.hypot(b.x - x, b.z - z) < 12)) return;
+  const body = createFigure({ scene, kind: CREATURE.kind, seed: rng.int(1, 99), gait: 'shamble', detail: 'medium', heightAt, position: [x, heightAt(x, z), z], colors: { glow: '#9cff5a' } });
+  creatures.push({ body, x, z, hp: CREATURE.hp, cd: 0, dead: 0, burn: 0, heading: 0 });
+}
+function hurtCreature(c, dmg) {
+  c.hp -= dmg; const dir = new THREE.Vector3(c.x - hero.position.x, 0, c.z - hero.position.z).normalize();
+  c.body.react('hit', dir, 0.8); c.x += dir.x * 0.5; c.z += dir.z * 0.5; sfx.play('impact-flesh', { at: c.body.object.position, volume: 0.8 }); juice.shake.add(0.1); game.hitStop(0.05);
+  if (c.hp <= 0 && !c.dead) { c.dead = 0.001; c.body.die(dir); sfx.play('death', { at: c.body.object.position, volume: 0.6, pitch: 0.7 }); }
+}
+function stepCreatures(dt) {
+  if (isNight() && creatures.filter((c) => !c.dead).length < Math.min(CREATURE.max, CREATURE.perNight + S.day - 1) && rng.next() < dt * 0.25 && S.sleeping <= 0) spawnCreature();
+  for (const c of [...creatures]) {
+    if (c.dead) { c.dead += dt; if (c.dead > 6) { scene.remove(c.body.object); c.body.dispose?.(); creatures.splice(creatures.indexOf(c), 1); } continue; }
+    if (!isNight()) { c.burn += dt; if (rng.chance(0.3)) { ash.moveTo(c.body.object.position); ash.burst(2); } if (c.burn > 2.5) { c.dead = 0.001; c.body.die(new THREE.Vector3(0, 0, 1)); } continue; }
+    const dx = hero.position.x - c.x, dz = hero.position.z - c.z, d = Math.hypot(dx, dz) || 1;
+    const fire = builds.find((b) => b.kind === 'campfire' && Math.hypot(b.x - c.x, b.z - c.z) < 7);
+    let vx = dx / d, vz = dz / d, sp = CREATURE.speed * (d < 12 ? 1 : 0.7);
+    if (fire) { const fx = c.x - fire.x, fz = c.z - fire.z, fd = Math.hypot(fx, fz) || 1; vx = fx / fd; vz = fz / fd; sp = CREATURE.speed * 1.2; } // flee the fire
+    if (d < 1.3 && !fire) { sp = 0; if ((c.cd -= dt) <= 0 && !S.dead) { c.cd = 1.2; hurtPlayer(CREATURE.dmg, c); } }
+    c.x += vx * sp * dt; c.z += vz * sp * dt;
+    const p = { x: c.x, z: c.z }; world.resolveCircle(_t.set(c.x, heightAt(c.x, c.z), c.z), 0.35, 1.7); c.x = _t.x; c.z = _t.z; void p;
+    let da = Math.atan2(vx, vz) - c.heading; da = Math.atan2(Math.sin(da), Math.cos(da)); c.heading += da * Math.min(1, dt * 6);
+    c.body.object.position.set(c.x, heightAt(c.x, c.z), c.z); c.body.object.rotation.y = c.heading;
+    c.body.update(dt, { lookAt: d < 15 ? _e.set(hero.position.x, hero.position.y + 1.6, hero.position.z) : null });
+    if (d < 20 && rng.next() < dt * 0.15) sfx.play('wolf', { at: c.body.object.position, volume: 0.3, pitch: 0.6 });
+  }
+}
+function hurtPlayer(dmg, from) {
+  S.hp -= dmg; ui.hurt(0.6); juice.shake.add(0.25); sfx.play('hurt', { volume: 0.7 }); if (hero.body?.react) hero.body.react('hit', _d1.set(hero.position.x - from.x, 0, hero.position.z - from.z).normalize(), 0.7);
+  if (S.hp <= 0) die('Taken by the night');
+}
+function die(why) {
+  S.dead = true; S.hp = 0; hero.body?.die?.(new THREE.Vector3(0, 0, 1)); sfx.play('death', { volume: 0.8 });
+  setTimeout(() => { deadEl.hidden = false; document.getElementById('deadText').textContent = `${why}. You lasted ${S.day} day${S.day > 1 ? 's' : ''}.`; }, 1500);
+}
+
+// ---- time of day, weather, stats --------------------------------------------------------------------------------------------------------------------
+function stepWorld(dt) {
+  const speed = S.sleeping > 0 ? 16 : 1, prev = S.clock;
+  S.clock += dt * speed * 24 / DAY.seconds; if (S.clock >= 24) S.clock -= 24;
+  if (prev < DAY.dawn && S.clock >= DAY.dawn) { S.day++; banner(`DAY ${S.day}`, 'you made it through the night'); saveGame(); }
+  if (prev < DAY.dusk && S.clock >= DAY.dusk) banner('NIGHTFALL', 'stay near your fire');
+  if (S.sleeping > 0 && S.clock >= DAY.dawn && S.clock < DAY.dawn + 1) { S.sleeping = 0; hero.object.visible = true; }
+  sky.setTime(S.clock); audio.setTime(S.clock);
+  // rain comes and goes on a seeded timer
+  if ((S.rainT -= dt) <= 0) { S.raining = S.raining ? 0 : rng.float(0.35, 0.8); weather.setIntensity(S.raining, 12); S.rainT = S.raining ? rng.float(50, 110) : rng.float(120, 260); }
+  // stats
+  const running = hero.state === 'run';
+  S.stamina = THREE.MathUtils.clamp(S.stamina + (running ? -14 : 9) * dt, 0, 100);
+  if (S.stamina <= 0 && running) hero.input.set({ run: false }); else if (hero.input && !bot()) hero.input.set(null);
+  const fireNear = builds.some((b) => b.kind === 'campfire' && Math.hypot(b.x - hero.position.x, b.z - hero.position.z) < 6);
+  S.hunger = Math.max(0, S.hunger - dt * (running ? 0.5 : 0.28) * speed * 0.4);
+  if (S.hunger <= 0) { S.hp -= dt * 1.2; if (S.hp <= 0 && !S.dead) die('Starved'); }
+  else if (S.hunger > 50 && !S.dead) S.hp = Math.min(100, S.hp + dt * (fireNear ? 1.6 : 0.5));   // (the dead used to heal behind the death screen)
+  for (const st of nodeState.values()) if (st.regrow > 0) st.regrow -= dt * speed;
+  for (const b of bushes) if (b.regrow > 0 && (b.regrow -= dt * speed) <= 0) showBerries(b, true);
+}
+
+// ---- the run ----------------------------------------------------------------------------------------------------------------------------------------
+const demo = q.has('demo');
+let mode = q.has('play') ? 'play' : 'attract';
+const bot = () => demo || mode === 'attract';
+let saveT = 15;
+function botDrive(dt) { // attract: walk to the nearest tree, chop, sometimes pick berries
+  const t = target();
+  if (t && t.kind !== 'creature') { hero.input.set({ forward: 0, right: 0 }); if (S.swing <= 0) act(); return; }
+  const near = foliage.collidersNear(hero.position.x, hero.position.z, 30).filter((o) => o.radius < 1.2).sort((a, b) => Math.hypot(a.x - hero.position.x, a.z - hero.position.z) - Math.hypot(b.x - hero.position.x, b.z - hero.position.z))[0];
+  if (!near) { hero.input.set({ forward: 1, right: 0 }); return; }
+  hero.heading = Math.atan2(near.x - hero.position.x, near.z - hero.position.z);
+  const camYaw = Math.atan2(camera.position.x - hero.position.x, camera.position.z - hero.position.z) + Math.PI; let rel = hero.heading - camYaw; rel = Math.atan2(Math.sin(rel), Math.cos(rel));
+  hero.input.set({ forward: Math.cos(rel), right: Math.sin(rel) * -1, run: false }); void dt;
+}
+function tick(dt) {                                                          // createGame already ran input.update() this step (a second call wipes the presses)
+  if (ui.playing && !S.dead) {
+    if (input.pressed('craft')) toggleCraft();
+    for (let i = 1; i <= 8; i++) if (input.pressed('s' + i)) S.sel = i - 1;
+    if (!craftOpen) { if (input.pressed('act')) act(); if (input.pressed('eat')) eat(); if (input.pressed('rotate')) S.buildRot += Math.PI / 4; }
+  }
+  if (bot() && !S.dead) botDrive(dt);
+  if (S.swing > 0) { S.swing -= dt; if (!S.swingHit && S.swing < 0.25) { S.swingHit = true; strike(); } }
+  if (S.sleeping <= 0) hero.update(dt, camera);
+  stepWorld(dt); stepCreatures(dt);
+  if (mode === 'play' && (saveT -= dt) <= 0) { saveT = 15; saveGame(); }
+}
+function sleepIn() { const sh = builds.find((b) => b.kind === 'shelter' && Math.hypot(b.x - hero.position.x, b.z - hero.position.z) < 3); if (!sh || !isNight()) return false; S.sleeping = 1; hero.object.visible = false; banner('SLEEPING', 'until dawn'); for (const c of creatures) if (!c.dead) { c.dead = 0.001; c.body.die(new THREE.Vector3(0, 0, 1)); } return true; }
+addEventListener('keydown', (e) => { if (e.code === 'KeyE' && ui.playing && isNight()) sleepIn(); });
+
+// ---- crafting panel, hotbar, bars -------------------------------------------------------------------------------------------------------------------
+const craftEl = document.getElementById('craft'), rowsEl = document.getElementById('craftRows'), tipEl = document.getElementById('ghostTip'), deadEl = document.getElementById('dead');
+function toggleCraft(on = !craftOpen) { craftOpen = on; craftEl.hidden = !on; if (on) drawCraft(); }
+function drawCraft() {
+  rowsEl.innerHTML = '';
+  for (const id of Object.keys(RECIPES)) {
+    const miss = craft.missing(id), ok = craft.can(id), need = Object.entries(RECIPES[id].in).map(([k, n]) => `${n} ${ITEMS[k].name}`).join(' · ');
+    const row = document.createElement('div'); row.className = 'row';
+    row.innerHTML = `<div class="ic">${ITEMS[id].icon}</div><div class="nm"><b>${ITEMS[id].name}</b><span class="${ok ? '' : 'miss'}">${ok ? need : 'Need ' + Object.entries(miss).map(([k, n]) => `${n} more ${ITEMS[k].name}`).join(', ')}</span></div>`;
+    const btn = document.createElement('button'); btn.textContent = 'CRAFT'; btn.disabled = !ok; btn.onclick = () => { if (craft.craft(id)) { sfx.play('ui-confirm'); toastItem(id, 1); drawCraft(); saveGame(); } }; row.appendChild(btn); rowsEl.appendChild(row);
+  }
+}
+inv.on('change', () => { if (craftOpen) drawCraft(); });
+const hotbar = document.createElement('div'); hotbar.id = 'hotbar'; ui.hud.add('bottom-center', hotbar);
+const slots = []; for (let i = 0; i < 8; i++) { const s = document.createElement('div'); s.className = 'slot'; s.onclick = () => (S.sel = i); hotbar.appendChild(s); slots.push(s); }
+addEventListener('wheel', (e) => { if (ui.playing) S.sel = (S.sel + (e.deltaY > 0 ? 1 : 7)) % 8; });
+const clockEl = document.createElement('div'); clockEl.id = 'clock'; ui.hud.add('top-center', clockEl);
+const hpBar = ui.bar({ label: 'Health', value: 100, color: 'bad', slot: 'bottom-left' });
+const foodBar = ui.bar({ label: 'Hunger', value: 100, color: 'warn', slot: 'bottom-left' });
+const stBar = ui.bar({ label: 'Stamina', value: 100, color: 'good', slot: 'bottom-left' });
+const prompt = ui.prompt({ text: '', at: new THREE.Vector3(), range: 6, from: hero.position, camera, action: 'act' }); prompt.hide();
+const bannerEl = document.getElementById('banner');
+function banner(text, small = '', time = 3) { bannerEl.innerHTML = `${text}${small ? `<small>${small}</small>` : ''}`; bannerEl.classList.add('on'); clearTimeout(banner.t); banner.t = setTimeout(() => bannerEl.classList.remove('on'), time * 1000); }
+function drawHud() {
+  for (let i = 0; i < 8; i++) { const it = inv.slots[i], el = slots[i]; const html = `<i>${i + 1}</i>${it ? ITEMS[it.id].icon + (it.n > 1 ? `<b>${it.n}</b>` : '') : ''}`; if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; } el.classList.toggle('sel', i === S.sel); }
+  const h = Math.floor(S.clock), m = Math.floor((S.clock - h) * 60);
+  clockEl.textContent = `DAY ${S.day}  ·  ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}  ${isNight() ? '☾' : '☀'}`;
+  hpBar.set(Math.max(0, S.hp)); foodBar.set(S.hunger); stBar.set(S.stamina);
+  const t = S.swing <= 0 && !ghost.kind ? target() : null;
+  if (t && ui.playing) { prompt.set({ text: { tree: 'Chop tree', rock: 'Mine rock', bush: 'Pick berries', creature: 'Attack' }[t.kind], at: new THREE.Vector3(t.x, heightAt(t.x, t.z) + 1.4, t.z) }); prompt.show(); } else prompt.hide();
+}
+
+// ---- start / continue / death -----------------------------------------------------------------------------------------------------------------------
+function newWorld() {
+  for (const b of builds) { scene.remove(b.obj); b.fire?.dispose(); b.smoke?.dispose(); b.embers?.dispose(); if (b.light) scene.remove(b.light); b.marker?.remove(); b.sound?.stop?.(); } builds.length = 0;
+  world.clear(); world.add(foliage);
+  for (const c of creatures) scene.remove(c.body.object); creatures.length = 0;
+  inv.load({ slots: [] }); inv.resize(24); inv.add('wood', 2);
+  Object.assign(S, { hp: 100, hunger: 100, stamina: 100, day: 1, clock: startHour, sel: 0, dead: false, sleeping: 0 });
+  hero.teleport(spawnPt.x, spawnPt.z); hero.body?.revive?.(); sky.setTime(S.clock); deadEl.hidden = true;
+}
+let skipPlay = mode === 'play';
+ui.on('play', ({ continued } = {}) => {
+  audio.start(); if (skipPlay) { skipPlay = false; if (demo) ui.hints.hide(); return; }
+  mode = 'play'; hero.input.set(null); newWorld(); if (continued) loadGame(); else banner('DAY 1', 'find wood and stone before dark');
+});
+ui.on('quit', () => { saveGame(); mode = 'attract'; toggleCraft(false); });
+document.getElementById('btnLoad').onclick = () => { newWorld(); if (!loadGame()) newWorld(); };
+document.getElementById('btnNew').onclick = () => { save.clear(); newWorld(); };
+addEventListener('beforeunload', saveGame);
+addEventListener('keydown', (e) => { if (e.code === 'Escape' && craftOpen) { toggleCraft(false); e.stopPropagation(); } }, true);
+
+// ---- frame ------------------------------------------------------------------------------------------------------------------------------------------
+const post = createPost({ renderer, scene, camera, sky, preset: 'photoreal', dof: false, autoExposure: { strength: 0.4, max: 1.5 } });   // full adaptation lifted the night to a flat grey day: keep it dark so the campfire matters
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+let lastReal = performance.now();
+function draw() {
+  const now = performance.now(), rdt = Math.min(0.05, (now - lastReal) / 1000); lastReal = now;
+  quality.update();
+  swingPose(); updateTool(); updateGhost();
+  cam.update(rdt); juice.update();
+  for (const b of builds) { b.fire?.update(rdt, camera); b.smoke?.update(rdt, camera); b.embers?.update(rdt, camera); if (b.light) b.light.intensity = 22 + Math.sin(now / 90) * 3 + Math.sin(now / 37) * 2; }
+  chips.update(rdt, camera); sparks.update(rdt, camera); ash.update(rdt, camera);
+  sky.update(rdt, camera); weather.update(rdt, camera); terrain.update(rdt, camera); foliage.update(rdt, camera); audio.update(rdt, camera); sfx.update(rdt, camera);
+  map.update(hero.position, camera);
+  drawHud();
+  post.render(rdt);
+  if (ui.state !== 'loading') window.__frames = (window.__frames || 0) + 1;
+}
+
+newWorld();
+if (!q.has('new') && mode === 'play' && !demo) loadGame();
+exposeGame({ game, seed, input, debug: { renderer, scene, camera, sky, post, THREE },
+  state: () => ({ scene: mode === 'play' ? (S.dead ? 'gameover' : craftOpen ? 'crafting' : ui.state === 'pause' ? 'pause' : 'play') : 'title', player: hero.position, health: Math.round(S.hp), maxHealth: 100,
+    hunger: Math.round(S.hunger), stamina: Math.round(S.stamina), day: S.day, hour: +S.clock.toFixed(2), night: isNight(), selected: selItem()?.id || null,
+    inventory: Object.fromEntries(Object.keys(ITEMS).map((k) => [k, inv.count(k)]).filter(([, n]) => n)), builds: builds.map((b) => b.kind), enemies: creatures.filter((c) => !c.dead).length,
+    target: target()?.kind || null, over: S.dead }),
+  actions: { restart: newWorld, start: () => ui.play(), give: (id, n = 1) => inv.add(id, n), select: (i) => (S.sel = i), place: (kind) => { const x = hero.position.x + Math.sin(hero.heading) * 2.5, z = hero.position.z + Math.cos(hero.heading) * 2.5; placeBuild(kind, x, z, hero.heading); }, hour: (h) => { S.clock = h; sky.setTime(h); } } });
+if (q.has('camp')) { // a ready camp for shots and tests: a fire and a shelter by the spawn, tools in the hotbar
+  for (const [id, n] of [['axe', 1], ['pickaxe', 1], ['berries', 6], ['wood', 12], ['stone', 8], ['spear', 1]]) inv.add(id, n);
+  hero.heading = 2.4; placeBuild('campfire', spawnPt.x + 2.2, spawnPt.z + 1.2, 0, true); placeBuild('shelter', spawnPt.x - 2.5, spawnPt.z + 3.5, 0.6, true);
+}
+if (q.has('t')) game.advance(+q.get('t'));
+</script>
+</body>
+</html>

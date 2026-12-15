@@ -1,0 +1,47 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics crowd</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#20242a}canvas{display:block}#tag{position:fixed;left:12px;top:10px;font:13px system-ui;color:#e8e8e8;text-shadow:0 1px 2px #000}</style>
+</head><body><div id="tag"></div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+<script type="module">
+// crowd.js demo: a stand of seated fans in two team colours. ?shot=wide | close | cheer (team 0 cheers, then all clap) | stand (a standing terrace) &n=rows
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { createCrowd } from 'lens-graphics/crowd.js';
+const q = new URLSearchParams(location.search), shot = q.get('shot') || 'wide', tag = document.getElementById('tag');
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.AgXToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#0e1420'); scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.5;
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 400);
+const sun = new THREE.DirectionalLight('#fff4e6', 2.4); sun.position.set(-10, 25, 18); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -30, right: 30, top: 20, bottom: -20, far: 80 }); scene.add(sun, new THREE.HemisphereLight('#cfe0f0', '#3a3328', 0.6));
+const pitch = new THREE.Mesh(new THREE.PlaneGeometry(80, 30), new THREE.MeshStandardMaterial({ color: '#3f7a3a', roughness: 0.9 })); pitch.rotation.x = -Math.PI / 2; pitch.position.z = 16; pitch.receiveShadow = true; scene.add(pitch);
+// the stand: concrete steps, a bench on each, fans facing +z (the pitch)
+const stand = shot === 'stand' ? 'stand' : 'sit', rows = Number(q.get('n') || 12), cols = 64, RISE = 0.42, DEPTH = 0.85, PITCH = 0.62, seats = [];
+const concrete = new THREE.MeshStandardMaterial({ color: '#7d7f84', roughness: 0.92 }), bench = new THREE.MeshStandardMaterial({ color: '#2b3a55', roughness: 0.6 });
+for (let r = 0; r < rows; r++) {
+  const y = r * RISE, z = -r * DEPTH;
+  const step = new THREE.Mesh(new THREE.BoxGeometry(cols * PITCH + 2, RISE, DEPTH), concrete); step.position.set(0, y - RISE / 2, z); step.castShadow = step.receiveShadow = true; scene.add(step);
+  if (stand === 'sit') { const b = new THREE.Mesh(new THREE.BoxGeometry(cols * PITCH, 0.08, 0.36), bench); b.position.set(0, y + 0.42, z - 0.22); b.castShadow = b.receiveShadow = true; scene.add(b); }
+  for (let c = 0; c < cols; c++) {
+    if ((r * 7 + c * 13) % 23 === 0) continue;   // a few empty seats
+    seats.push({ position: [(c - cols / 2 + 0.5) * PITCH + (r % 2) * 0.05, y, z + (stand === 'sit' ? 0.12 : 0)], heading: 0, team: c < cols / 2 ? 0 : 1 });
+  }
+}
+const t0 = performance.now();
+const crowd = createCrowd({ scene, seats, pose: stand, teams: [{ colors: ['#d8262c', '#b81f25', '#f2f2f2'] }, { colors: ['#1f4fbf', '#f2c230'] }], seed: Number(q.get('seed') || 3) });
+await crowd.ready; window.__crowd = crowd; window.__scene = scene; window.__THREE = THREE; window.__renderer = renderer; window.__camera = camera;
+const built = ((performance.now() - t0) / 1000).toFixed(1);
+if (shot === 'close') { camera.position.set(-3.5, 3.2, 6.5); camera.lookAt(-5.5, 1.6, -2.5); }
+else if (shot === 'cheer') { camera.position.set(0, 5, 16); camera.lookAt(0, 2.4, -3); crowd.cheer({ team: 0, share: 0.85 }); }
+else { camera.position.set(0, 7, 26); camera.lookAt(0, 2.6, -4); }
+crowd.hype = shot === 'cheer' ? 0.2 : 0.5;
+let frames = 0, last = performance.now(), ms = 16;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; crowd.update(dt);
+  const a = performance.now(); renderer.render(scene, camera); ms = ms * 0.9 + (performance.now() - a) * 0.1;
+  tag.textContent = `${crowd.count} fans (${stand}) · built in ${built} s · ${renderer.info.render.calls} draws · ${(renderer.info.render.triangles / 1e6).toFixed(2)} M tris · ${ms.toFixed(1)} ms`;
+  window.__frames = ++frames; requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+</script></body></html>

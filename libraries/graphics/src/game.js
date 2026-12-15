@@ -41,6 +41,19 @@
  *   counter(kind, value, x?, y?) (icon + number, pops when it changes; stacks down the top-left), score(value) (top right), bar(x, y, w, h, value, max, { color, id, label })
  *   (health bar with a trailing damage chunk), hearts(x, y, hp, max), panel(x, y, w, h), message(text, { time: 1.8, color, size }) (centre toast, queued),
  *   title(big, small), menu(title, items, input) (draws a menu, returns the chosen item on confirm or click, else null). Messages and touch controls draw themselves.
+ *
+ * API: createGame({ update(dt, game), render(alpha, game), canvas, input, fixedStep: 1/60, context: '2d' | null (three.js owns the canvas), autoStart: true }) ->
+ *   game { canvas, ctx, width, height, time, frame, alpha, paused, timeScale, tweens, start(), stop(), step(), advance(seconds), hitStop(seconds), overlay(), dispose() }
+ *   createInput({ bindings, deadzone: 0.25, touch: 'auto' }) -> input { down(a), pressed(a) (the one update after it went down), released(a), value(a), axis(neg, pos) -1..1,
+ *   vector(l, r, u, d) -> { x, y }, mouse, bind(action, codes), hold(action, on), press(action) } (bound already: left right up down jump action alt pause confirm back;
+ *   codes are KeyboardEvent.code 'Space' 'KeyA' 'ArrowLeft', 'PadA' ...)
+ *   createScenes({ name: { enter(data), exit(), update(dt), render(alpha) } }, first) -> { go(name, data), push(name, data), pop(), update(dt), render(alpha), current, is(name) }
+ *   createSave(key, { version, defaults, migrate }) -> { data, get(k), set(k, v), best(k, v) (true on a record), save(), reset(), clear() }
+ *   createTweens() -> { to(obj, props, seconds, ease), after(seconds, fn), every(seconds, fn), update(dt), clear() }
+ *   createRng(seed) -> { next() [0, 1), float(a, b), int(a, b), pick(arr), chance(p), sign(), shuffle(arr), weighted({ item: weight }), fork() }
+ *   createHud(game, { font, color, accent, scale }) -> { text, icon, counter, score, bar, hearts, panel, message, title, menu(title, items, input) -> item | null }
+ *   noise2(x, y, seed) -> 0..1, fbm2(x, y, octaves, seed) -> 0..1, hash2(ix, iy, seed) -> 0..1, clamp(v, a, b) -> number, lerp(a, b, t) -> number,
+ *   damp(a, b, rate, dt) -> number, approach(v, target, step) -> number, smoothstep(a, b, x) -> 0..1
  */
 
 export const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);

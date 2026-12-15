@@ -4,6 +4,7 @@ Goal: Unreal-engine-grade real-time graphics and full game building blocks in th
 
 - One ES module per file in `src/`, for three.js r160 and later (WebGL2). Import only `three` and `three/addons/...` (and other `lens-graphics/` modules by relative path `./x.js`). No other dependency, no network at run time, no build step.
 - The file starts with a doc comment: what it gives, a 5-10 line usage example, every option with its default, and what the call returns. This comment IS the documentation the model reads; keep it exact and short. `src/sky.js` is the model to copy.
+- Positions: a `position` option takes `[x, y, z]`, a Vector3, `{ x, y?, z }`, or TWO numbers `[x, z]`: on the ground there (lens movers, course points and gates are `[x, z]`, so a model passes them on as they are). `tools/check-position-xz.mjs` holds every part to it.
 - A factory per feature: `createX({ renderer, scene, camera?, ...opts })` returning an object with `update(dt, camera)` when it animates, and `dispose()`. Sensible, beautiful defaults: a call with no options must already look high-end.
 - Quality first (PBR, physically based light, correct colour space, shadows, fog-aware shaders), then speed: instancing, LOD, culling, no per-frame allocations. Must hold 60 fps on a laptop GPU at 1280x720 in its demo.
 - Shaders: ShaderMaterial / onBeforeCompile with `#include <fog_fragment>`, `<tonemapping_fragment>`, `<colorspace_fragment>` where they draw to the screen.

@@ -1,0 +1,40 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics regions</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><script type="module">
+// One world of several landscapes: a temperate island with an alpine range in the north, a desert in the south-east and farmland in the south-west.
+// ?noreg (the plain island), ?cam=high (the whole island from above), ?cam=alpine | desert | border (a view at ground level), ?t=<hour>, ?seed=
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+import { createOcean } from 'lens-graphics/ocean.js';
+import { createFoliage } from 'lens-graphics/foliage.js';
+const q = new URLSearchParams(location.search);
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 30000);
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 10) });
+const ALP = [0, -1300], DES = [1300, 900], FARM = [-1300, 800];
+const terrain = createTerrain({ renderer, scene, camera, sky, preset: 'temperate', size: 6000, seed: Number(q.get('seed') || 3), water: false, erosion: { resolution: 512 },
+  regions: q.has('noreg') ? [] : [{ preset: 'alpine', at: ALP, radius: 800 }, { preset: 'desert', at: DES, radius: 700 }, { preset: 'farmland', at: FARM, radius: 600 }] });   // ?noreg: the plain world, to compare
+const heightAt = (x, z) => terrain.heightAt(x, z);
+const ocean = createOcean({ renderer, scene, sky, terrain, preset: 'calm' });
+const foliage = createFoliage({ renderer, scene, heightAt, biomeAt: (x, z) => terrain.biomeAt(x, z), seed: 3, waterLevel: 0 });
+const views = {
+  high: [[0, 5200, 4200], [0, 0, -300]],
+  alpine: [[ALP[0] + 900, 0, ALP[1] + 1100], [ALP[0], 250, ALP[1]]],
+  desert: [[DES[0] - 500, 0, DES[1] - 400], [DES[0] + 200, 40, DES[1] + 200]],
+  border: [[(DES[0] + ALP[0]) / 2 - 300, 0, (DES[1] + ALP[1]) / 2 + 200], [DES[0], 60, DES[1]]],
+};
+const [p, t] = views[q.get('cam') || 'high'];
+camera.position.set(p[0], p[1] || heightAt(p[0], p[2]) + 6, p[2]); camera.lookAt(t[0], t[1], t[2]);
+window.world = { regions: (terrain.heightfield.regions || []).map((r) => r.preset), biomes: Object.fromEntries(Object.entries({ ALP, DES, FARM }).map(([k, c]) => [k, terrain.biomeAt(c[0], c[1])])) };
+terrain.forceView(camera);
+let last = performance.now(); window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(); const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  sky.update(dt, camera); terrain.update(dt, camera); ocean.update(dt, camera); foliage.update(dt, camera);
+  renderer.render(scene, camera); window.__frames++;
+});
+</script></body></html>

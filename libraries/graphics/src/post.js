@@ -24,7 +24,7 @@
  * steering; or fix it: 'high' | 'medium' | 'low'), targetFps (50), autoResize (true: follows the window), exposure (the renderer's toneMappingExposure, applied on
  * top of the adaptation), onQualityChange (fn(tier)).
  * Effect options (each preset sets them; pass any to override, false turns one off):
- *   toneMapping ('aces' | 'agx' | 'neutral'), ao (strength 0..1), aoRadius (world units, 2), bloom ({ strength, radius, threshold }: brightness after exposure, 1 = white; open sky needs 5x that, so only the sun glows there),
+ *   toneMapping ('aces' | 'agx' | 'neutral'), ao (strength 0..1), aoRadius (world units, 0.7: a contact's shade; a person in front of a far floor must not darken it), bloom ({ strength, radius, threshold }: brightness after exposure, 1 = white; open sky needs 5x that, so only the sun glows there),
  *   autoExposure (true in every preset, or { key: 0.18, min: 0.4, max: 2.2, strength: 0.7 (1 = full adaptation; less keeps night darker than day), speedUp: 2.2,
  *   speedDown: 0.9 (per second: into light fast, into dark slowly) }), godRays (strength, 0 = off),
  *   dof (false; 'auto' (cinematic): on when a focus is given; true; or { focus (metres, overrides the focus option), range: 3 (blur grows over focus x range beyond
@@ -35,6 +35,10 @@
  * Returned: { composer, render(dt), setSize(w, h), setPreset(name, overrides?), set(opts), setQuality(tier), setFocus(f), resetExposure() (snap after a cut),
  *   quality (the tier in use), adaptation (1x1 target, adapted log luminance), depthTexture (view distance of the opaque scene, one frame old, for soft particles:
  *   pass it to createParticles), dispose() }.
+ *
+ * API: createPost({ renderer, scene, camera (required), preset: 'cinematic' | 'clean' | 'stylised' | 'performance' | 'photoreal', sky, focus, dof: false (keep off in play) }) ->
+ *   { composer, render(dt) (instead of renderer.render), setSize(w, h), setPreset(name, overrides), set(opts), setQuality(tier), setFocus(f), resetExposure(),
+ *   depthTexture (give it to createParticles), dispose() } (createShell makes one: shell.post)
  */
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -74,6 +78,20 @@ const TONE = { aces: THREE.ACESFilmicToneMapping, agx: THREE.AgXToneMapping, neu
 
 const QUAD_VERT = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }';
 const COPY_FRAG = 'uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ gl_FragColor = texture2D(tDiffuse, vUv); }';
+// the scene as it enters the chain: a pixel that is no number (a broken material, a point of a mesh without a normal) takes the colour beside it. Every blur after this one would
+// spread it: sun shafts drew it out into a black bar across the picture (Monkey King leg 6, 2026-12-14)
+const SCENE_FRAG = /* glsl */`
+uniform sampler2D tDiffuse; varying vec2 vUv;
+bool bad(vec4 c){ return any(isnan(c)) || any(isinf(c)); }
+void main(){
+  vec4 c = texture2D(tDiffuse, vUv);
+  if (bad(c)) {
+    vec2 px = 1.0 / vec2(textureSize(tDiffuse, 0)); vec4 sum = vec4(0.0); float n = 0.0;
+    for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) { vec4 q = texture2D(tDiffuse, vUv + vec2(float(x), float(y)) * px); if (!bad(q)) { sum += q; n += 1.0; } }
+    c = n > 0.0 ? sum / n : vec4(0.0, 0.0, 0.0, 1.0);
+  }
+  gl_FragColor = c;
+}`;
 const LINEAR_DEPTH_FRAG = /* glsl */`
 #include <packing>
 uniform sampler2D tDepth; uniform float cameraNear, cameraFar; varying vec2 vUv;
@@ -85,7 +103,7 @@ class ScenePass extends Pass {
     super();
     this.scene = scene; this.camera = camera; this.needsSwap = true;
     this.rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthTexture: new THREE.DepthTexture(1, 1, THREE.FloatType) });
-    this.copy = new FullScreenQuad(new THREE.ShaderMaterial({ uniforms: { tDiffuse: { value: this.rt.texture } }, vertexShader: QUAD_VERT, fragmentShader: COPY_FRAG, depthTest: false, depthWrite: false }));
+    this.copy = new FullScreenQuad(new THREE.ShaderMaterial({ uniforms: { tDiffuse: { value: this.rt.texture } }, vertexShader: QUAD_VERT, fragmentShader: SCENE_FRAG, depthTest: false, depthWrite: false }));
     this.wantDepthCopy = false; this.depthCopy = null; this.lin = null;
   }
   get depthTexture() { return this.rt.depthTexture; }
@@ -203,7 +221,7 @@ class GodRaysPass extends Pass {
 // multiplied by key / adapted luminance (partly: night stays darker than day), all on the GPU (no read back, no stall)
 const LUM_FRAG = /* glsl */`
 uniform sampler2D tDiffuse; uniform vec2 uTexel; varying vec2 vUv;
-float ll(vec2 uv){ return log(max(dot(texture2D(tDiffuse, uv).rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4)); }
+float ll(vec2 uv){ float y = dot(texture2D(tDiffuse, uv).rgb, vec3(0.2126, 0.7152, 0.0722)); if (isnan(y) || isinf(y)) y = 1e-4; return log(clamp(y, 1e-4, 6e4)); } // a NaN / inf pixel from any material must not poison the frame's exposure
 void main(){
   float l = 0.25 * (ll(vUv + vec2(-0.25, -0.25) * uTexel) + ll(vUv + vec2(0.25, -0.25) * uTexel) + ll(vUv + vec2(-0.25, 0.25) * uTexel) + ll(vUv + vec2(0.25, 0.25) * uTexel));
   float w = 1.0 - 0.65 * smoothstep(0.15, 0.6, length((vUv - 0.5) * vec2(1.4, 1.0)));
@@ -287,7 +305,7 @@ void main(){
   vec4 world = uInvVP * clip; world /= max(abs(world.w), 1e-5) * sign(world.w + 1e-9);
   vec4 prev = uPrevVP * world;
   vec2 prevUv = (prev.xy / max(abs(prev.w), 1e-5)) * 0.5 + 0.5;
-  vec2 vel = (vUv - prevUv) * uStrength;
+  vec2 vel = vUv - prevUv; vel *= uStrength * (1.0 - smoothstep(0.18, 0.3, length(vel)));      // (a third of the picture within one frame is a cut to another view, and a cut has no blur)
   float mag = length(vel);
   if (mag < 0.0005) { gl_FragColor = c0; return; }
   vel *= min(mag, 0.032) / mag;
@@ -335,7 +353,10 @@ export function createPost(opts = {}) {
   const userFx = {}; // effect options the caller set: they win over any preset
   for (const k of ['toneMapping', 'ao', 'aoRadius', 'bloom', 'godRays', 'dof', 'motionBlur', 'autoExposure', 'grade', 'vignette', 'grain', 'chromaticAberration', 'aa']) if (k in opts) userFx[k] = opts[k];
   const fx = {};
-  let W = 1, H = 1, tierName = o.quality === 'auto' ? 'high' : o.quality, tier = TIERS[tierName];
+  // quality: 'auto' | 'high' | 'medium' | 'low', or a settings.js createQuality object (its tier, any of ultra..low, maps onto these three; it steers the knobs)
+  const tierOf = (q) => { const t = q && typeof q === 'object' ? q.tier : q; return TIERS[t] ? t : t === 'ultra' || t === 'auto' || t == null ? 'high' : t === 'potato' || t === 'minimal' ? 'low' : 'medium'; };
+  if (o.quality && typeof o.quality === 'object') o.quality = 'auto';
+  let W = 1, H = 1, tierName = tierOf(o.quality), tier = TIERS[tierName];
   const sunDir = o.sky ? o.sky.sunDirection : (o.sunDirection || new THREE.Vector3(0.4, 0.5, 0.3).normalize());
 
   const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
@@ -348,6 +369,7 @@ export function createPost(opts = {}) {
 uniform sampler2D tDiffuse, tSceneDepth; uniform float luminosityThreshold; varying vec2 vUv;
 void main(){
   vec3 c = texture2D(tDiffuse, vUv).rgb;
+  if (any(isnan(c)) || any(isinf(c))) c = vec3(0.0);           // one NaN / inf pixel (a broken material) would otherwise spread through the blur and black the whole frame
   float sky = step(0.999999, texture2D(tSceneDepth, vUv).x);   // the open sky is a huge soft light: only the sun itself glows there, or the frame turns to haze
   float l = max(c.r, max(c.g, c.b)), t = luminosityThreshold * (1.0 + 4.0 * sky), k = t * 0.5;
   float s = clamp(l - t + k, 0.0, 2.0 * k); s = s * s / (4.0 * k + 1e-4);
@@ -419,7 +441,7 @@ void main(){
     const aoOn = !!fx.ao && tier.ao * kn.ao > 0;
     if (aoOn && !ao) ao = makeAO();
     if (ao) {
-      if (ao.isGT) { ao.blendIntensity = Math.min(1, +fx.ao); ao.updateGtaoMaterial({ radius: fx.aoRadius ?? 2, distanceExponent: 1, thickness: 1.5, scale: 1, samples: kn.ao < 1 ? 8 : tier.aoSamples, distanceFallOff: 1 }); }
+      if (ao.isGT) { ao.blendIntensity = Math.min(1, +fx.ao); ao.updateGtaoMaterial({ radius: fx.aoRadius ?? 0.7, distanceExponent: 1, thickness: 0.6, scale: 1, samples: kn.ao < 1 ? 8 : tier.aoSamples, distanceFallOff: 1 }); }
       else ao.params.saoIntensity = 0.012 * fx.ao;
     }
     const b = fx.bloom || {};
@@ -515,7 +537,7 @@ void main(){
       for (const [k, v] of Object.entries(changes)) fx[k] = v && typeof v === 'object' && !Array.isArray(v) && fx[k] && typeof fx[k] === 'object' ? { ...fx[k], ...v } : v;
       applyFx(); return api;
     },
-    setQuality(q) { o.quality = q; tierName = q === 'auto' ? 'high' : q; applyFx(); return api; },
+    setQuality(q) { o.quality = q && typeof q === 'object' ? 'auto' : q; tierName = tierOf(q); applyFx(); return api; },
     /** Focus the depth of field: a distance, a camera rig with focusDistance, an object (the player) or a function; null stops ('auto' dof turns off). */
     setFocus(f) { focusSrc = f ?? null; applyFx(); return api; },
     /** Snap the eye adaptation to the current picture (after a cut or a teleport) instead of easing into it. */

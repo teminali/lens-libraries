@@ -4,7 +4,7 @@
  * createSettings gives a full options screen (tabs Controls / Video / Audio / Accessibility: mouse sensitivity, invert Y, rumble, key remapping, quality tier,
  * resolution scale, field of view, shadows, post effects, stats overlay, master / music / sfx volume, reduced motion, colour-blind palette, subtitles), saved
  * through game.js createSave, emitting change events, and wiring itself to what you pass (camera FOV, a createQuality, lens audio, game.js input bindings).
- * createQuality is the quality manager: it measures frame time and, when the game runs slow, steps the parts' knobs down one at a time (cheapest loss first), then
+ * createQuality is the quality manager: it measures frame time and, when the game runs slow, steps the parts' knobs down (cheapest loss first; one at a time just under the target, two or three at once and sooner far below it), then
  * steps them back when there is room, with hysteresis so it never flickers. Only when every knob is spent does it drop the whole tier.
  *
  *   import { createSettings, createQuality, createStats } from 'lens-graphics/settings.js';
@@ -157,11 +157,15 @@ export function createQuality(opts = {}) {
     if (!q.auto) return;
     if (quiet > 0) { quiet -= dt; return; }
     const target = o.target;
-    if (ema < target * o.slack) { slow += dt; fast = 0; } else if (ema >= target * 0.97) { fast += dt; slow = 0; } else { slow = Math.max(0, slow - dt); fast = 0; }
+    // the pace follows the shortfall: `far` is how many times too slow the frames are (1 just under the target). Slowness builds that much faster, and a page far
+    // below its target sheds 2 or 3 knobs a step (alpine leg 15: at 20 of 60 fps, one knob every 2.5 s left the first 15 s of the run at 20 fps)
+    const far = Math.min(3, (target * o.slack) / Math.max(ema, 1));
+    if (ema < target * o.slack) { slow += dt * far; fast = 0; } else if (ema >= target * 0.97) { fast += dt; slow = 0; } else { slow = Math.max(0, slow - dt); fast = 0; }
     const depth = stack.length;
     if (slow > o.downAfter) {
       // knobs first (one small step, a short settle), the whole tier only when every knob is spent
-      if (stepDown()) { fails[depth] = (fails[depth] || 0) + 1; quiet = o.settle; slow = fast = 0; }
+      let took = 0; while (took < (far >= 2 ? 3 : far >= 1.4 ? 2 : 1) && stepDown()) took++;
+      if (took) { fails[depth] = (fails[depth] || 0) + 1; quiet = o.settle; slow = fast = 0; }
       else if (level > lo) { fails['t' + level] = (fails['t' + level] || 0) + 1; go(level - 1, 'slow'); }
     } else if (fast > Math.min(120, o.upAfter * 2 ** (fails[depth - 1] || 0)) && depth) { stepUp(); quiet = o.settle; slow = fast = 0; }
     else if (!depth && level < hi && fast > Math.min(120, o.upAfter * 2 ** (fails['t' + (level + 1)] || 0))) go(level + 1, 'room');

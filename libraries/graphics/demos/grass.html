@@ -1,0 +1,115 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics grass</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#s{position:fixed;left:8px;top:6px;color:#fff;font:12px monospace;opacity:.75;text-shadow:0 1px 2px #000}</style>
+<script>
+// import map: three 0.170.0 from jsdelivr (?three=0.186.1 checks the version Lens pages use)
+const tv = new URLSearchParams(location.search).get('three') || '0.170.0';
+const im = document.createElement('script'); im.type = 'importmap';
+im.textContent = JSON.stringify({ imports: { three: `https://cdn.jsdelivr.net/npm/three@${tv}/build/three.module.js`, 'three/addons/': `https://cdn.jsdelivr.net/npm/three@${tv}/examples/jsm/`, 'lens-graphics/': '../src/' } });
+document.currentScript.after(im);
+</script>
+</head><body><div id="s"></div><script type="module">
+// Field mode (default): lens terrain hills + sky + grass, one kind.
+//   ?kind=meadow|lawn|tall|savanna|alpine|dune|wheat|reeds|snow   ?t= hour (10)   ?view=eye|low|high|flight|trail   ?eh= eye height (m)   ?yaw= degrees from the sun
+//   (110; 180 = looking into the sun)   ?walk=1 a figure walks through the grass (a trample trail behind it)   ?wind= strength (1)   ?seed=   ?pitch= degrees   ?flowers= per m2
+// Island mode (?scene=island): the whole stack: sky, eroded island terrain, foliage, a villa (grass kept out of its footprint), an HD character walking
+//   through the meadow (it parts the grass by itself), post.js 'photoreal' and a settings.js createQuality governor.   ?view=hero|behind|high   ?t=   ?aerial=0
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+import { createGrass } from 'lens-graphics/grass.js';
+const q = new URLSearchParams(location.search), num = (k, d) => (q.has(k) ? Number(q.get(k)) : d);
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 9000);
+const stat = document.getElementById('s'); window.__frames = 0;
+const island = q.get('scene') === 'island';
+const skyOpts = q.get('aerial') === '0' ? { aerial: false } : {};
+
+let tick;   // per-frame work of the mode
+if (!island) {
+  const kind = q.get('kind') || 'meadow', view = q.get('view') || 'eye', walk = q.get('walk') === '1' || view === 'trail';
+  // the ground: lens terrain (gentle hills), tinted to the biome the grass grows in
+  const GROUND = { savanna: { grass: 0x857240, dryGrass: 0x9a8550, forest: 0x6a5e34 }, wheat: { grass: 0x7d6c34, dryGrass: 0x8f7a40, forest: 0x5f5a2c }, dune: { grass: 0xc4b088, dryGrass: 0xcab894, forest: 0xb4a27a },
+    snow: { grass: 0xe6eaf0, dryGrass: 0xdde2e8, forest: 0xcfd5dc }, alpine: { grass: 0x55703a, forest: 0x46602e }, lawn: { grass: 0x3d6a1f, dryGrass: 0x4d6e26 } };
+  const sky = createSky({ renderer, scene, time: num('t', 10), clouds: 0.35, shadowSize: 70, ...skyOpts });
+  // ?ground=simple: demos/hills.js rolling hills (a plain heightAt ground, light to render) instead of lens terrain
+  const terrain = q.get('ground') === 'simple' ? await (async () => { const H = await import('./hills.js'); H.createHills({ scene, size: 900, segments: 300, water: false });
+      return { heightAt: H.heightAt, slopeAt: (x, z) => Math.hypot(H.heightAt(x + 0.5, z) - H.heightAt(x - 0.5, z), H.heightAt(x, z + 0.5) - H.heightAt(x, z - 0.5)) * 0.5, biomeAt: () => 'grass', seaLevel: -100, update() {} }; })()
+    : createTerrain({ renderer, scene, camera, preset: 'hills', size: 2000, seed: num('seed', 3), sky, colors: GROUND[kind] });
+  // stand in a meadow: the flattest grassy spot near the middle
+  let best = null;
+  for (let i = 0; i < 900; i++) { const a = i * 2.39996, r = 8 * Math.sqrt(i), x = Math.cos(a) * r, z = Math.sin(a) * r, h = terrain.heightAt(x, z);
+    const bm = terrain.biomeAt(x, z); if (h < terrain.seaLevel + 4 || (bm !== 'grass' && bm !== 'forest')) continue;   // grass grows in both (forest at 0.6)
+    let s = 0; for (let k = 0; k < 8; k++) { const b = k * 0.785; s += terrain.slopeAt(x + Math.cos(b) * 25, z + Math.sin(b) * 25); }
+    s += terrain.slopeAt(x, z) * 4 + r * 0.0004 + (bm === 'grass' ? 0 : 0.15); if (!best || s < best.s) best = { x, z, s }; }
+  best = best || { x: 0, z: 0 };
+  const extra = kind === 'reeds' ? { band: [-Infinity, Infinity] } : kind === 'dune' ? { biomes: { grass: 1, forest: 0.5 } } : {};
+  if (q.has('flowers')) extra.flowers = num('flowers', 0.35);
+  const grass = createGrass({ renderer, scene, ...(q.get('ground') === 'simple' ? { heightAt: terrain.heightAt } : { terrain }), kind, seed: num('seed', 3), wind: { x: 1, z: 0.35, strength: num('wind', 1) }, ...extra });
+  window.grass = grass; window.__terrain = terrain; window.__camera = camera;
+  // the camera: eye height above the ground, turned `yaw` degrees from the sun (180 = looking into it, back-lit)
+  const sunAz = Math.atan2(sky.sunDirection.z, sky.sunDirection.x), yaw = sunAz + THREE.MathUtils.degToRad(num('yaw', 110));
+  const V = { eye: [1.7, -6], low: [0.45, -2], high: [28, -32], flight: [70, -22], trail: [3.2, -32] }[view] || [1.7, -6];
+  const eh = num('eh', V[0]), pitch = THREE.MathUtils.degToRad(num('pitch', V[1]));
+  const back = view === 'trail' ? 6 : 0, ex = best.x - Math.cos(yaw) * back, ez = best.z - Math.sin(yaw) * back;
+  camera.position.set(ex, terrain.heightAt(ex, ez) + eh, ez);
+  camera.lookAt(ex + Math.cos(yaw) * Math.cos(pitch), camera.position.y + Math.sin(pitch), ez + Math.sin(yaw) * Math.cos(pitch));
+  camera.updateMatrixWorld();
+  // a walker: a simple figure that tramples a path on an S-curve in front of the camera
+  const fig = new THREE.Group(); const skin = new THREE.MeshStandardMaterial({ color: 0x8a5a3c, roughness: 0.7 }), cloth = new THREE.MeshStandardMaterial({ color: 0x2f4f7a, roughness: 0.85 });
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.9, 6, 12), cloth); body.position.y = 0.85; const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 16, 12), skin); head.position.y = 1.6;
+  fig.add(body, head); fig.traverse((m) => { m.castShadow = true; }); fig.visible = walk; scene.add(fig);
+  const fwd = new THREE.Vector2(Math.cos(yaw), Math.sin(yaw)), side = new THREE.Vector2(-fwd.y, fwd.x);
+  const pathAt = (s) => { const along = 3 + s * 1.3, off = Math.sin(s * 0.55) * 2.2 - 1.2; const x = ex + fwd.x * along + side.x * off, z = ez + fwd.y * along + side.y * off; return [x, terrain.heightAt(x, z), z]; };
+  if (walk) grass.addTrampler(fig, 0.5);
+  let walkT = 0; const walkTo = (t) => { const [x, y, z] = pathAt(t); fig.position.set(x, y, z); const [nx, , nz] = pathAt(t + 0.05); fig.rotation.y = Math.atan2(nx - x, nz - z); };
+  sky.update(0, camera); terrain.update(0, camera);
+  // pre-roll: the wind settles, and the walker has already walked a while (its trail recovering behind it)
+  for (let i = 0; i < (walk ? 150 : 30); i++) { if (walk) { walkT = i / 30; walkTo(walkT); fig.updateMatrixWorld(); } grass.update(1 / 30, camera); }
+  renderer.toneMappingExposure = 0.62 + 0.45 * (1 - THREE.MathUtils.smoothstep(sky.sunDirection.y, 0.05, 0.5)) + (sky.isNight() ? 0.5 : 0);
+  tick = (dt) => { if (walk && q.get('move') === '1') { walkT += dt; walkTo(walkT); } sky.update(dt, camera); terrain.update(dt, camera); grass.update(dt, camera); renderer.render(scene, camera); return `${kind}  `; };
+} else {
+  const [{ createFoliage }, { createCharacter }, { createPost }, { createQuality }] = await Promise.all([import('lens-graphics/foliage.js'), import('lens-graphics/character.js'), import('lens-graphics/post.js'), import('lens-graphics/settings.js')]);
+  const quality = createQuality({ renderer, target: 60, setPixelRatio: false });
+  const sky = createSky({ renderer, scene, time: num('t', 10.5), clouds: 0.35, ...skyOpts });
+  const terrain = createTerrain({ renderer, scene, camera, preset: 'island', size: 2400, seed: num('seed', 7), sky });
+  // a meadow to stand in: a gentle grassy spot
+  const p = terrain.randomPoint({ biome: 'grass', maxSlope: 0.1, near: [0, 0], radius: 900 }) || terrain.randomPoint({ biome: 'grass', maxSlope: 0.2 }) || new THREE.Vector3();
+  const heightAt = terrain.heightAt;
+  // a villa on a levelled pad; the grass is kept out of its footprint (house.bounds), and out of a path to its door
+  const hx = p.x + 14, hz = p.z - 10; let house = null;
+  try { const { createBuilding } = await import('lens-graphics/building.js'); terrain.flatten(hx, hz, 26, 20, 0, 6); house = createBuilding({ renderer, scene, sky, heightAt, kind: 'villa', position: [hx, 0, hz], rotation: 0 }); }
+  catch (e) { console.warn('demo: building.js unavailable, a box stands in', e.message); const b = new THREE.Mesh(new THREE.BoxGeometry(12, 6, 9), new THREE.MeshStandardMaterial({ color: 0xbbb5a8 })); b.position.set(hx, heightAt(hx, hz) + 3, hz); b.castShadow = b.receiveShadow = true; scene.add(b); house = b; }
+  const foliage = createFoliage({ renderer, scene, heightAt, biomeAt: terrain.biomeAt, waterLevel: terrain.seaLevel, density: 0.7, viewDistance: 500 });
+  const grass = createGrass({ renderer, scene, terrain, exclude: [house, { path: [[p.x + 2, p.z + 1], [hx - 4, hz + 6]], width: 1.4 }] });   // characters part it by themselves
+  window.grass = grass; window.__terrain = terrain; window.__camera = camera;
+  // the hero walks through the meadow (driven from code), the camera watches from the side
+  const yaw = Math.atan2(sky.sunDirection.z, sky.sunDirection.x) + THREE.MathUtils.degToRad(num('yaw', 115));
+  const hero = createCharacter({ scene, heightAt, position: [p.x - Math.cos(yaw) * 6, 0, p.z - Math.sin(yaw) * 6], heading: Math.atan2(Math.cos(yaw), Math.sin(yaw)) });
+  const walkCam = new THREE.PerspectiveCamera(); hero.input.set({ forward: 1 });
+  const post = createPost({ renderer, scene, camera, sky, preset: 'photoreal', quality: 'high' });
+  const view = q.get('view') || 'hero';
+  const place = () => { const h = hero.position; const f = new THREE.Vector3(Math.cos(yaw), 0, Math.sin(yaw)), s = new THREE.Vector3(-f.z, 0, f.x);
+    walkCam.position.copy(h).addScaledVector(f, -3); walkCam.position.y += 1.6; walkCam.lookAt(h.x + f.x * 10, h.y + 1.2, h.z + f.z * 10); walkCam.updateMatrixWorld();
+    if (view === 'behind') { camera.position.copy(h).addScaledVector(f, -4.2).addScaledVector(s, 0.8); camera.position.y = heightAt(camera.position.x, camera.position.z) + 2.0; camera.lookAt(h.x + f.x * 6, h.y + 1.0, h.z + f.z * 6); }
+    else if (view === 'high') { camera.position.copy(h).addScaledVector(f, -18).addScaledVector(s, 10); camera.position.y = heightAt(camera.position.x, camera.position.z) + 22; camera.lookAt(h.x + f.x * 6, h.y, h.z + f.z * 6); }
+    else { camera.position.copy(h).addScaledVector(f, 4.5).addScaledVector(s, 3.2); camera.position.y = heightAt(camera.position.x, camera.position.z) + 1.65; camera.lookAt(h.x - f.x * 1.5, h.y + 0.9, h.z - f.z * 1.5); }
+    camera.updateMatrixWorld(); };
+  place(); sky.update(0, camera); terrain.update(0, camera); foliage.update(0, camera);
+  await Promise.race([hero.ready, new Promise((r) => setTimeout(r, 8000))]).catch(() => {});
+  for (let i = 0; i < 120; i++) { hero.update(1 / 30, walkCam); place(); grass.update(1 / 30, camera); }   // it has walked 4 s: a parted trail behind it
+  hero.input.set({ forward: 0 });
+  tick = (dt) => { quality.update(); hero.update(dt, walkCam); place(); sky.update(dt, camera); terrain.update(dt, camera); foliage.update(dt, camera); grass.update(dt, camera); house?.update?.(dt, camera); post.render(dt); return `island ${quality.tier}  `; };
+}
+
+let last = performance.now(), acc = 0, cnt = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
+  const label = tick(dt); window.__frames++;
+  acc += dt; cnt++;
+  if (cnt >= 20 || window.__frames < 4) { const s = window.grass.stats(), fps = cnt / Math.max(acc, 1e-3); window.__fps = fps; acc = 0; cnt = 0;
+    stat.textContent = `${label}${(s.blades / 1000).toFixed(0)}k blades + ${s.flowers} flowers in view  ${s.draws} grass draws  ${renderer.info.render.calls} calls  ${(renderer.info.render.triangles / 1e6).toFixed(2)}M tris  ${fps.toFixed(1)} fps`; }
+  if (window.__frames === 60) console.log('grass demo fps', window.__fps.toFixed(1));
+});
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+</script></body></html>

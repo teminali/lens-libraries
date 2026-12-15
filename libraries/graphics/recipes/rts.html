@@ -1,0 +1,764 @@
+<!doctype html>
+<!-- A real-time strategy game: an angled top-down camera over a valley, two rival keeps, workers who mine gold and fell timber, a barracks to build and soldiers and archers to train, an enemy AI that grows its army and attacks in waves, drag-box selection, right-click move / attack / gather with nav.js pathing and formations, a minimap, fog of war and health bars.
+     Keys: left-drag selects (click picks one, Shift adds), right-click moves / attacks / gathers / builds, double-click selects every unit of that type on screen; WASD / arrows / screen edges pan, wheel zooms, middle-drag turns the camera;
+     Q W E on the command card (Worker at the keep, Barracks with workers, Soldier / Archer at the barracks), H selects the keep, Space centres on the selection, S stops, Esc pauses. ?play=1 starts in the game; ?t=200 plays 200 s on autopilot first (shots, tests).
+     How to adapt: TYPES (unit stats and looks), BUILDINGS (costs, footprints, what they train), GOLD / WOOD (resource sites), the AI block (income, wave times and sizes), heightAt (the valley).
+     Wiring order that matters: sky, terrain, foliage, then the nav grid (forests and mines block it, buildings block their footprints when placed), then units (createAgents steers them along findPath paths);
+     every tick: orders -> crowd.step -> combat -> AI -> fog of war; every frame: camera -> figures -> fog texture -> minimap -> post.render -> overlay (health bars, selection box). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ironvale</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0906; }
+  canvas { display: block; }
+  #overlay { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
+  .rts-res { display: flex; gap: 8px; pointer-events: auto; }
+  .rts-res div { display: flex; align-items: center; gap: 8px; padding: 7px 13px 7px 9px; font: 700 17px var(--u-font); font-variant-numeric: tabular-nums; }
+  .rts-res i { width: 18px; height: 18px; border-radius: 50%; display: inline-block; box-shadow: inset 0 -3px 5px #0006, 0 0 0 1px #0008; }
+  .rts-res small { font-size: 11px; opacity: .7; letter-spacing: .08em; text-transform: uppercase; }
+  .rts-top { padding: 7px 18px; text-align: center; font: 700 15px var(--u-font); letter-spacing: .04em; }
+  .rts-top small { display: block; font-size: 11px; opacity: .75; letter-spacing: .14em; text-transform: uppercase; }
+  .rts-card { display: flex; gap: 10px; align-items: stretch; padding: 10px; min-width: 520px; min-height: 92px; pointer-events: auto; }
+  .rts-sel { flex: 1; display: flex; flex-direction: column; gap: 5px; min-width: 200px; }
+  .rts-sel b { font: 700 17px var(--u-display); color: var(--u-title); }
+  .rts-sel .hp { height: 7px; border-radius: 4px; background: var(--u-trough); overflow: hidden; } .rts-sel .hp i { display: block; height: 100%; background: var(--u-good); }
+  .rts-sel .row { display: flex; gap: 6px; flex-wrap: wrap; font: 600 13px var(--u-font); color: var(--u-muted); }
+  .rts-sel .chip { padding: 2px 8px; border-radius: 99px; border: 1px solid var(--u-line); }
+  .rts-q { display: flex; gap: 4px; margin-top: 2px; } .rts-q span { width: 26px; height: 26px; border-radius: 4px; border: 1px solid var(--u-line); position: relative; overflow: hidden; font: 700 11px var(--u-font); display: grid; place-items: center; }
+  .rts-q span i { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--u-accent); }
+  .rts-cmds { display: grid; grid-template-columns: repeat(3, 78px); gap: 6px; }
+  .rts-cmds button { position: relative; height: 72px; border-radius: var(--u-radius); border: 1px solid var(--u-line); background: rgba(255,255,255,.04); color: var(--u-fg); font: 700 13px var(--u-font); cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
+  .rts-cmds button:hover:not(:disabled) { border-color: var(--u-accent); background: rgba(255,255,255,.09); }
+  .rts-cmds button:disabled { opacity: .38; cursor: default; }
+  .rts-cmds button kbd { position: absolute; top: 4px; left: 6px; font: 700 10px var(--u-font); opacity: .7; }
+  .rts-cmds button small { font: 600 10px var(--u-font); color: var(--u-muted); }
+  .rts-cmds svg { width: 24px; height: 24px; }
+  .rts-end { position: fixed; inset: 0; display: none; place-items: center; background: var(--u-scrim); pointer-events: auto; z-index: 60; }
+  .rts-end .lgu-panel { padding: 34px 44px; border-radius: var(--u-radius); text-align: center; min-width: 360px; }
+  .rts-end .lgu-btn { justify-content: center; margin-top: 10px; }
+  .rts-mm { position: relative; } .rts-mm canvas.fow { position: absolute; left: 0; top: 0; cursor: crosshair; pointer-events: auto; border-radius: 14px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+  "lens-graphics/": "../src/"
+} }
+</script>
+</head>
+<body>
+<canvas id="overlay"></canvas>
+<script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+import { createFoliage } from 'lens-graphics/foliage.js';
+import { createKit } from 'lens-graphics/kit.js';
+import { createBuilding } from 'lens-graphics/building.js';
+import { createFigure } from 'lens-graphics/figure.js';
+import { createNavGrid, createAgents } from 'lens-graphics/nav.js';
+import { createMinimap } from 'lens-graphics/minimap.js';
+import { createParticles } from 'lens-graphics/particles.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createJuice } from 'lens-graphics/juice.js';
+import { createSfx } from 'lens-graphics/sfx.js';
+import { createAudio } from 'lens-graphics/audio.js';
+import { createGameUI } from 'lens-graphics/ui.js';
+import { createQuality } from 'lens-graphics/settings.js';
+import { createRng } from 'lens-graphics/game.js';
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+
+const q = new URLSearchParams(location.search), SIM = +q.get('t') || 0, AUTO = q.has('auto') || SIM > 0;
+const seed = testSeed(21), rng = createRng(seed);
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; // three r186 removed PCFSoftShadowMap (it falls back with a warning)
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 1, 6000);
+const quality = createQuality({ renderer, target: 60, setPixelRatio: false });
+await new Promise((r) => setTimeout(r, 0)); // let the page finish loading before the heavy build (terrain, forests, figures)
+
+// ---------------------------------------------------------------------------------------------------- 1. the valley
+const HALF = 88, EDGE = 83;                               // nav grid half-size; units stay inside |x|,|z| < EDGE; mountains rise beyond HALF
+const PB = { x: -54, z: 50 }, EB = { x: 54, z: -50 };     // player keep (south-west), enemy keep (north-east)
+const GOLD = [{ x: -34, z: 66 }, { x: 34, z: -66 }, { x: -6, z: 4 }, { x: 40, z: 38 }, { x: -40, z: -38 }];
+const WOOD = [{ x: -72, z: 24, r: 9 }, { x: -24, z: 74, r: 7 }, { x: 72, z: -24, r: 9 }, { x: 24, z: -74, r: 7 }, { x: 22, z: 14, r: 7 }, { x: -22, z: -14, r: 7 }, { x: 62, z: 62, r: 10 }, { x: -62, z: -62, r: 10 }];
+const pads = [PB, EB];
+function heightAt(x, z) {
+  let h = 8 + 1.7 * Math.sin(x * 0.043 + 1) * Math.cos(z * 0.051) + 0.8 * Math.sin(x * 0.11 + z * 0.07) + 0.35 * Math.sin(x * 0.23 - z * 0.19);
+  for (const p of pads) { const d = Math.hypot(x - p.x, z - p.z); h += (8.6 - h) * Math.max(0, Math.min(1, (26 - d) / 10)); } // flat ground for the bases
+  const rim = Math.max(Math.abs(x), Math.abs(z)) - HALF;
+  if (rim > 0) h += rim * rim * 0.035 + rim * (0.6 + 0.5 * Math.sin(x * 0.05) * Math.cos(z * 0.06));
+  return h;
+}
+const focusObj = new THREE.Object3D(); scene.add(focusObj); // the camera's look point: the sun's shadow box follows it
+const sky = createSky({ renderer, scene, time: 15.6, clouds: 0.28, shadowSize: 150, fogDensity: 0.0016, shadowTarget: focusObj });
+sky.update(0, camera);
+const terrain = createTerrain({ renderer, scene, camera, height: heightAt, size: 420, water: false, seed, minChunkSize: 16,
+  colors: { grass: 0x587d2a, forest: 0x48692b, dryGrass: 0x6a7a36 } }); // close greens: the biome edges on this flat valley floor stay soft
+const inWood = (x, z, pad = 0) => WOOD.some((w) => Math.hypot(x - w.x, z - w.z) < w.r + pad);
+const nearGold = (x, z, r) => GOLD.some((g) => Math.hypot(x - g.x, z - g.z) < r);
+const nearBase = (x, z, r) => pads.some((p) => Math.hypot(x - p.x, z - p.z) < r);
+const outside = (x, z) => Math.max(Math.abs(x), Math.abs(z)) > HALF - 2;
+const foliage = createFoliage({ renderer, scene, heightAt, seed, area: 360, viewDistance: 320, rules: [
+  { species: 'pine', density: 9, scale: [0.36, 0.52], where: (x, z) => inWood(x, z, -1) || outside(x, z) },
+  { species: 'spruce', density: 5, scale: [0.34, 0.5], where: (x, z) => inWood(x, z, -1.5) || outside(x, z) },
+  { species: 'oak', density: 0.18, scale: [0.38, 0.55], where: (x, z) => !inWood(x, z, 3) && !nearBase(x, z, 30) && !nearGold(x, z, 8) && !outside(x, z) },
+  { species: 'shrub', density: 1.2, where: (x, z) => inWood(x, z, 3) && !inWood(x, z, -0.5) },
+  { species: 'grass', density: 26, clump: 0.6, where: (x, z) => !nearBase(x, z, 17) && !nearGold(x, z, 4) },
+  { species: 'flowers', density: 1.5, clump: 0.8, where: (x, z) => !nearBase(x, z, 20) && !inWood(x, z) },
+  { species: 'fern', density: 3, where: (x, z) => inWood(x, z, 2) },
+  { species: 'rock', density: 0.12, where: (x, z) => !nearBase(x, z, 24) && !inWood(x, z, 2) && !nearGold(x, z, 6) },
+] });
+const kit = createKit({ renderer, scene, sky, seed });
+const mats = kit.materials;
+// building.js houses (shell only: an RTS never goes inside); every one is updated each frame (dusk lights, LOD)
+const houses = [];
+function house(kind, o) { const b = createBuilding({ renderer, scene, sky, materials: mats, kind, interior: false, furnish: false, maxLights: 0, ...o }); houses.push(b); return b; }
+
+// ---------------------------------------------------------------------------------------------------- 2. the nav grid (forests and mines block it)
+const grid = createNavGrid({ width: HALF * 2, height: HALF * 2, cellSize: 1, origin: { x: -HALF, y: -HALF },
+  walkable: (x, y) => Math.max(Math.abs(x), Math.abs(y)) < EDGE && !inWood(x, y, -0.6) && !nearGold(x, y, 3.2) });
+const crowd = createAgents({ grid, radius: 0.42, maxSpeed: 3, maxForce: 16, neighbourRadius: 1.5, weights: { separation: 2.2 } });
+
+// ---------------------------------------------------------------------------------------------------- 3. resource sites
+const goldMat = new THREE.MeshStandardMaterial({ color: 0xffc23a, metalness: 1, roughness: 0.22, emissive: 0xb86a00, emissiveIntensity: 0.55 });
+const crystalGeo = new THREE.OctahedronGeometry(0.5, 0).scale(0.6, 1.5, 0.6);
+const nodes = [];
+for (const g of GOLD) {
+  const y = heightAt(g.x, g.z), R = createRng(g.x * 7 + g.z);
+  const pts = Array.from({ length: 9 }, (_, i) => { const a = i / 9 * 6.28 + R.next() * 0.5, r = 1.2 + R.next() * 1.6; return [g.x + Math.cos(a) * r, y - 0.2, g.z + Math.sin(a) * r]; });
+  const rocks = kit.rocks({ positions: pts, size: [0.9, 2.1], seed: 5 + nodes.length }); scene.add(rocks.object);
+  const cry = new THREE.InstancedMesh(crystalGeo, goldMat, 14), m = new THREE.Matrix4(), qq = new THREE.Quaternion(), e = new THREE.Euler();
+  for (let i = 0; i < 14; i++) { const a = R.next() * 6.28, r = R.next() * 2.4, s = 0.5 + R.next() * 0.9; e.set((R.next() - 0.5) * 0.9, R.next() * 6, (R.next() - 0.5) * 0.9); m.compose(new THREE.Vector3(g.x + Math.cos(a) * r, y + 0.25 + R.next() * 0.9, g.z + Math.sin(a) * r), qq.setFromEuler(e), new THREE.Vector3(s, s, s)); cry.setMatrixAt(i, m); }
+  cry.castShadow = true; scene.add(cry);
+  nodes.push({ kind: 'gold', x: g.x, z: g.z, r: 3.4, amount: 1800, max: 1800, obj: cry });
+}
+const logGeo = new THREE.CylinderGeometry(0.22, 0.24, 2.6, 10).rotateZ(Math.PI / 2), logMat = kit.material('timber');
+for (const w of WOOD) {
+  nodes.push({ kind: 'wood', x: w.x, z: w.z, r: w.r + 0.5, amount: 1400, max: 1400 });
+  const toward = Math.atan2(-w.z, -w.x), lx = w.x + Math.cos(toward) * (w.r + 1.6), lz = w.z + Math.sin(toward) * (w.r + 1.6);
+  for (let i = 0; i < 5; i++) { const l = new THREE.Mesh(logGeo, logMat); l.position.set(lx + (i % 3) * 0.05, heightAt(lx, lz) + 0.22 + Math.floor(i / 3) * 0.4, lz + ((i % 3) - 1) * 0.46 + (i >= 3 ? 0.23 : 0)); l.rotation.y = toward + Math.PI / 2; l.castShadow = l.receiveShadow = true; scene.add(l); }
+}
+
+// cottages, a well and stores round each keep: scenery that blocks the nav grid like any building
+function village(cx, cz, s, seed0) {
+  for (const [dx, dz, w, d, f, r] of [[-13, -4, 5, 4, 1, 0], [-12, 9, 4, 5, 2, 1], [-2, 13, 5, 4, 1, 0], [8, 14, 4, 4, 1, 1], [-20, 4, 4, 4, 1, 1]]) {
+    const x = cx + dx * s, z = cz + dz * s;
+    house(f > 1 ? 'medieval' : 'cottage', { position: [x, 0, z], rotation: (r ? Math.PI / 2 : 0) + (s < 0 ? Math.PI : 0), heightAt, width: w, depth: d, storeys: f, seed: seed0 + dx * 3 + dz });
+    const hw = (r ? d : w) / 2 + 0.3, hd = (r ? w : d) / 2 + 0.3, cells = [];
+    for (let j = Math.floor(z - hd); j <= Math.ceil(z + hd); j++) for (let i = Math.floor(x - hw); i <= Math.ceil(x + hw); i++) if (Math.abs(i + 0.5 - x) < hw && Math.abs(j + 0.5 - z) < hd) cells.push({ x: i + 0.5, y: j + 0.5 });
+    grid.setBlocked(cells);
+  }
+  const wx = cx - 5 * s, wz = cz + 7.5 * s, well = new THREE.Mesh(kit.lathe([[0, 0], [0.9, 0], [0.9, 0.8], [0.75, 0.8], [0.75, 0.1], [0, 0.1]], { segments: 20 }), kit.material('stone')); well.position.set(wx, heightAt(wx, wz), wz); well.castShadow = well.receiveShadow = true; scene.add(well);
+  const store = kit.props('crate', [{ position: [cx + 7 * s, heightAt(cx + 7 * s, cz + 8 * s), cz + 8 * s] }, { position: [cx + 7.9 * s, heightAt(cx + 7 * s, cz + 8 * s), cz + 8.3 * s], rotation: 0.5, scale: 0.8 }]); scene.add(store.object);
+  const bar = kit.props('barrel', [{ position: [cx - 8 * s, heightAt(cx - 8 * s, cz + 6 * s), cz + 6 * s], color: 0x5a3a22 }, { position: [cx - 8.6 * s, heightAt(cx - 8 * s, cz + 6 * s), cz + 6.4 * s], color: 0x5a3a22 }]); scene.add(bar.object);
+}
+village(PB.x, PB.z, 1, 40); village(EB.x, EB.z, -1, 90);
+
+// ---------------------------------------------------------------------------------------------------- 4. data: units and buildings
+const TEAM = [{ name: 'Ironvale', color: '#2f6fe0', hex: 0x2f6fe0 }, { name: 'Ashen Host', color: '#d6402c', hex: 0xd6402c }];
+const TYPES = {
+  worker:  { name: 'Worker', hp: 45, speed: 3.3, dmg: 3, range: 1.3, rate: 1.2, sight: 12, cost: { gold: 50 }, time: 10, fig: (t) => ({ kind: 'human', build: 'male', seed: 3, hair: 'short', outfit: { shirt: 'long', trousers: 'long', belt: true, boots: true, hat: 'cap' }, colors: { shirt: TEAM[t].color, hat: TEAM[t].color, trousers: '#4a3a28' } }) },
+  soldier: { name: 'Soldier', hp: 130, speed: 3.0, dmg: 12, range: 1.5, rate: 1.0, sight: 13, armor: 2, cost: { gold: 60, wood: 20 }, time: 14, fig: (t) => ({ kind: 'heavy', seed: 5, outfit: { armour: 'full', hat: 'helmet', boots: true, trousers: 'long', held: 'sword' }, colors: { shirt: TEAM[t].color, accent: TEAM[t].color, trousers: '#2a2a30' } }) },
+  archer:  { name: 'Archer', hp: 65, speed: 3.4, dmg: 9, range: 11, rate: 1.4, sight: 15, cost: { gold: 45, wood: 45 }, time: 12, ranged: true, fig: (t) => ({ kind: 'human', build: 'female', seed: 7, hair: 'ponytail', outfit: { coat: true, boots: true, belt: true, trousers: 'long' }, colors: { coat: TEAM[t].color, trousers: '#3a3020', hair: '#5a3a22' } }) },
+};
+const BUILDINGS = {
+  hall:     { name: 'Keep', hp: 1600, w: 12, d: 10, sight: 26, trains: ['worker'], cost: { gold: 400, wood: 300 } },
+  barracks: { name: 'Barracks', hp: 800, w: 10, d: 8, sight: 12, trains: ['soldier', 'archer'], cost: { gold: 150, wood: 120 }, time: 30 },
+};
+const POP_CAP = 40;
+
+// ---------------------------------------------------------------------------------------------------- 5. look: shared meshes, team banners, figures from a pool
+const ringGeo = new THREE.RingGeometry(0.62, 0.8, 40).rotateX(-Math.PI / 2);
+const ringMat = TEAM.map((t) => new THREE.MeshBasicMaterial({ color: new THREE.Color(t.hex).multiplyScalar(2.2), transparent: true, opacity: 0.9, depthWrite: false }));
+const axeGeo = new THREE.BoxGeometry(0.04, 0.75, 0.04).translate(0, 0.25, 0), axeHead = new THREE.BoxGeometry(0.03, 0.14, 0.2).translate(0, 0.56, 0.08);
+const bowGeo = new THREE.TorusGeometry(0.55, 0.018, 6, 20, Math.PI * 0.9).rotateZ(-Math.PI * 0.45);
+const woodTool = kit.material('timber'), steel = kit.material('steel');
+const bannerGeo = new THREE.PlaneGeometry(1.4, 2.2, 10, 6).translate(0.7, -1.1, 0), banners = [];
+function banner(team, x, y, z, h = 7) {
+  const g = new THREE.Group(); g.position.set(x, y, z);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, h, 8), kit.material('metal_dark')); pole.position.y = h / 2; pole.castShadow = true; g.add(pole);
+  const cloth = new THREE.Mesh(bannerGeo.clone(), new THREE.MeshStandardMaterial({ color: TEAM[team].hex, roughness: 0.85, side: THREE.DoubleSide })); cloth.position.y = h - 0.15; cloth.castShadow = true; g.add(cloth);
+  scene.add(g); banners.push({ cloth, base: bannerGeo.attributes.position.array.slice(), t: Math.random() * 9 }); return g;
+}
+const figPool = new Map();
+function takeFigure(type, team) {
+  const key = type + team, pool = figPool.get(key) || figPool.set(key, []).get(key);
+  const f = pool.pop(); if (f) { f.revive(); f.object.visible = true; return f; }
+  const fig = createFigure({ scene, heightAt, detail: 'low', ...TYPES[type].fig(team) });
+  if (type === 'worker') { const h = fig.hand('right'); h.add(new THREE.Mesh(axeGeo, woodTool), new THREE.Mesh(axeHead, steel)); }
+  if (type === 'archer') fig.hand('left').add(new THREE.Mesh(bowGeo, woodTool));
+  fig.object.traverse((m) => { if (m.isMesh) m.castShadow = true; });
+  return fig;
+}
+const giveFigure = (u) => { u.fig.object.visible = false; figPool.get(u.type + u.team).push(u.fig); };
+
+// ---------------------------------------------------------------------------------------------------- 6. effects and sound
+const juice = createJuice({ camera });
+const sfx = createSfx();
+const audio = createAudio({ forest: 0.45, wind: 0.22, time: 15.6 });
+const fx = { sparks: createParticles({ scene, preset: 'sparks', emitting: false, scale: 0.5 }), dust: createParticles({ scene, preset: 'dust', emitting: false, scale: 0.7 }),
+  boom: createParticles({ scene, preset: 'explosion', emitting: false, scale: 1.4 }) };
+const burst = (kind, x, y, z, n) => { fx[kind].moveTo(new THREE.Vector3(x, y, z)); fx[kind].burst(n); };
+const _v = new THREE.Vector3();
+const near = (x, z) => Math.hypot(x - focusObj.position.x, z - focusObj.position.z) < cam.dist * 0.9;
+const play = (name, x, z, volume = 0.6) => { if (!fast && near(x, z)) sfx.play(name, { volume: volume * Math.max(0.25, 1 - cam.dist / 140) }); };
+const arrowGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.85, 5).rotateX(Math.PI / 2), arrowMat = new THREE.MeshStandardMaterial({ color: 0x6a4a2a, roughness: 0.8 });
+const arrows = [];
+
+// ---------------------------------------------------------------------------------------------------- 7. world state
+let units = [], buildings = [], res, ai, time, over, won, selection = [], fast = false, nextId = 1;
+const alive = (e) => e && e.hp > 0 && !e.gone;
+const dist2 = (a, x, z) => Math.hypot(a.x - x, a.z - z);
+// distance from a point to an entity's edge (a unit is a circle, a building its footprint)
+function edgeDist(e, x, z) {
+  if (e.isBuilding) { const dx = Math.max(Math.abs(x - e.x) - e.w / 2, 0), dz = Math.max(Math.abs(z - e.z) - e.d / 2, 0); return Math.hypot(dx, dz); }
+  return Math.max(0, Math.hypot(x - e.x, z - e.z) - 0.4);
+}
+// the walkable point just outside an entity, nearest to (x, z)
+function approach(e, x, z, pad = 1.1) {
+  let px, pz;
+  if (e.isBuilding) { px = Math.max(e.x - e.w / 2 - pad, Math.min(e.x + e.w / 2 + pad, x)); pz = Math.max(e.z - e.d / 2 - pad, Math.min(e.z + e.d / 2 + pad, z));
+    if (Math.abs(px - e.x) < e.w / 2 + pad - 0.01 && Math.abs(pz - e.z) < e.d / 2 + pad - 0.01) { const ex = (e.w / 2 + pad) - Math.abs(x - e.x), ez = (e.d / 2 + pad) - Math.abs(z - e.z); if (ex < ez) px = e.x + Math.sign(x - e.x || 1) * (e.w / 2 + pad); else pz = e.z + Math.sign(z - e.z || 1) * (e.d / 2 + pad); } }
+  else { const a = Math.atan2(z - e.z, x - e.x), r = (e.r || 0.4) + pad; px = e.x + Math.cos(a) * r; pz = e.z + Math.sin(a) * r; }
+  const p = { x: px, y: pz }; if (grid.isBlocked(p)) { const i = grid.nearestWalkable(p); if (i >= 0) return grid.center(i); } return p;
+}
+const canAfford = (team, cost) => Object.entries(cost).every(([k, v]) => res[team][k] >= v);
+const spend = (team, cost) => { for (const [k, v] of Object.entries(cost)) res[team][k] -= v; };
+const pop = (team) => units.filter((u) => u.team === team && alive(u)).length + buildings.filter((b) => b.team === team && alive(b)).reduce((n, b) => n + b.queue.length, 0);
+
+function spawnUnit(type, team, x, z) {
+  const T = TYPES[type], p = grid.isBlocked({ x, y: z }) ? grid.center(grid.nearestWalkable({ x, y: z })) : { x, y: z };
+  const u = { id: nextId++, type, team, T, hp: T.hp, maxHp: T.hp, x: p.x, z: p.y, rot: team ? 0 : Math.PI, cd: 0, order: { kind: 'idle' }, carry: 0, carryKind: null, swing: 0, repath: 0 };
+  u.agent = crowd.add({ x: p.x, y: p.y, maxSpeed: T.speed, unit: u, target: { x: p.x, y: p.y } });
+  u.fig = takeFigure(type, team); u.fig.object.position.set(u.x, heightAt(u.x, u.z), u.z);
+  u.ring = new THREE.Mesh(ringGeo, ringMat[team]); u.ring.visible = false; u.ring.scale.setScalar(type === 'soldier' ? 1.2 : 1); scene.add(u.ring);
+  units.push(u); return u;
+}
+
+function placeBuilding(type, team, x, z, done = true) {
+  const B = BUILDINGS[type], y = heightAt(x, z);
+  const b = { id: nextId++, isBuilding: true, type, team, B, x, z, w: B.w, d: B.d, hp: done ? B.hp : B.hp * 0.1, maxHp: B.hp, progress: done ? 1 : 0, queue: [], qT: 0, rally: null, smoke: null, r: Math.max(B.w, B.d) / 2 };
+  const root = new THREE.Group(); root.position.set(x, y, z); scene.add(root); b.root = root;
+  const body = new THREE.Group(); root.add(body); b.body = body;
+  const plinth = new THREE.Mesh(kit.box(B.w + 0.8, 1.2, B.d + 0.8), kit.material('stone')); plinth.position.y = -0.35; plinth.receiveShadow = plinth.castShadow = true; root.add(plinth);
+  if (type === 'hall') {
+    const main = house('medieval', { width: 9, depth: 7.5, storeys: 3, seed: 11 + team }); main.object.position.set(-1.2, 0.25, -0.4); body.add(main.object); b.houses = [main];
+    const wing = house('medieval', { width: 4.6, depth: 5.2, storeys: 2, seed: 4 + team }); wing.object.position.set(4.6, 0.25, 1.4); body.add(wing.object); b.houses.push(wing);
+    for (const sx of [-1, 1]) { const brazier = new THREE.Mesh(kit.lathe([[0, 0], [0.18, 0], [0.12, 0.9], [0.35, 1.0], [0.32, 1.15], [0, 1.1]]), kit.material('metal_dark')); brazier.position.set(sx * 2.2, 0.25, B.d / 2 + 0.9); body.add(brazier);
+      const fire = createParticles({ scene, preset: 'fire', position: [x + sx * 2.2, y + 1.45, z + B.d / 2 + 0.9], scale: 0.35 }); b.fires = (b.fires || []).concat(fire); }
+    banner(team, x - B.w / 2 - 0.2, y, z + B.d / 2 + 0.2, 9); banner(team, x + B.w / 2 + 0.2, y, z + B.d / 2 + 0.2, 9);
+  } else {
+    const hut = house('barn', { width: 8.5, depth: 6, seed: 23 + team }); hut.object.position.set(0, 0.25, -0.8); body.add(hut.object); b.houses = [hut];
+    const yard = kit.props('crate', [{ position: [-3.6, 0.25, 3.0] }, { position: [-2.7, 0.25, 3.2], rotation: 0.4, scale: 0.8 }, { position: [-3.2, 1.25, 3.05], rotation: 0.2, scale: 0.7 }]); body.add(yard.object);
+    const barrels = kit.props('barrel', [{ position: [3.4, 0.25, 3.1], color: 0x5a3a22 }, { position: [4.1, 0.25, 2.7], color: 0x5a3a22 }]); body.add(barrels.object);
+    for (let i = 0; i < 3; i++) { const dummy = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 1.7, 8), kit.material('timber')); dummy.position.set(-0.8 + i * 1.2, 1.1, 3.3); dummy.castShadow = true; body.add(dummy); }
+    banner(team, x + B.w / 2, y, z + B.d / 2, 6);
+  }
+  body.traverse((m) => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } });
+  if (!done) { b.scaffold = kit.scaffold({ width: B.w - 1, height: 6, depth: B.d - 1 }); b.scaffold.object.position.y = 0.2; root.add(b.scaffold.object); body.scale.y = 0.05; }
+  // block the footprint in the nav grid (units walk round it from now on)
+  b.cells = []; for (let cz = Math.floor(z - B.d / 2 - 0.4); cz <= Math.ceil(z + B.d / 2 + 0.4); cz++) for (let cx = Math.floor(x - B.w / 2 - 0.4); cx <= Math.ceil(x + B.w / 2 + 0.4); cx++) { const i = grid.cellAt({ x: cx + 0.5, y: cz + 0.5 }); if (i >= 0 && Math.abs(cx + 0.5 - x) < B.w / 2 + 0.5 && Math.abs(cz + 0.5 - z) < B.d / 2 + 0.5) b.cells.push(i); }
+  grid.setBlocked(b.cells);
+  for (const a of crowd.agents) if (Math.abs(a.x - x) < B.w / 2 + 0.6 && Math.abs(a.y - z) < B.d / 2 + 0.6) { const p = approach(b, a.x, a.y, 1.3); a.x = p.x; a.y = p.y; } // nobody stays inside
+  b.sel = new THREE.Mesh(new THREE.ShapeGeometry((() => { const s = new THREE.Shape(), w = B.w / 2 + 1, d = B.d / 2 + 1; s.moveTo(-w, -d); s.lineTo(w, -d); s.lineTo(w, d); s.lineTo(-w, d); const h = new THREE.Path(), iw = w - 0.25, id = d - 0.25; h.moveTo(-iw, -id); h.lineTo(-iw, id); h.lineTo(iw, id); h.lineTo(iw, -id); s.holes.push(h); return s; })()).rotateX(-Math.PI / 2), ringMat[team]);
+  b.sel.position.set(x, y + 0.35, z); b.sel.visible = false; scene.add(b.sel);
+  buildings.push(b); return b;
+}
+function canPlace(type, x, z) {
+  const B = BUILDINGS[type]; if (Math.max(Math.abs(x) + B.w / 2, Math.abs(z) + B.d / 2) > EDGE - 2) return false;
+  for (let cz = Math.floor(z - B.d / 2 - 1); cz <= Math.ceil(z + B.d / 2 + 1); cz++) for (let cx = Math.floor(x - B.w / 2 - 1); cx <= Math.ceil(x + B.w / 2 + 1); cx++) if (grid.isBlocked({ x: cx + 0.5, y: cz + 0.5 })) return false;
+  return Math.abs(heightAt(x - B.w / 2, z - B.d / 2) - heightAt(x + B.w / 2, z + B.d / 2)) < 2.2;
+}
+
+// ---------------------------------------------------------------------------------------------------- 8. orders
+function setPath(u, x, z) { const p = grid.findPath(u.agent, { x, y: z }, { partial: true }); u.agent.path = p; u.agent.pathIndex = 1; u.agent.target = null; u.agent.arrived = !p; u.goal = { x, z }; }
+function hold(u) { u.agent.path = null; u.agent.target = { x: u.agent.x, y: u.agent.y }; }
+function order(u, o) { u.order = o; u.repath = 0; if (o.kind === 'move') setPath(u, o.x, o.z); if (o.kind === 'idle' || o.kind === 'stop') { u.order = { kind: 'idle' }; hold(u); } }
+// a group move: slots in rows facing the way the group travels, nearest unit to each slot
+function groupMove(list, x, z, attackMove = false) {
+  if (!list.length) return;
+  const cx = list.reduce((s, u) => s + u.x, 0) / list.length, cz = list.reduce((s, u) => s + u.z, 0) / list.length;
+  let fx = x - cx, fz = z - cz; const l = Math.hypot(fx, fz) || 1; fx /= l; fz /= l; const rx = -fz, rz = fx;
+  const cols = Math.ceil(Math.sqrt(list.length * 1.6)), gap = 1.7, slots = [];
+  list.forEach((_, i) => { const row = Math.floor(i / cols), col = i % cols, inRow = Math.min(cols, list.length - row * cols), off = (col - (inRow - 1) / 2) * gap;
+    let sx = x + rx * off - fx * row * gap, sz = z + rz * off - fz * row * gap; const p = { x: sx, y: sz }; if (grid.isBlocked(p)) { const c = grid.center(grid.nearestWalkable(p)); sx = c.x; sz = c.y; } slots.push({ x: sx, z: sz }); });
+  const order1 = [...list].sort((a, b) => (a.x * rx + a.z * rz) - (b.x * rx + b.z * rz) || (b.x * fx + b.z * fz) - (a.x * fx + a.z * fz));
+  const sorted = [...slots.map((s, i) => ({ s, i }))].sort((a, b) => (a.s.x * rx + a.s.z * rz) - (b.s.x * rx + b.s.z * rz));
+  // rows are filled front to back: sort each by lateral position so paths do not cross
+  order1.forEach((u, i) => { const s = sorted[i].s; order(u, { kind: 'move', x: s.x, z: s.z, attackMove }); });
+}
+function commandAt(x, z) {
+  const mine = selection.filter((e) => !e.isBuilding && alive(e) && e.team === 0);
+  const selB = selection.find((e) => e.isBuilding && e.team === 0);
+  if (!mine.length) { if (selB) { selB.rally = { x, z }; marker(x, z, 0x7fd0ff); } return; }
+  const foe = pickEntity(x, z, 1, 2.2);
+  if (foe) { for (const u of mine) order(u, { kind: 'attack', target: foe }); marker(foe.x, foe.z, 0xff5040); play('ui-click', x, z, 0.4); return; }
+  const node = nodes.find((n) => n.amount > 0 && Math.hypot(n.x - x, n.z - z) < n.r + 1.5);
+  const workers = mine.filter((u) => u.type === 'worker'), army = mine.filter((u) => u.type !== 'worker');
+  const site = buildings.find((b) => b.team === 0 && b.progress < 1 && alive(b) && edgeDist(b, x, z) < 1.5);
+  if (site && workers.length) { for (const u of workers) order(u, { kind: 'build', site }); groupMove(army, x, z); marker(x, z, 0xffd060); return; }
+  if (node && workers.length) { for (const u of workers) order(u, { kind: 'gather', node, phase: 'go' }); groupMove(army, x, z); marker(node.x, node.z, 0xffd060); return; }
+  groupMove(mine, x, z); marker(x, z, 0x6fff9a); play('ui-click', x, z, 0.3);
+}
+const markers3d = [];
+function marker(x, z, color) { const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(2.5), transparent: true, depthWrite: false })); m.position.set(x, heightAt(x, z) + 0.15, z); scene.add(m); markers3d.push({ m, t: 0 }); }
+
+function train(b, type) {
+  if (!alive(b) || b.progress < 1 || !b.B.trains.includes(type) || b.queue.length >= 5) return false;
+  const T = TYPES[type]; if (!canAfford(b.team, T.cost) || pop(b.team) >= POP_CAP) return false;
+  spend(b.team, T.cost); b.queue.push(type); return true;
+}
+let placing = null; // { type, ghost }
+function startPlacing(type) {
+  if (!canAfford(0, BUILDINGS[type].cost)) { ui.toast('Not enough resources', { kind: 'bad', time: 1.6 }); return; }
+  const B = BUILDINGS[type]; placing?.ghost.removeFromParent();
+  const ghost = new THREE.Mesh(new THREE.BoxGeometry(B.w, 4, B.d).translate(0, 2, 0), new THREE.MeshBasicMaterial({ color: 0x5aff8a, transparent: true, opacity: 0.32, depthWrite: false })); scene.add(ghost);
+  placing = { type, ghost };
+}
+function tryPlace(type, x, z, team = 0, builders = selection.filter((u) => !u.isBuilding && u.type === 'worker' && u.team === team)) {
+  x = Math.round(x); z = Math.round(z);
+  if (!canPlace(type, x, z) || !canAfford(team, BUILDINGS[type].cost)) { if (team === 0 && !fast) ui.toast('Cannot build there', { kind: 'bad', time: 1.4 }); return null; }
+  spend(team, BUILDINGS[type].cost); const b = placeBuilding(type, team, x, z, false);
+  for (const u of builders) order(u, { kind: 'build', site: b });
+  if (team === 0 && placing) { placing.ghost.removeFromParent(); placing = null; }
+  return b;
+}
+
+// ---------------------------------------------------------------------------------------------------- 9. simulation
+const TICK = 1 / 30;
+function nearestEnemy(u, range) {
+  let best = null, bd = range;
+  for (const o of units) if (o.team !== u.team && alive(o)) { const d = Math.hypot(o.x - u.x, o.z - u.z); if (d < bd) { bd = d; best = o; } }
+  if (!best || u.type !== 'worker') for (const b of buildings) if (b.team !== u.team && alive(b)) { const d = edgeDist(b, u.x, u.z) + 3; if (d < bd) { bd = d; best = b; } }
+  return best;
+}
+function dropOff(u) { let best = null, bd = Infinity; for (const b of buildings) if (b.team === u.team && b.type === 'hall' && b.progress >= 1 && alive(b)) { const d = edgeDist(b, u.x, u.z); if (d < bd) { bd = d; best = b; } } return best; }
+function damage(target, amount, from) {
+  if (!alive(target)) return;
+  target.hp -= Math.max(1, amount - (target.T?.armor || 0));
+  target.hurtT = 0.25;
+  if (!target.isBuilding && target.order.kind === 'idle' && from && alive(from) && target.type !== 'worker') order(target, { kind: 'attack', target: from });
+  if (!target.isBuilding && target.type === 'worker' && from && target.team === 0) { for (const g of units) if (g.team === target.team && g.type !== 'worker' && alive(g) && g.order.kind === 'idle' && Math.hypot(g.x - target.x, g.z - target.z) < 16) order(g, { kind: 'attack', target: from }); }
+  if (target.hp <= 0) kill(target, from);
+}
+function kill(e, from) {
+  e.hp = 0;
+  if (e.isBuilding) {
+    burst('boom', e.x, heightAt(e.x, e.z) + 3, e.z); play('explosion-large', e.x, e.z, 0.9); if (!fast) juice.shake.add(0.5);
+    grid.setBlocked(e.cells, false); e.sel.visible = false; e.gone = true; e.fires?.forEach((f) => f.dispose()); e.smoke?.dispose();
+    e.dying = 0.001; e.scaffold?.object.removeFromParent();
+    if (e.type === 'hall') endGame(e.team === 1);
+  } else {
+    crowd.remove(e.agent); e.ring.visible = false; e.deadT = 0;
+    if (!fast) { const d = from ? _v.set(e.x - from.x, 0, e.z - from.z).normalize() : _v.set(0, 0, 1); e.fig.die(d.clone()); play('death', e.x, e.z, 0.35); } else e.deadT = 99;
+  }
+  selection = selection.filter((s) => s !== e);
+}
+function strike(u, t) {
+  u.cd = u.T.rate; u.swing = 0.45;
+  if (u.T.ranged) { const m = new THREE.Mesh(arrowGeo, arrowMat); m.castShadow = true; const y0 = heightAt(u.x, u.z) + 1.5; m.position.set(u.x, y0, u.z); scene.add(m);
+    const d = Math.hypot(t.x - u.x, t.z - u.z); arrows.push({ m, from: { x: u.x, y: y0, z: u.z }, to: t, tx: t.x, tz: t.z, t: 0, dur: 0.25 + d / 26, arc: d * 0.12, src: u, dmg: u.T.dmg }); play('swoosh', u.x, u.z, 0.25); }
+  else { damage(t, u.T.dmg, u); const hy = heightAt(t.x, t.z) + (t.isBuilding ? 2 : 1.1); if (!fast) burst(t.isBuilding ? 'dust' : 'sparks', u.x + (t.x - u.x) * 0.5, hy, u.z + (t.z - u.z) * 0.5, 6); play(t.isBuilding ? 'impact-wood' : 'sword-hit', u.x, u.z, 0.45); }
+}
+function stepUnit(u, dt) {
+  const a = u.agent; u.cd -= dt; u.swing = Math.max(0, u.swing - dt); u.repath -= dt; u.hurtT = Math.max(0, (u.hurtT || 0) - dt);
+  const o = u.order;
+  // idle (and attack-move) units pick fights within sight; workers only flee-free defend themselves
+  if ((o.kind === 'idle' || (o.kind === 'move' && o.attackMove)) && u.type !== 'worker') { const e = nearestEnemy(u, u.T.sight); if (e) { u.order = { kind: 'attack', target: e, resume: o.kind === 'move' ? o : null }; } }
+  if (o.kind === 'idle' && u.type === 'worker' && AUTO && u.team === 0) autoWork(u);
+  if (u.order.kind === 'move' && a.arrived) order(u, { kind: 'idle' });
+  if (u.order.kind === 'attack') {
+    const t = u.order.target;
+    if (!alive(t) || (t.team === u.team)) { const r = u.order.resume; if (r) order(u, r); else order(u, { kind: 'idle' }); }
+    else {
+      const d = edgeDist(t, u.x, u.z);
+      if (d <= u.T.range) { hold(u); u.face = t; if (u.cd <= 0) strike(u, t); }
+      else if (u.repath <= 0) { const p = approach(t, u.x, u.z, Math.min(u.T.range * 0.8, 1.1)); setPath(u, p.x, p.y); u.repath = t.isBuilding ? 2 : 0.6; u.face = null; }
+    }
+  }
+  if (u.order.kind === 'gather') {
+    const n = u.order.node;
+    if (u.order.phase === 'go') {
+      if (n.amount <= 0) { const alt = nodes.filter((m) => m.kind === n.kind && m.amount > 0).sort((p, r) => dist2(p, u.x, u.z) - dist2(r, u.x, u.z))[0]; if (alt) u.order.node = alt; else order(u, { kind: 'idle' }); }
+      else if (Math.hypot(u.x - n.x, u.z - n.z) < n.r + 1.1) { u.order.phase = 'work'; u.order.t = 2.4; hold(u); u.face = n; }
+      else if (u.repath <= 0) { const p = approach({ x: n.x, z: n.z, r: n.r }, u.x + Math.cos(u.id * 2.4) * 4, u.z + Math.sin(u.id * 2.4) * 4, 0.5); setPath(u, p.x, p.y); u.repath = 3; }
+    } else if (u.order.phase === 'work') {
+      u.order.t -= dt; if (u.cd <= 0) { u.cd = 0.8; u.swing = 0.4; if (!fast) burst('dust', u.x + (n.x - u.x) * 0.15, heightAt(u.x, u.z) + 0.6, u.z + (n.z - u.z) * 0.15, 3); play(n.kind === 'gold' ? 'impact-stone' : 'impact-wood', u.x, u.z, 0.22); }
+      if (u.order.t <= 0) { const took = Math.min(10, n.amount); n.amount -= took; u.carry = took; u.carryKind = n.kind; u.order.phase = 'back'; u.repath = 0; u.face = null; }
+    } else if (u.order.phase === 'back') {
+      const h = dropOff(u); if (!h) { order(u, { kind: 'idle' }); return; }
+      if (edgeDist(h, u.x, u.z) < 1.8) { res[u.team][u.carryKind] += u.carry; u.carry = 0; u.order.phase = 'go'; u.repath = 0; if (u.team === 0) play('coin', u.x, u.z, 0.18); }
+      else if (u.repath <= 0) { const p = approach(h, u.x, u.z); setPath(u, p.x, p.y); u.repath = 3; }
+    }
+  }
+  if (u.order.kind === 'build') {
+    const s = u.order.site;
+    if (!alive(s) || s.progress >= 1) order(u, { kind: 'idle' });
+    else if (edgeDist(s, u.x, u.z) < 1.7) { hold(u); u.face = s; s.progress = Math.min(1, s.progress + dt / s.B.time); s.hp = Math.min(s.maxHp, s.hp + s.maxHp * 0.9 * dt / s.B.time); if (u.cd <= 0) { u.cd = 0.7; u.swing = 0.35; play('impact-wood', u.x, u.z, 0.2); }
+      if (s.progress >= 1) finishBuilding(s); }
+    else if (u.repath <= 0) { const p = approach(s, u.x, u.z); setPath(u, p.x, p.y); u.repath = 2; }
+  }
+}
+function finishBuilding(b) { b.progress = 1; b.body.scale.y = 1; b.scaffold?.object.removeFromParent(); b.scaffold = null; if (b.team === 0 && !fast) { ui.toast(`${b.B.name} complete`, { kind: 'good', time: 2 }); sfx.play('powerup', { volume: 0.4 }); } }
+function stepBuilding(b, dt) {
+  if (b.progress < 1) { b.body.scale.y = 0.05 + 0.95 * b.progress; return; }
+  if (b.queue.length) { b.qT += dt; const T = TYPES[b.queue[0]]; if (b.qT >= T.time) { b.qT = 0; const type = b.queue.shift();
+    const door = approach(b, b.x, b.z + (b.team ? 20 : -20), 1.4), u = spawnUnit(type, b.team, door.x, door.y);
+    if (b.rally) { const n = nodes.find((m) => m.amount > 0 && Math.hypot(m.x - b.rally.x, m.z - b.rally.z) < m.r + 1.5); if (n && type === 'worker') order(u, { kind: 'gather', node: n, phase: 'go' }); else order(u, { kind: 'move', x: b.rally.x + rng.float(-1.5, 1.5), z: b.rally.z + rng.float(-1.5, 1.5) }); }
+    if (b.team === 0 && !fast) ui.toast(`${T.name} ready`, { time: 1.2 }); } }
+}
+// enemy AI: steady income on top of its workers, trains an army, sends it in waves that grow
+function stepAI(dt) {
+  res[1].gold += 2.4 * dt; res[1].wood += 1.6 * dt; ai.t -= dt;
+  const bar = buildings.find((b) => b.team === 1 && b.type === 'barracks' && alive(b)), hall = buildings.find((b) => b.team === 1 && b.type === 'hall' && alive(b));
+  if (bar && bar.queue.length < 2) { ai.flip = !ai.flip; train(bar, ai.flip ? 'soldier' : 'archer'); }
+  if (hall && hall.queue.length < 1 && units.filter((u) => u.team === 1 && u.type === 'worker' && alive(u)).length < 6) train(hall, 'worker');
+  if (!bar && hall && canAfford(1, BUILDINGS.barracks.cost)) { const wk = units.filter((u) => u.team === 1 && u.type === 'worker' && alive(u)).slice(0, 2); tryPlace('barracks', EB.x - 4, EB.z + 18, 1, wk); }
+  if (ai.t <= 0) {
+    const army = units.filter((u) => u.team === 1 && u.type !== 'worker' && alive(u) && u.order.kind === 'idle');
+    const send = army.slice(0, 3 + ai.wave * 3);
+    if (send.length >= 3) { ai.wave++; groupMove(send, PB.x + 6, PB.z - 8, true); if (!fast) { ui.toast(`Wave ${ai.wave}: the Ashen Host marches on your keep!`, { kind: 'warn', time: 3.5 }); sfx.play('ui-error', { volume: 0.5 }); } }
+    ai.t = Math.max(55, 100 - ai.wave * 8);
+  }
+  for (const u of units) if (u.team === 1 && u.type === 'worker' && alive(u) && u.order.kind === 'idle') order(u, { kind: 'gather', node: nodes[1], phase: 'go' });
+}
+// autopilot (?auto=1 or ?t=N): the player's side plays itself (keeps workers busy, builds, trains, defends)
+function autoWork(u) { const k = (u.id % 3) ? 'gold' : 'wood'; const n = nodes.filter((m) => m.kind === k && m.amount > 0).sort((p, r) => dist2(p, u.x, u.z) - dist2(r, u.x, u.z))[0]; if (n) order(u, { kind: 'gather', node: n, phase: 'go' }); }
+function stepAuto() {
+  const hall = buildings.find((b) => b.team === 0 && b.type === 'hall' && alive(b)); if (!hall) return;
+  const bars = buildings.filter((b) => b.team === 0 && b.type === 'barracks' && alive(b));
+  if (units.filter((u) => u.team === 0 && u.type === 'worker' && alive(u)).length < 9 && !hall.queue.length) train(hall, 'worker');
+  if (!bars.length && canAfford(0, BUILDINGS.barracks.cost)) { const wk = units.filter((u) => u.team === 0 && u.type === 'worker' && alive(u)).slice(0, 3); tryPlace('barracks', PB.x + 18, PB.z - 6, 0, wk); }
+  for (const b of bars) if (b.progress >= 1 && b.queue.length < 2) train(b, rng.chance(0.55) ? 'soldier' : 'archer');
+}
+function tick(dt) {
+  time += dt;
+  for (const u of units) if (alive(u)) stepUnit(u, dt);
+  crowd.step(dt);
+  for (const u of units) { if (!alive(u)) continue; u.x = u.agent.x; u.z = u.agent.y; }
+  for (const b of buildings) if (alive(b)) stepBuilding(b, dt);
+  for (let i = arrows.length - 1; i >= 0; i--) { const r = arrows[i]; r.t += dt / r.dur; if (alive(r.to)) { r.tx = r.to.x; r.tz = r.to.z; }
+    if (r.t >= 1) { if (alive(r.to) && edgeDist(r.to, r.tx, r.tz) < 1.2) damage(r.to, r.dmg, r.src); r.m.removeFromParent(); arrows.splice(i, 1); } }
+  if (!over) stepAI(dt);
+  if (AUTO && !over) stepAuto();
+  if ((fogT -= dt) <= 0) { fogT = 0.2; updateFog(); }
+  for (const u of units) if (!alive(u) && u.deadT !== undefined) u.deadT += dt;
+  units = units.filter((u) => { if (!alive(u) && u.deadT > 6) { giveFigure(u); u.ring.removeFromParent(); return false; } return true; });
+}
+
+// ---------------------------------------------------------------------------------------------------- 10. fog of war: a cloud deck above the valley with holes where you see
+const FN = 88, FC = (HALF * 2) / FN;                     // fog cells (2 m)
+const fogVis = new Uint8Array(FN * FN), fogSeen = new Uint8Array(FN * FN), fogData = new Uint8Array(FN * FN), fogCur = new Float32Array(FN * FN);
+const fogTex = new THREE.DataTexture(fogData, FN, FN, THREE.RedFormat, THREE.UnsignedByteType); fogTex.magFilter = fogTex.minFilter = THREE.LinearFilter; fogTex.needsUpdate = true;
+let fogT = 0;
+function updateFog() {
+  fogVis.fill(0);
+  const see = (x, z, r) => { const cx = (x + HALF) / FC, cz = (z + HALF) / FC, rr = r / FC;
+    for (let j = Math.max(0, Math.floor(cz - rr)); j <= Math.min(FN - 1, Math.ceil(cz + rr)); j++) for (let i = Math.max(0, Math.floor(cx - rr)); i <= Math.min(FN - 1, Math.ceil(cx + rr)); i++) if ((i + 0.5 - cx) ** 2 + (j + 0.5 - cz) ** 2 < rr * rr) { fogVis[j * FN + i] = 1; fogSeen[j * FN + i] = 1; } };
+  for (const u of units) if (u.team === 0 && alive(u)) see(u.x, u.z, u.T.sight);
+  for (const b of buildings) if (b.team === 0 && alive(b)) see(b.x, b.z, b.B.sight);
+}
+const visibleAt = (x, z) => { const i = Math.floor((x + HALF) / FC), j = Math.floor((z + HALF) / FC); return i >= 0 && j >= 0 && i < FN && j < FN && fogVis[j * FN + i] === 1; };
+const seenAt = (x, z) => { const i = Math.floor((x + HALF) / FC), j = Math.floor((z + HALF) / FC); return i >= 0 && j >= 0 && i < FN && j < FN && fogSeen[j * FN + i] === 1; };
+const FOG_Y = 15, fogMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, fog: false,
+  uniforms: { tFog: { value: fogTex }, uTime: { value: 0 }, uHalf: { value: HALF }, uGround: { value: 8.5 } },
+  vertexShader: `varying vec3 vW; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+  fragmentShader: `uniform sampler2D tFog; uniform float uTime, uHalf, uGround; varying vec3 vW;
+    float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+    float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int k = 0; k < 5; k++) { s += a * n(p); p *= 2.03; a *= 0.5; } return s; }
+    void main() {
+      vec3 d = normalize(vW - cameraPosition);
+      vec3 g = vW + d * ((vW.y - uGround) / max(-d.y, 0.05));          // the ground point this pixel of the deck hides: holes line up with what units see
+      vec2 uv = g.xz / (2.0 * uHalf) + 0.5;
+      float v = texture2D(tFog, uv).r;                                   // 0 never seen, ~0.45 seen before, 1 in sight now
+      float c = fbm(g.xz * 0.045 + vec2(uTime * 0.012, uTime * 0.007)), c2 = fbm(g.xz * 0.16 - uTime * 0.02);
+      float edge = smoothstep(uHalf - 2.0, uHalf - 9.0, max(abs(g.x), abs(g.z)));
+      float a = v < 0.45 ? mix(0.975, 0.5, smoothstep(0.0, 0.45, v)) : mix(0.5, 0.0, smoothstep(0.5, 0.95, v + (c2 - 0.5) * 0.12));
+      a *= edge * (0.94 + 0.08 * c);
+      vec3 col = mix(vec3(0.016, 0.02, 0.03), vec3(0.06, 0.066, 0.082), c) * (v > 0.3 ? 1.35 : 1.0); // a dusky cloud deck: dark enough to hide, light enough to read as weather
+      gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }` });
+const fogDeck = new THREE.Mesh(new THREE.PlaneGeometry(HALF * 2 + 60, HALF * 2 + 60).rotateX(-Math.PI / 2), fogMat); fogDeck.position.y = FOG_Y; fogDeck.renderOrder = 5; scene.add(fogDeck);
+function drawFogTexture(dt) {
+  const k = Math.min(1, dt * 5);
+  for (let i = 0; i < fogCur.length; i++) { const t = fogVis[i] ? 255 : fogSeen[i] ? 112 : 0; fogCur[i] += (t - fogCur[i]) * k; fogData[i] = fogCur[i]; }
+  fogTex.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------------------------------------------- 11. camera: pan (keys, edges), zoom (wheel), turn (middle drag)
+const cam = { x: PB.x + 10, z: PB.z - 8, dist: 38, tdist: 38, yaw: 0, pitch: 0.98 };
+let titleYaw = 2.2; const keys = new Set(); let mouse = { x: innerWidth / 2, y: innerHeight / 2, in: false };
+function updateCamera(dt) {
+  let mx = 0, mz = 0; const sp = cam.dist * 0.9 * dt;
+  if (keys.has('KeyW') || keys.has('ArrowUp')) mz -= 1; if (keys.has('KeyS') && !selection.length || keys.has('ArrowDown')) mz += 1;
+  if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1; if (keys.has('KeyD') || keys.has('ArrowRight')) mx += 1;
+  if (mouse.in && ui.playing && !drag) { const m = 6; if (mouse.x < m) mx -= 1; if (mouse.x > innerWidth - m) mx += 1; if (mouse.y < m) mz -= 1; if (mouse.y > innerHeight - m) mz += 1; }
+  const c = Math.cos(cam.yaw), s = Math.sin(cam.yaw);
+  cam.x = Math.max(-EDGE, Math.min(EDGE, cam.x + (mx * c + mz * s) * sp)); cam.z = Math.max(-EDGE, Math.min(EDGE, cam.z + (-mx * s + mz * c) * sp));
+  cam.dist += (cam.tdist - cam.dist) * Math.min(1, dt * 8);
+  const title = ui.state === 'title'; fogDeck.visible = !title;     // the title shows the whole valley turning slowly, no fog of war
+  if (title) { titleYaw += dt * 0.04; const tx = PB.x + 6, tz = PB.z - 4, ty = heightAt(tx, tz);
+    focusObj.position.set(tx, ty, tz); camera.position.set(tx + Math.sin(titleYaw) * 46, ty + 24, tz + Math.cos(titleYaw) * 46); camera.lookAt(tx, ty, tz); camera.rotateY(0.3); return; } // keep right of the title text
+  const pitch = cam.pitch + (cam.dist - 62) * 0.002, gy = heightAt(cam.x, cam.z);
+  focusObj.position.set(cam.x, gy, cam.z);
+  camera.position.set(cam.x + Math.sin(cam.yaw) * Math.cos(pitch) * cam.dist, gy + Math.sin(pitch) * cam.dist, cam.z + Math.cos(cam.yaw) * Math.cos(pitch) * cam.dist);
+  camera.lookAt(cam.x, gy, cam.z);
+}
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+function groundAt(sx, sy) { // march the view ray to the height function: exact on any terrain, no mesh needed
+  ndc.set(sx / innerWidth * 2 - 1, -sy / innerHeight * 2 + 1); ray.setFromCamera(ndc, camera);
+  const o = ray.ray.origin, d = ray.ray.direction; let t = 0;
+  for (let i = 0; i < 300; i++) { const p = _v.copy(o).addScaledVector(d, t); const h = heightAt(p.x, p.z); if (p.y < h) { for (let k = 0; k < 8; k++) { t -= 0.5 ** (k + 1); _v.copy(o).addScaledVector(d, t); if (_v.y > heightAt(_v.x, _v.z)) t += 0.5 ** (k + 1); } return o.clone().addScaledVector(d, t); } t += 1; }
+  return null;
+}
+const toScreen = (x, y, z) => { _v.set(x, y, z).project(camera); return [(_v.x + 1) / 2 * innerWidth, (1 - _v.y) / 2 * innerHeight, _v.z < 1]; };
+function pickEntity(x, z, team, r = 1.4) {
+  let best = null, bd = r;
+  for (const u of units) if (alive(u) && (team === undefined || u.team === team) && (u.team === 0 || visibleAt(u.x, u.z))) { const d = Math.hypot(u.x - x, u.z - z); if (d < bd) { bd = d; best = u; } }
+  if (best) return best;
+  for (const b of buildings) if (alive(b) && (team === undefined || b.team === team) && (b.team === 0 || seenAt(b.x, b.z)) && edgeDist(b, x, z) < 0.5) return b;
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------------- 12. UI: HUD panels, command card, minimap, end screen
+const ui = createGameUI({ theme: 'fantasy', title: 'IRONVALE', subtitle: 'Mine gold, fell timber, raise a barracks and an army — then burn the Ashen Host’s keep before their warbands burn yours.',
+  camera, sfx, quality, audio, start: q.has('play') || SIM ? 'play' : 'title', hintTime: 30,
+  controls: [{ action: 'select', label: 'Select (drag a box)', keys: 'Mouse0' }, { action: 'command', label: 'Move / attack / gather', keys: 'Mouse2' },
+    { action: 'pan', label: 'Pan', keys: 'WASD' }, { action: 'zoom', label: 'Zoom', keys: 'Mouse' }, { action: 'keep', label: 'Select keep', keys: 'H', hint: false }, { action: 'center', label: 'Centre on selection', keys: 'Space', hint: false }] });
+const el = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.firstElementChild; };
+const resEl = ui.hud.add('top-left', el(`<div class="rts-res"><div class="lgu-card"><i style="background:radial-gradient(circle at 35% 30%,#fff6c0,#f0b020 45%,#8a5a00)"></i><span id="rg">0</span><small>gold</small></div><div class="lgu-card"><i style="background:radial-gradient(circle at 35% 30%,#e8c79a,#8a5a30 50%,#4a2a10)"></i><span id="rw">0</span><small>timber</small></div><div class="lgu-card"><i style="background:radial-gradient(circle at 35% 30%,#cfe2ff,#3f7ee8 50%,#16336a)"></i><span id="rp">0</span><small>/ ${POP_CAP}</small></div></div>`));
+const topEl = ui.hud.add('top-center', el(`<div class="rts-top lgu-card"></div>`));
+const cardEl = ui.hud.add('bottom-center', el(`<div class="rts-card lgu-panel"><div class="rts-sel"></div><div class="rts-cmds"></div></div>`));
+const selEl = cardEl.querySelector('.rts-sel'), cmdEl = cardEl.querySelector('.rts-cmds');
+const minimap = createMinimap({ terrain, size: HALF * 2, range: HALF * 2, shape: 'square', rotate: false, viewCone: false, arrow: false, contour: 0, diameter: 210, parent: ui.hud.slot('bottom-left') });
+minimap.element.classList.add('rts-mm');
+const mmFog = document.createElement('canvas'); mmFog.className = 'fow'; minimap.element.appendChild(mmFog);
+const mmMove = (e) => { const r = mmFog.getBoundingClientRect(), x = ((e.clientX - r.left) / r.width - 0.5) * HALF * 2, z = ((e.clientY - r.top) / r.height - 0.5) * HALF * 2; if (e.button === 2) commandAt(x, z); else { cam.x = x; cam.z = z; } };
+mmFog.addEventListener('mousedown', (e) => { e.stopPropagation(); mmMove(e); }); mmFog.addEventListener('contextmenu', (e) => e.preventDefault());
+const ICON = {
+  worker: '<path d="M6 20l7-7M13 13l4-9 3 3-9 4" stroke="currentColor" stroke-width="2" fill="none"/>',
+  soldier: '<path d="M5 19L17 7l2-3-3 2L4 18zM7 14l3 3" stroke="currentColor" stroke-width="2" fill="none"/>',
+  archer: '<path d="M6 4c8 2 12 8 14 16M6 4l14 16M14 4h6v6" stroke="currentColor" stroke-width="2" fill="none"/>',
+  barracks: '<path d="M3 20V10l9-6 9 6v10H3zM9 20v-6h6v6" stroke="currentColor" stroke-width="2" fill="none"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none"/>',
+};
+const costText = (c) => [c.gold ? `${c.gold}g` : '', c.wood ? `${c.wood}w` : ''].filter(Boolean).join(' ');
+let cardKey = '';
+function commands() {
+  const s = selection.filter(alive), b = s.length === 1 && s[0].isBuilding && s[0].team === 0 ? s[0] : null, workers = s.some((u) => u.type === 'worker' && u.team === 0);
+  const list = [];
+  if (b && b.progress >= 1) for (const t of b.B.trains) list.push({ key: 'QWE'[list.length], icon: t, label: TYPES[t].name, cost: TYPES[t].cost, ok: canAfford(0, TYPES[t].cost) && b.queue.length < 5 && pop(0) < POP_CAP, run: () => train(b, t) || ui.toast(pop(0) >= POP_CAP ? 'Population limit' : 'Not enough resources', { kind: 'bad', time: 1.4 }) });
+  if (workers) list.push({ key: 'QWE'[list.length], icon: 'barracks', label: 'Barracks', cost: BUILDINGS.barracks.cost, ok: canAfford(0, BUILDINGS.barracks.cost), run: () => startPlacing('barracks') });
+  if (s.some((u) => !u.isBuilding && u.team === 0)) list.push({ key: 'S', icon: 'stop', label: 'Stop', cost: {}, ok: true, run: () => s.forEach((u) => !u.isBuilding && order(u, { kind: 'stop' })) });
+  return list;
+}
+function refreshCard() {
+  const s = selection.filter(alive), list = commands();
+  const key = s.map((e) => e.id).join() + '|' + list.map((c) => c.ok).join();
+  if (key !== cardKey) {
+    cardKey = key; cmdEl.innerHTML = '';
+    for (const c of list) { const btn = document.createElement('button'); btn.disabled = !c.ok; btn.innerHTML = `<kbd>${c.key}</kbd><svg viewBox="0 0 24 24">${ICON[c.icon]}</svg>${c.label}<small>${costText(c.cost)}</small>`; btn.onclick = () => { c.run(); ui.sound('click'); }; cmdEl.appendChild(btn); }
+  }
+  if (!s.length) { selEl.innerHTML = `<b>No selection</b><div class="row">Drag a box over your units, or click a building.</div>`; return; }
+  if (s.length === 1) { const e = s[0], name = e.isBuilding ? e.B.name : e.T.name, hpk = Math.max(0, e.hp / e.maxHp);
+    let extra = e.isBuilding ? (e.progress < 1 ? `<div class="row">Under construction ${Math.round(e.progress * 100)}%</div>` : `<div class="rts-q">${e.queue.map((t, i) => `<span>${TYPES[t].name[0]}${i === 0 ? `<i style="width:${e.qT / TYPES[t].time * 100}%"></i>` : ''}</span>`).join('')}</div>`)
+      : `<div class="row"><span class="chip">${e.order.kind === 'gather' ? `Gathering ${e.order.node.kind === 'gold' ? 'gold' : 'timber'}` : e.order.kind === 'attack' ? 'Fighting' : e.order.kind === 'build' ? 'Building' : e.order.kind === 'move' ? 'Moving' : 'Idle'}</span>${e.carry ? `<span class="chip">carrying ${e.carry}</span>` : ''}<span class="chip">dmg ${e.T.dmg}</span><span class="chip">range ${e.T.range}</span></div>`;
+    selEl.innerHTML = `<b style="color:${e.team ? '#ff9a8a' : ''}">${name}</b><div class="hp"><i style="width:${hpk * 100}%;background:${hpk < 0.35 ? 'var(--u-bad)' : hpk < 0.65 ? 'var(--u-warn)' : 'var(--u-good)'}"></i></div><div class="row">${Math.ceil(e.hp)} / ${e.maxHp}</div>${extra}`; return; }
+  const counts = {}; for (const u of s) counts[u.T?.name || u.B.name] = (counts[u.T?.name || u.B.name] || 0) + 1;
+  selEl.innerHTML = `<b>${s.length} units</b><div class="row">${Object.entries(counts).map(([k, v]) => `<span class="chip">${v} × ${k}</span>`).join('')}</div>`;
+}
+const endEl = el(`<div class="rts-end"><div class="lgu-panel"><h1 class="lgu-h1" style="font-size:64px"></h1><p class="lgu-sub" style="margin:10px auto 18px"></p><button class="lgu-btn pri">Play again</button><button class="lgu-btn">Back to title</button></div></div>`);
+ui.root.appendChild(endEl);
+endEl.querySelectorAll('button')[0].onclick = () => { newGame(); ui.sound('confirm'); };
+endEl.querySelectorAll('button')[1].onclick = () => { newGame(); ui.quit(); };
+function endGame(win) {
+  if (over) return; over = true; won = win;
+  endEl.querySelector('h1').textContent = win ? 'Victory' : 'Defeat';
+  endEl.querySelector('p').textContent = win ? `The Ashen keep has fallen in ${fmt(time)}. Ironvale endures.` : `Your keep burned after ${fmt(time)}. Waves survived: ${ai.wave}.`;
+  if (!fast) { endEl.style.display = 'grid'; sfx.play(win ? 'powerup' : 'death', { volume: 0.6 }); }
+}
+const fmt = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+// ---------------------------------------------------------------------------------------------------- 13. mouse and keys
+const overlay = document.getElementById('overlay'), octx = overlay.getContext('2d');
+let drag = null, lastClick = { t: 0, id: 0 }, middle = null;
+const dom = renderer.domElement;
+dom.addEventListener('contextmenu', (e) => e.preventDefault());
+dom.addEventListener('mousemove', (e) => { mouse = { x: e.clientX, y: e.clientY, in: true }; if (drag) { drag.x1 = e.clientX; drag.y1 = e.clientY; } if (middle) { cam.yaw -= (e.clientX - middle.x) * 0.005; middle.x = e.clientX; } });
+document.addEventListener('mouseleave', () => (mouse.in = false));
+dom.addEventListener('wheel', (e) => { cam.tdist = Math.max(22, Math.min(100, cam.tdist * (1 + Math.sign(e.deltaY) * 0.12))); }, { passive: true });
+dom.addEventListener('mousedown', (e) => {
+  if (!ui.playing) return;
+  if (e.button === 1) { middle = { x: e.clientX }; e.preventDefault(); return; }
+  if (e.button === 2) { if (placing) { placing.ghost.removeFromParent(); placing = null; return; } const g = groundAt(e.clientX, e.clientY); if (g) commandAt(g.x, g.z); return; }
+  if (placing) { const g = groundAt(e.clientX, e.clientY); if (g) tryPlace(placing.type, g.x, g.z); return; }
+  drag = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, add: e.shiftKey };
+});
+addEventListener('mouseup', (e) => {
+  if (e.button === 1) middle = null;
+  if (e.button !== 0 || !drag) return;
+  const d = drag; drag = null;
+  const [x0, x1] = [Math.min(d.x0, d.x1), Math.max(d.x0, d.x1)], [y0, y1] = [Math.min(d.y0, d.y1), Math.max(d.y0, d.y1)];
+  let picked = [];
+  if (x1 - x0 < 6 && y1 - y0 < 6) {
+    const g = groundAt(d.x0, d.y0); const e1 = g && pickEntity(g.x, g.z, undefined, 1.6);
+    if (e1) { const now = performance.now(); if (!e1.isBuilding && e1.team === 0 && lastClick.id === e1.id && now - lastClick.t < 350) picked = units.filter((u) => alive(u) && u.team === 0 && u.type === e1.type && (([sx, sy, f]) => f && sx > 0 && sy > 0 && sx < innerWidth && sy < innerHeight)(toScreen(u.x, heightAt(u.x, u.z) + 1, u.z))); else picked = [e1]; lastClick = { t: now, id: e1.id }; }
+  } else picked = units.filter((u) => alive(u) && u.team === 0 && (([sx, sy, f]) => f && sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1)(toScreen(u.x, heightAt(u.x, u.z) + 0.9, u.z)));
+  selection = d.add ? [...new Set([...selection, ...picked])] : picked;
+  if (picked.length && picked[0].team === 0) sfx.play('ui-click', { volume: 0.25 });
+});
+addEventListener('keydown', (e) => {
+  keys.add(e.code); if (!ui.playing || e.repeat) return;
+  const c = commands().find((k) => k.key === e.key.toUpperCase());
+  if (c && c.ok) { c.run(); return; }
+  if (e.code === 'KeyH') { const h = buildings.find((b) => b.team === 0 && b.type === 'hall' && alive(b)); if (h) { selection = [h]; cam.x = h.x; cam.z = h.z + 6; } }
+  if (e.code === 'Space' && selection.length) { const s = selection.filter(alive); if (s.length) { cam.x = s.reduce((a, u) => a + u.x, 0) / s.length; cam.z = s.reduce((a, u) => a + u.z, 0) / s.length; } }
+});
+addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('blur', () => keys.clear());
+
+// ---------------------------------------------------------------------------------------------------- 14. a new game
+function newGame() {
+  for (const u of units) { if (alive(u)) crowd.remove(u.agent); giveFigure(u); u.ring.removeFromParent(); }
+  for (const b of buildings) { if (alive(b)) { grid.setBlocked(b.cells, false); b.fires?.forEach((f) => f.dispose()); } b.smoke?.dispose(); b.root.removeFromParent(); b.sel.removeFromParent(); for (const h of b.houses || []) { houses.splice(houses.indexOf(h), 1); h.dispose(); } }
+  for (const bn of banners) bn.cloth.parent.removeFromParent(); banners.length = 0;
+  for (const r of arrows) r.m.removeFromParent(); arrows.length = 0;
+  units = []; buildings = []; selection = []; time = 0; over = false; won = false; endEl.style.display = 'none';
+  res = [{ gold: 250, wood: 150 }, { gold: 200, wood: 150 }]; ai = { t: 150, wave: 0, flip: false };
+  for (const n of nodes) n.amount = n.max;
+  placeBuilding('hall', 0, PB.x, PB.z); placeBuilding('hall', 1, EB.x, EB.z); placeBuilding('barracks', 1, EB.x - 4, EB.z + 18);
+  for (let i = 0; i < 5; i++) order(spawnUnit('worker', 0, PB.x + 8 + (i % 3) * 1.4, PB.z - 8 + Math.floor(i / 3) * 1.4), { kind: 'gather', node: i < 3 ? nodes[0] : nodes[5], phase: 'go' });
+  for (let i = 0; i < 2; i++) spawnUnit('soldier', 0, PB.x + 12 + i * 1.6, PB.z - 12);
+  spawnUnit('archer', 0, PB.x + 15, PB.z - 10);
+  for (let i = 0; i < 4; i++) order(spawnUnit('worker', 1, EB.x - 8 + i, EB.z - 8), { kind: 'gather', node: nodes[1], phase: 'go' });
+  for (let i = 0; i < 3; i++) spawnUnit('soldier', 1, EB.x - 10 + i * 1.6, EB.z + 10);
+  for (let i = 0; i < 2; i++) spawnUnit('archer', 1, EB.x - 6 + i * 1.6, EB.z + 12);
+  fogSeen.fill(0); for (let j = 0; j < FN; j++) for (let i = 0; i < FN; i++) if (Math.hypot((i + 0.5) * FC - HALF - PB.x, (j + 0.5) * FC - HALF - PB.z) < 36) fogSeen[j * FN + i] = 1; // the home valley is known
+  updateFog(); fogCur.fill(0);
+  cam.x = PB.x + 10; cam.z = PB.z - 8; cam.tdist = cam.dist = 38;
+}
+newGame();
+ui.on('play', () => audio.start());
+
+// ?t=N: play N seconds on autopilot before the first frame (shots, tests); ?cam=x,z points the camera
+if (SIM) { fast = true; for (let t = 0; t < SIM; t += TICK) tick(TICK); fast = false; if (over) endEl.style.display = 'grid'; // the run ended during the autopilot: show its end screen
+  const fight = units.filter((u) => alive(u) && u.order.kind === 'attack'); if (fight.length) { cam.x = fight.reduce((s, u) => s + u.x, 0) / fight.length; cam.z = fight.reduce((s, u) => s + u.z, 0) / fight.length + 4; cam.tdist = cam.dist = 44; }
+  selection = units.filter((u) => alive(u) && u.team === 0 && u.type !== 'worker').slice(0, 10); }
+if (q.get('cam')) { const [x, z, d] = q.get('cam').split(',').map(Number); cam.x = x; cam.z = z; if (d) cam.tdist = cam.dist = d; }
+for (const b of buildings) if (b.progress >= 1) b.body.scale.y = 1;
+
+// ---------------------------------------------------------------------------------------------------- 15. the frame
+const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic', dof: false, godRays: 0.35, bloom: { strength: 0.35, radius: 0.4, threshold: 1.8 },
+  exposure: 1.2, vignette: 0.16, chromaticAberration: 0, grain: 0.01 }); // a strategy map reads edge to edge: light vignette, no fringes
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+const hook = exposeGame({ seed, debug: { renderer, scene, camera, THREE, sky, post }, step: (n, dt) => tick(dt), fixedStep: TICK,
+  state: () => ({ scene: over ? (won ? 'victory' : 'defeat') : ui.state, gold: Math.floor(res[0].gold), wood: Math.floor(res[0].wood), pop: pop(0), units: units.filter((u) => u.team === 0 && alive(u)).length,
+    enemies: units.filter((u) => u.team === 1 && alive(u)).length, buildings: buildings.filter((b) => b.team === 0 && alive(b)).length, wave: ai.wave, nextWave: Math.max(0, Math.round(ai.t)),
+    keep: Math.round(buildings.find((b) => b.team === 0 && b.type === 'hall')?.hp || 0), enemyKeep: Math.round(buildings.find((b) => b.team === 1 && b.type === 'hall')?.hp || 0),
+    selected: selection.length, camera: { x: cam.x, z: cam.z }, time, over, won }),
+  actions: { restart: newGame, start: () => ui.play(),
+    selectAll: () => { selection = units.filter((u) => alive(u) && u.team === 0 && u.type !== 'worker'); return selection.length; },
+    selectWorkers: () => { selection = units.filter((u) => alive(u) && u.team === 0 && u.type === 'worker'); return selection.length; },
+    command: (x, z) => commandAt(x, z), train: (type) => { const b = buildings.find((k) => k.team === 0 && alive(k) && k.B.trains.includes(type)); return b ? train(b, type) : false; },
+    build: (x, z) => !!tryPlace('barracks', x, z, 0, units.filter((u) => alive(u) && u.team === 0 && u.type === 'worker').slice(0, 3)), focus: (x, z) => { cam.x = x; cam.z = z; } } });
+
+await renderer.compileAsync(scene, camera); // compile the shaders off the main thread before the first frame (the title stays live meanwhile)
+let last = performance.now(), acc = 0; window.__frames = 0;
+const hudG = document.getElementById('rg'), hudW = document.getElementById('rw'), hudP = document.getElementById('rp');
+renderer.setAnimationLoop(() => {
+  quality.update();
+  const now = performance.now(), dt = Math.min((now - last) / 1000, 0.1); last = now;
+  if (ui.playing && !hook.paused && !over) { acc += dt; while (acc >= TICK) { tick(TICK); acc -= TICK; } }
+  updateCamera(dt);
+  // figures follow their agents; attacks swing the arm at the target
+  for (const u of units) {
+    const f = u.fig, o = f.object;
+    if (alive(u)) {
+      const vx = u.agent.vx, vz = u.agent.vy, sp = Math.hypot(vx, vz);
+      let want = sp > 0.3 ? Math.atan2(vx, vz) : u.rot; if (u.face && sp < 0.3) want = Math.atan2(u.face.x - u.x, u.face.z - u.z);
+      let dr = Math.atan2(Math.sin(want - u.rot), Math.cos(want - u.rot)); u.rot += dr * Math.min(1, dt * 10);
+      o.position.set(u.x, heightAt(u.x, u.z), u.z); o.rotation.y = u.rot;
+      const vis = u.team === 0 || visibleAt(u.x, u.z); o.visible = vis;
+      const sw = u.swing > 0 ? Math.sin((1 - u.swing / 0.45) * Math.PI) : 0;
+      const aim = u.face && (u.swing > 0 || u.T.ranged && u.order.kind === 'attack') ? _v.set(u.face.x, heightAt(u.face.x, u.face.z) + 1.6 - sw * 1.4, u.face.z).clone() : null;
+      u.animT = (u.animT || 0) + dt; if ((vis && near(u.x, u.z)) || u.animT > 0.25) { f.update(u.animT, { aim }); u.animT = 0; } // off-screen figures animate at 4 Hz
+      u.ring.visible = selection.includes(u); if (u.ring.visible) u.ring.position.set(u.x, heightAt(u.x, u.z) + 0.12, u.z);
+    } else { f.update(dt); if (u.deadT > 4) o.position.y -= dt * 0.4; }
+  }
+  for (const b of buildings) {
+    b.sel.visible = alive(b) && selection.includes(b);
+    if (b.dying) { b.dying += dt; b.root.position.y -= dt * 2.2; b.root.rotation.z = Math.sin(b.dying * 13) * 0.01; if (b.dying > 4) { b.root.visible = false; b.dying = 0; } }
+    if (alive(b)) { const vis = b.team === 0 || seenAt(b.x, b.z); b.root.visible = vis;
+      if (b.hp < b.maxHp * 0.5 && b.progress >= 1 && !b.smoke) b.smoke = createParticles({ scene, preset: 'smoke', position: [b.x, heightAt(b.x, b.z) + 7, b.z], scale: 0.8 });
+      b.smoke?.update(dt, camera); b.fires?.forEach((f) => f.update(dt, camera)); }
+  }
+  for (const r of arrows) { const k = r.t, x = r.from.x + (r.tx - r.from.x) * k, z = r.from.z + (r.tz - r.from.z) * k, y = r.from.y + (heightAt(r.tx, r.tz) + 1.1 - r.from.y) * k + Math.sin(k * Math.PI) * r.arc;
+    r.m.lookAt(x, y, z); r.m.position.set(x, y, z); }
+  for (let i = markers3d.length - 1; i >= 0; i--) { const m = markers3d[i]; m.t += dt; m.m.scale.setScalar(1.6 - m.t * 1.4); m.m.material.opacity = 1 - m.t / 0.6; if (m.t > 0.6) { m.m.removeFromParent(); markers3d.splice(i, 1); } }
+  for (const bn of banners) { bn.t += dt; const p = bn.cloth.geometry.attributes.position; for (let i = 0; i < p.count; i++) { const x0 = bn.base[i * 3], y0 = bn.base[i * 3 + 1]; p.setZ(i, Math.sin(x0 * 2.6 - bn.t * 5 + y0 * 0.7) * 0.16 * x0); } p.needsUpdate = true; bn.cloth.geometry.computeVertexNormals(); }
+  if (placing) { const g = groundAt(mouse.x, mouse.y); if (g) { const x = Math.round(g.x), z = Math.round(g.z); placing.ghost.position.set(x, heightAt(x, z), z); placing.ghost.material.color.set(canPlace(placing.type, x, z) && canAfford(0, BUILDINGS[placing.type].cost) ? 0x5aff8a : 0xff4a3a); } }
+  for (const k in fx) fx[k].update(dt, camera);
+  drawFogTexture(dt); fogMat.uniforms.uTime.value += dt;
+  terrain.update(dt, camera); foliage.update(dt, camera); sky.update(dt, camera); kit.update(dt); for (const h of houses) h.update(dt, camera); sfx.update?.(dt, camera); audio.update(dt, camera);
+  juice.update();
+  post.render(dt);
+  drawOverlay();
+  // HUD
+  hudG.textContent = Math.floor(res[0].gold); hudW.textContent = Math.floor(res[0].wood); hudP.textContent = pop(0);
+  topEl.innerHTML = over ? (won ? 'Victory' : 'Defeat') : ai.t < 20 ? `<small>Enemy wave ${ai.wave + 1}</small><span style="color:var(--u-bad)">marching in ${Math.ceil(ai.t)} s</span>` : `<small>Next enemy wave</small>${fmt(ai.t)} · ${fmt(time)} played`;
+  refreshCard();
+  window.__frames++;
+});
+
+function drawOverlay() {
+  const dpr = Math.min(devicePixelRatio, 2), W = innerWidth, H = innerHeight;
+  if (overlay.width !== W * dpr || overlay.height !== H * dpr) { overlay.width = W * dpr; overlay.height = H * dpr; overlay.style.width = W + 'px'; overlay.style.height = H + 'px'; }
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0); octx.clearRect(0, 0, W, H);
+  const bar = (x, y, w, k, col) => { octx.fillStyle = 'rgba(0,0,0,0.7)'; octx.fillRect(x - w / 2 - 1, y - 1, w + 2, 5); octx.fillStyle = col; octx.fillRect(x - w / 2, y, w * k, 3); };
+  const hpCol = (k, team) => team ? (k < 0.35 ? '#ff4030' : '#ff6a50') : (k < 0.35 ? '#ff5a3a' : k < 0.65 ? '#ffc040' : '#6ae070');
+  const scale = 62 / cam.dist;
+  for (const u of units) {
+    if (!alive(u) || !u.fig.object.visible) continue;
+    if (u.hp >= u.maxHp && !selection.includes(u)) continue;
+    const [sx, sy, f] = toScreen(u.x, heightAt(u.x, u.z) + 2.25, u.z); if (!f) continue;
+    bar(sx, sy, 26 * scale, u.hp / u.maxHp, hpCol(u.hp / u.maxHp, u.team));
+  }
+  for (const b of buildings) {
+    if (!alive(b) || !b.root.visible) continue;
+    const show = b.hp < b.maxHp || selection.includes(b) || b.progress < 1; if (!show) continue;
+    const [sx, sy, f] = toScreen(b.x, heightAt(b.x, b.z) + (b.type === 'hall' ? 14 : 8), b.z); if (!f) continue;
+    bar(sx, sy, 90 * scale, b.hp / b.maxHp, hpCol(b.hp / b.maxHp, b.team));
+    if (b.progress < 1) { octx.fillStyle = 'rgba(0,0,0,0.7)'; octx.fillRect(sx - 45 * scale - 1, sy + 6, 90 * scale + 2, 4); octx.fillStyle = '#ffd060'; octx.fillRect(sx - 45 * scale, sy + 7, 90 * scale * b.progress, 2); }
+    else if (b.queue.length && b.team === 0) { octx.fillStyle = '#9fd0ff'; octx.fillRect(sx - 45 * scale, sy + 7, 90 * scale * b.qT / TYPES[b.queue[0]].time, 2); }
+  }
+  if (drag && (Math.abs(drag.x1 - drag.x0) > 4 || Math.abs(drag.y1 - drag.y0) > 4)) {
+    octx.fillStyle = 'rgba(120,200,255,0.12)'; octx.strokeStyle = 'rgba(160,220,255,0.9)'; octx.lineWidth = 1.5;
+    const x = Math.min(drag.x0, drag.x1), y = Math.min(drag.y0, drag.y1), w = Math.abs(drag.x1 - drag.x0), h = Math.abs(drag.y1 - drag.y0);
+    octx.fillRect(x, y, w, h); octx.strokeRect(x + 0.5, y + 0.5, w, h);
+  }
+  // minimap: fog and the camera's view on top of the painted map
+  const view = minimap.element.querySelector('canvas'); const D = view.clientWidth || 210;
+  if (mmFog.width !== D * dpr) { mmFog.width = mmFog.height = D * dpr; mmFog.style.width = mmFog.style.height = D + 'px'; }
+  const m = mmFog.getContext('2d'); m.setTransform(1, 0, 0, 1, 0, 0); m.clearRect(0, 0, mmFog.width, mmFog.height);
+  const cs = mmFog.width / FN;
+  for (let j = 0; j < FN; j++) for (let i = 0; i < FN; i++) { const v = fogCur[j * FN + i]; if (v > 250) continue; m.fillStyle = `rgba(4,6,10,${(0.92 - v / 255 * 0.9).toFixed(2)})`; m.fillRect(i * cs, j * cs, cs + 0.6, cs + 0.6); }
+  const w2s = (x, z) => [(x / (HALF * 2) + 0.5) * mmFog.width, (z / (HALF * 2) + 0.5) * mmFog.height];
+  for (const b of buildings) if (alive(b) && b.root.visible) { const [x, y] = w2s(b.x - b.w / 2, b.z - b.d / 2); m.fillStyle = TEAM[b.team].color; m.strokeStyle = '#000a'; m.lineWidth = dpr; m.fillRect(x, y, b.w / HALF / 2 * mmFog.width, b.d / HALF / 2 * mmFog.height); m.strokeRect(x, y, b.w / HALF / 2 * mmFog.width, b.d / HALF / 2 * mmFog.height); }
+  for (const u of units) if (alive(u) && u.fig.object.visible) { const [x, y] = w2s(u.x, u.z); m.fillStyle = selection.includes(u) ? '#fff' : TEAM[u.team].color; m.fillRect(x - 1.5 * dpr, y - 1.5 * dpr, 3 * dpr, 3 * dpr); }
+  for (const n of nodes) if (n.kind === 'gold' && n.amount > 0 && seenAt(n.x, n.z)) { const [x, y] = w2s(n.x, n.z); m.fillStyle = '#ffd040'; m.beginPath(); m.arc(x, y, 2.5 * dpr, 0, 6.3); m.fill(); }
+  const corners = [[0, 0], [innerWidth, 0], [innerWidth, innerHeight], [0, innerHeight]].map(([x, y]) => { const g = groundAt(x, y) || _v.set(cam.x, 0, cam.z - cam.dist).clone(); g.x = Math.max(-HALF, Math.min(HALF, g.x)); g.z = Math.max(-HALF, Math.min(HALF, g.z)); return g; });
+  m.strokeStyle = 'rgba(255,255,255,0.85)'; m.lineWidth = 1.5 * dpr; m.beginPath(); corners.forEach((c, i) => { const [x, y] = w2s(c.x, c.z); i ? m.lineTo(x, y) : m.moveTo(x, y); }); m.closePath(); m.stroke();
+  minimap.update({ x: 0, z: 0 }, 0);
+}
+</script>
+</body>
+</html>

@@ -1,11 +1,11 @@
 /**
- * lens-graphics/skinning.js: Pixar-clean GPU Dual Quaternion Skinning (DQS) & UE5-style Pose Inertialization, for three.js r160 and later.
+ * lens-graphics/skinning.js: Pixar-clean GPU Dual Quaternion Skinning (DQS) & pose inertialization, for three.js r160 and later.
  *
  * Replaces Three.js Linear Blend Skinning (LBS) in-place via shader chunk injection (reading Three.js's existing
  * `getBoneMatrix` bone texture so any bone count works with zero extra CPU uploads and full CSM shadow compatibility),
  * eliminating "candy-wrapper" volume collapse when wrists, shoulders, waists, and hips twist.
  *
- * Also provides `createInertializer(bones, opts)`: critically damped spring pose-difference decay (Gears 5 / UE5
+ * Also provides `createInertializer(bones, opts)`: critically damped spring pose-difference decay (Gears 5
  * Inertialization) that eliminates animation pops across abrupt transitions (sprint -> vault -> mantle -> hit -> sprint)
  * with C1 velocity continuity.
  *
@@ -192,7 +192,7 @@ export function enableDualQuaternionSkinning(target, opts = {}) {
 }
 
 /**
- * UE5 / Gears 5 Critically Damped Spring Pose Inertialization.
+ * Critically damped spring pose inertialization (after the Gears 5 talk).
  * Smooths abrupt animation transitions (sprint -> vault -> mantle -> hit -> idle) by decaying
  * the exact quaternion rotation & hip-position deltas with C1 velocity continuity instead of popping.
  */

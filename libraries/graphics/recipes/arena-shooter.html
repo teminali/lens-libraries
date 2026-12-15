@@ -22,10 +22,11 @@
   #cross:before, #cross:after { content: ''; position: absolute; background: #fff; box-shadow: 0 0 2px #000; } #cross:before { left: 9px; top: 0; width: 2px; height: 20px; } #cross:after { top: 9px; left: 0; height: 2px; width: 20px; }
   #mark { left: 50%; top: 50%; width: 28px; height: 28px; margin: -14px; border: 2px solid #fff; transform: rotate(45deg) scale(.6); opacity: 0; transition: opacity .12s; }
   #banner { left: 50%; top: 30%; transform: translateX(-50%); font: 900 44px system-ui; letter-spacing: .3em; opacity: 0; transition: opacity .4s; }
-  .screen { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(#0007, #000d); z-index: 50; text-align: center; }
+  .screen { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(#0002 30%, #0008); z-index: 50; text-align: center; }
   .screen h1 { font-weight: 900; letter-spacing: .25em; margin: 0 0 10px; font-size: 46px; } .screen p { opacity: .8; margin: 0 0 22px; line-height: 1.6; }
   .screen button { font: 700 18px system-ui; padding: 14px 38px; border: 0; border-radius: 999px; background: #ffd166; color: #222; cursor: pointer; }
   #over { display: none; }
+  body:has(#start) .hud { visibility: hidden; } /* the title card stands alone: no crosshair across its text */
 </style>
 <script type="importmap">
 { "imports": {
@@ -61,7 +62,7 @@ const q = new URLSearchParams(location.search);
 const seed = testSeed(11), rng = createRng(seed), random = () => rng.next();
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
-renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.toneMappingExposure = 0.82;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.toneMappingExposure = 0.82; // r186: PCF is the soft one
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.03, 5000); scene.add(camera); // in the scene: the rifle hangs from it
@@ -243,7 +244,7 @@ const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic' });
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 
 const alive = () => enemies.filter((e) => !e.dead).length;
-const hook = exposeGame({ seed, input, step: (n, dt) => tick(dt),
+const hook = exposeGame({ seed, debug: { renderer, scene, camera, sky, post, THREE }, input, step: (n, dt) => tick(dt),
   state: () => ({ scene: mode, health: Math.round(me.health), maxHealth: 100, ammo: gun.ammo, reloading: gun.state === 'reloading', wave: waves.wave, score: score.score, combo: score.combo,
     multiplier: score.multiplier, enemies: alive(), player: player.position, time: playT, over: mode === 'over',
     nearest: enemies.filter((e) => !e.dead).map((e) => ({ x: e.x, y: 1.2, z: e.y, d: Math.hypot(e.x - target.x, e.y - target.y) })).sort((a, b) => a.d - b.d)[0] || null }),

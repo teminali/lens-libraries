@@ -51,6 +51,13 @@
  *   destroy() }
  * Touch buttons and the stick press the control's first key (synthetic keydown/keyup that carry .code) or input.hold(action) when an input is given, so a page
  * that reads keys works on a phone unchanged. Esc is the UI's: a page that also opens its own menu on Esc should stop doing so.
+ *
+ * API: createGameUI({ theme: 'glass', tokens, title, subtitle, playLabel, controls: [{ action, label, keys, pad, touch }], start: 'title' | 'play', pointerLock, camera, audio, quality }) -> ui
+ *   (createShell makes one: shell.ui) ui: state 'title' | 'loading' | 'hud' | 'pause', playing, paused, device, on('play' | 'pause' | 'resume' | 'quit', fn) -> off,
+ *   loading.track(promise, label) -> promise, hud.add(slot, element | text) -> element (slots: top-left top-center top-right center bottom-left bottom-center),
+ *   toast(text, { kind: 'info' | 'good' | 'warn' | 'bad', time: 3 }) -> { close() }, objective(text, { detail }) -> { set(text, detail), done(), remove() },
+ *   bar({ label, value, max, color, segments, slot }) -> { set(value, max), remove() }, gauge({ max, unit: 'km/h', label, slot }) -> { set(value), gear(text), remove() },
+ *   crosshair(style) -> { set, spread, hit() }, hurt(amount), vignette(level), touch { vector, down(action) }
  */
 import { createSettings } from './settings.js';
 
@@ -120,7 +127,7 @@ function css() {
   if (cssDone || !hasDom) return; cssDone = true;
   const s = document.createElement('style'); s.id = 'lgu-css';
   s.textContent = `.lgu{position:fixed;inset:0;z-index:30;pointer-events:none;font-family:var(--u-font);color:var(--u-fg);line-height:1.3;-webkit-font-smoothing:antialiased;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;--u-pad:clamp(12px,2.2vw,24px)}
-.lgu *{box-sizing:border-box}.lgu button{font:inherit;color:inherit}.lgu [hidden]{display:none!important}
+.lgu *{box-sizing:border-box}.lgu button{font:inherit;color:inherit}
 .lgu-hud,.lgu-touch{isolation:isolate}.lgu-hud{position:absolute;inset:0;transition:opacity .4s}.lgu:not([data-screen=hud]):not([data-screen=pause]) .lgu-hud{opacity:0;visibility:hidden}
 .lgu-grid{position:absolute;inset:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto) minmax(0,1fr);grid-template-rows:auto 1fr auto;gap:12px;
  padding:max(var(--u-pad),env(safe-area-inset-top)) max(var(--u-pad),env(safe-area-inset-right)) max(var(--u-pad),env(safe-area-inset-bottom)) max(var(--u-pad),env(safe-area-inset-left))}
@@ -213,9 +220,10 @@ function css() {
 .lgu-tb.big{width:78px;height:78px;font-size:13px}.lgu-tb.on{background:var(--u-accent);color:var(--u-on-accent);border-color:transparent}
 .lgu-tpause{display:none;width:44px;height:44px;border-radius:50%;place-items:center;pointer-events:auto;cursor:pointer;color:var(--u-fg)}.lgu.touch-on .lgu-tpause{display:grid}.lgu-tpause svg{width:18px;height:18px}
 body.lgu-kb .lgs :focus{outline:2px solid var(--lgs-a);outline-offset:2px}
-.lgu-rm *,.lgu-rm{animation:none!important;transition-property:opacity,visibility!important}.lgu-rm .lgu-btn:hover{transform:none}
-@media (prefers-reduced-motion:reduce){.lgu *,.lgu{animation:none!important;transition-property:opacity,visibility!important}.lgu-btn:hover{transform:none}}
-@media (max-width:640px){.lgu-title{align-items:flex-end;background:linear-gradient(0deg,var(--u-scrim) 0,var(--u-scrim) 58%,transparent 100%)}.lgu-title-in{padding-bottom:64px}.lgu-btn{font-size:16px;min-height:46px}.lgu-panel{padding:18px}.lgu-chip{font-size:12px}.lgu-gauge{--s:118px!important}.lgu-bar{--w:min(190px,44vw)!important;padding:5px 9px 7px}.lgu-bar-h{font-size:11px;margin-bottom:4px}.lgu-bar-t{height:7px}.lgu-pr{font-size:13px}}`;
+.lgu.lgu-rm,.lgu.lgu-rm *{animation:none;transition-property:opacity,visibility}.lgu.lgu-rm .lgu-btn:hover{transform:none}
+@media (prefers-reduced-motion:reduce){.lgu.lgu,.lgu.lgu *{animation:none;transition-property:opacity,visibility}.lgu-btn:hover{transform:none}}
+@media (max-width:640px){.lgu-title{align-items:flex-end;background:linear-gradient(0deg,var(--u-scrim) 0,var(--u-scrim) 58%,transparent 100%)}.lgu-title-in{padding-bottom:64px}.lgu-btn{font-size:16px;min-height:46px}.lgu-panel{padding:18px}.lgu-chip{font-size:12px}.lgu-gauge{width:min(var(--s),118px);height:min(var(--s),118px)}.lgu-bar{width:min(var(--w,220px),190px,44vw);padding:5px 9px 7px}.lgu-bar-h{font-size:11px;margin-bottom:4px}.lgu-bar-t{height:7px}.lgu-pr{font-size:13px}}
+.lgu [hidden],.lgu *[hidden]{display:none}`;
   document.head.appendChild(s);
 }
 

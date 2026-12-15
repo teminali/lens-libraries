@@ -1,0 +1,128 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics building</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#l{position:fixed;left:10px;top:8px;color:#fff;font:12px/1.4 system-ui;opacity:.8;text-shadow:0 1px 2px #000}#h{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);color:#fff;font:600 14px system-ui;background:rgba(0,0,0,.45);padding:6px 12px;border-radius:6px;display:none}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="l"></div><div id="h"></div><script type="module">
+// The building part in a whole scene: sky, terrain with a levelled pad, grass, a hero who walks in (collide.js), photoreal post, the quality governor.
+// ?kind=villa|beach|cabin|cottage|farmhouse|barn|japanese|mediterranean|medieval|shop|apartment|tower|temple|lighthouse  ?t=10 (hours)
+// ?cam=wide|facade|inside|door|aerial|back|hero  ?room=living (inside)  ?corner=bl|br|tl|tr  ?open=all|front,patio  ?town=street|village
+// ?scene=island (island terrain + ocean, kind modern by default) ?post=0 ?grass=0 ?hero=0 ?auto=0 (quality governor off) ?q=high ?ground=flat ?seed=1 ?aerial=0
+// play: WASD walk (Shift run), F opens / closes the door in front of you, drag to orbit, wheel to zoom, L toggles the lights.
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+import { createCollisionWorld } from 'lens-graphics/collide.js';
+import { createQuality } from 'lens-graphics/settings.js';
+import { createBuilding, createTown, levelGround, levelTerrain } from 'lens-graphics/building.js';
+const q = new URLSearchParams(location.search), on = (k, d = true) => (q.has(k) ? q.get(k) !== '0' : d);
+const island = q.get('scene') === 'island';
+const kind = q.get('kind') || (island ? 'modern' : 'villa'), camMode = q.get('cam') || 'wide', hour = Number(q.get('t') ?? 10.5);
+const tStart = performance.now();
+const T = (label, t0) => console.info(label, (performance.now() - t0).toFixed(0), 'ms');
+const renderer = new THREE.WebGLRenderer({ antialias: !on('post') }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = Number(q.get('exp') || 0.7); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const quality = createQuality({ renderer, tier: q.get('q') || 'high', auto: on('auto'), setPixelRatio: !on('post') });
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(Number(q.get('fov') || 55), innerWidth / innerHeight, 0.05, island ? 20000 : 6000);
+const target = new THREE.Object3D(); scene.add(target);
+let t0 = performance.now();
+const sky = createSky({ renderer, scene, time: hour, clouds: 0.35, shadowSize: 70, shadowTarget: target, ...(q.has('aerial') ? { aerial: on('aerial') } : {}) });
+T('sky', t0);
+// a hillside falling away to the front (+z); the house gets a flat pad, and terrain, grass, hero and house all read the same levelled ground
+const hill = q.get('ground') === 'flat' ? () => 0 : (x, z) => -0.07 * z + 1.2 * Math.sin(x * 0.05) * Math.cos(z * 0.04) + 0.5 * Math.sin(x * 0.13 + z * 0.07) - 6 * Math.exp(-((z - 60) ** 2) / 900);
+const opts = { kind, seed: Number(q.get('seed') || 1), position: [0, 0, 0], rotation: Number(q.get('rot') || 0) };
+let ground, terrain, ocean = null;
+if (island) { // ?scene=island: the island terrain and the FFT ocean; the house goes on the flattest grass site near the shore, its front to the sea
+  t0 = performance.now(); terrain = createTerrain({ renderer, scene, camera, sky, preset: 'island', size: Number(q.get('size') || 1600), seed: Number(q.get('iseed') || 7) }); T('terrain', t0);
+  let best = null, R = (() => { let a = 99; return () => ((a = (a * 16807) % 2147483647) / 2147483647); })();
+  for (let k = 0; k < 80; k++) {
+    const p = terrain.randomPoint({ biome: 'grass', minHeight: 3, maxHeight: 40, maxSlope: 0.18, random: R }); if (!p) continue;
+    const sd = terrain.fieldAt ? terrain.fieldAt('shoreDistance', p.x, p.z) : 60; if (sd < 25 || sd > 220) continue;
+    let lo = Infinity, hi = -Infinity; for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) { const h = terrain.heightAt(p.x + i * 8, p.z + j * 8); lo = Math.min(lo, h); hi = Math.max(hi, h); }
+    if (!best || hi - lo < best.r) best = { p, r: hi - lo };
+  }
+  const site = best ? best.p : new THREE.Vector3(0, terrain.heightAt(0, 0), 0);
+  const e = 6, gx = terrain.heightAt(site.x + e, site.z) - terrain.heightAt(site.x - e, site.z), gz = terrain.heightAt(site.x, site.z + e) - terrain.heightAt(site.x, site.z - e);
+  opts.position = [site.x, 0, site.z]; opts.rotation = q.has('rot') ? Number(q.get('rot')) : Math.atan2(-gx, -gz);    // front (+Z) faces downhill, to the sea
+  levelTerrain(terrain, opts); ground = terrain.heightAt;
+  t0 = performance.now(); try { const { createOcean } = await import('lens-graphics/ocean.js'); ocean = createOcean({ renderer, scene, sky, terrain, preset: q.get('sea') || 'tropical' }); } catch (err) { console.warn('ocean.js not available', err.message); } T('ocean', t0);
+} else {
+  ground = q.get('town') ? hill : levelGround(hill, opts);
+  t0 = performance.now(); terrain = createTerrain({ renderer, scene, camera, height: ground, size: 2000, water: false, seaLevel: -100, seed: 4 });   // no sea here: sea level under all the ground (else what is below 0 is drawn as seabed) T('terrain', t0);
+}
+const world = createCollisionWorld({ heightAt: ground });
+t0 = performance.now();
+let house, town;
+if (q.get('town')) { town = createTown({ renderer, scene, sky, heightAt: ground, layout: q.get('town'), count: Number(q.get('n') || 7), kinds: (q.get('kinds') || 'cottage,shop,farmhouse,cabin,mediterranean,medieval,shop').split(',') }); house = town.buildings[1]; world.add(town); }
+else house = createBuilding({ renderer, scene, sky, heightAt: ground, world, ...opts });
+T('building', t0);
+const openList = q.get('open'); if (openList) for (const d of (town ? town.doors : house.doors)) if (openList === 'all' || openList.split(',').includes(d.name)) { d.open(); d.t = 1; d.apply(); }
+let grass = null;
+if (on('grass')) { t0 = performance.now(); try { const { createGrass } = await import('lens-graphics/grass.js'); grass = createGrass({ renderer, scene, camera, terrain, heightAt: ground, kind: 'meadow', exclude: (town ? town.buildings : [house]).map((b) => ({ polygon: b.footprint })) }); } catch (e) { console.warn('grass.js not available', e.message); } T('grass', t0); }
+// camera presets from the building's own data
+const b = house.bounds, c = b.getCenter(new THREE.Vector3()), size = b.getSize(new THREE.Vector3());
+const r0 = house.plan.storeys[0].rect, floorY = house.rooms[0].floor, front = house.object.position.z + r0[3];
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+let eye, look, heroAt = null;
+const frontDoor = house.doors.find((d) => d.name === 'front') || house.doors[0];
+if (camMode === 'facade') { eye = V(c.x + size.x * 0.32, floorY + 1.7, front + 7.5); look = V(c.x - size.x * 0.05, floorY + 2.6, front - 1); }
+else if (camMode === 'inside') {
+  const want = q.get('room') || ['living', 'shop', 'keeper', 'flat', 'sanctuary', 'barn', 'lobby', 'hall'].find((n) => house.rooms.some((r) => r.name === n || r.type === n)) || house.rooms[0].name;
+  const rm = house.rooms.find((r) => r.name === want) || house.rooms.find((r) => r.type === want) || house.rooms[0];
+  const [x0, z0, x1, z1] = rm.rect, ox = house.object.position.x, oz = house.object.position.z, cr = q.get('corner') || 'bl';
+  const ex = cr.includes('r') ? x1 - 0.55 : x0 + 0.55, ez = cr.includes('b') ? z0 + 0.55 : z1 - 0.55;
+  eye = V(ox + ex, rm.floor + 1.55, oz + ez); look = V(ox + (x0 + x1) / 2 + (ex < (x0 + x1) / 2 ? 1 : -1) * (x1 - x0) * 0.2, rm.floor + 1.0, oz + (z0 + z1) / 2 + (ez < (z0 + z1) / 2 ? 1 : -1) * (z1 - z0) * 0.2);
+  camera.fov = Number(q.get('fov') || 70); camera.updateProjectionMatrix();
+} else if (camMode === 'door') { const d = house.doors.find((x) => x.name === (q.get('door') || 'front')) || frontDoor; const o = d.spec.outward || [0, 1]; const ow = V(o[0], 0, o[1]).applyAxisAngle(V(0, 1, 0), house.object.rotation.y); eye = d.position.clone().addScaledVector(ow, 4.2).add(V(ow.z * 1.2, 0.5, -ow.x * 1.2)); look = d.position.clone().add(V(0, -0.1, 0)); }
+else if (camMode === 'aerial') { eye = V(c.x + size.x * 1.1, c.y + size.y * 2.2 + 12, c.z + size.z * 1.6 + 10); look = c.clone(); }
+else if (camMode === 'back') { eye = V(c.x - size.x * 0.7, floorY + 4, house.object.position.z + r0[1] - size.z * 0.9 - 6); look = V(c.x, floorY + 2.5, c.z); }
+else { eye = V(c.x + size.x * 0.75 + 4, floorY + size.y * 0.32 + 1.5, c.z + size.z * 1.05 + 8); look = V(c.x - size.x * 0.06, floorY + size.y * 0.3, c.z); }
+if (q.get('eye')) eye = V(...q.get('eye').split(',').map(Number)); if (q.get('look')) look = V(...q.get('look').split(',').map(Number));
+// the hero: stands outside the front door (or where the camera looks), walks with WASD, collides with walls, doors and furniture through collide.js
+let hero = null;
+if (on('hero')) {
+  t0 = performance.now();
+  try {
+    const { createCharacter } = await import('lens-graphics/character.js');
+    const o = frontDoor.spec.outward || [0, 1], ow = V(o[0], 0, o[1]).applyAxisAngle(V(0, 1, 0), house.object.rotation.y);
+    const ent = (town ? town.buildings[0] : house).entrance;                      // outside the front door, clear of decks, pool and pergola
+    heroAt = camMode === 'inside' ? look.clone() : camMode === 'door' ? frontDoor.position.clone().addScaledVector(ow, 1.6) : ent.position.clone();
+    hero = createCharacter({ scene, heightAt: ground, world, position: [heroAt.x, heroAt.y, heroAt.z], heading: camMode === 'inside' ? Math.atan2(-ow.x, -ow.z) : ent.heading });
+  } catch (e) { console.warn('character.js not available', e.message); }
+  T('hero', t0);
+}
+camera.position.copy(eye); camera.lookAt(look); target.position.copy(look); target.position.y = floorY;
+let yaw = Math.atan2(eye.x - look.x, eye.z - look.z), pitch = Math.asin((eye.y - look.y) / eye.distanceTo(look)), dist = eye.distanceTo(look), drag = null, follow = camMode === 'hero';
+addEventListener('pointerdown', (e) => (drag = [e.clientX, e.clientY])); addEventListener('pointerup', () => (drag = null));
+addEventListener('pointermove', (e) => { if (!drag) return; yaw -= (e.clientX - drag[0]) * 0.005; pitch = Math.max(-1.2, Math.min(1.45, pitch + (e.clientY - drag[1]) * 0.005)); drag = [e.clientX, e.clientY]; place(); });
+addEventListener('wheel', (e) => { dist = Math.max(0.5, Math.min(400, dist * (1 + e.deltaY * 0.001))); place(); });
+addEventListener('keydown', (e) => {
+  if (['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code) && hero) { follow = true; dist = Math.min(dist, 5); }
+  if (e.code === 'KeyF') { const p = hero ? hero.position : look; const d = (town || house).doorNear(p, 2.2); if (d) d.toggle(); }
+  if (e.code === 'KeyL') house.setLights(!house.lightsOn);
+});
+function place() { camera.position.set(look.x + Math.sin(yaw) * Math.cos(pitch) * dist, look.y + Math.sin(pitch) * dist, look.z + Math.cos(yaw) * Math.cos(pitch) * dist); camera.lookAt(look); }
+let followCam = null;
+if (camMode === 'hero' && hero) { try { const { createFollowCamera } = await import('lens-graphics/camera.js'); followCam = createFollowCamera({ camera, target: hero, heightAt: ground, world, dom: renderer.domElement }); } catch (e) { console.warn('camera.js not available', e.message); } }
+let post = null;
+if (on('post')) { try { const { createPost } = await import('lens-graphics/post.js'); post = createPost({ renderer, scene, camera, sky, preset: q.get('preset') || 'photoreal', quality }); } catch (e) { console.warn('post.js not available', e.message); } }
+const label = document.getElementById('l'), hint = document.getElementById('h');
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); post && post.setSize(innerWidth, innerHeight); });
+window.__building = house; window.__town = town; window.__scene = scene; window.__world = world; window.__hero = hero;
+let last = performance.now(), n = 0; window.__frames = 0; renderer.info.autoReset = false;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
+  quality.update(); renderer.info.reset();
+  sky.update(dt, camera); terrain.update(dt, camera); if (ocean) ocean.update(dt, camera);
+  if (hero) hero.update(dt, camera);
+  if (followCam) followCam.update(dt); else if (follow && hero) { look.copy(hero.position).add(V(0, 1.5, 0)); place(); }
+  (town || house).update(dt, camera); if (grass) grass.update(dt, camera);
+  if (post) post.render(dt); else renderer.render(scene, camera);
+  const p = hero ? hero.position : look, room = (town || house).interiorAt(camera.position), d = (town || house).doorNear(p, 2.2);
+  hint.style.display = d ? 'block' : 'none'; if (d) hint.textContent = `F: ${d.isOpen ? 'close' : 'open'} the ${d.name}`;
+  label.textContent = `building: ${kind}${town ? ' (town)' : ''} / ${room.inside ? 'inside the ' + room.room : 'outside'} / draw calls ${renderer.info.render.calls} / ${(renderer.info.render.triangles / 1000).toFixed(0)}k tris / lights ${house.lightsOn ? 'on' : 'off'} / ${quality.tier}`;
+  window.__calls = renderer.info.render.calls; window.__tris = renderer.info.render.triangles; window.__n = n;
+  if (n < 3) console.info('frame', n, (performance.now() - now).toFixed(0), 'ms');
+  if (++n > 8 && (town || house).ready) window.__frames++;               // count frames once every baked texture is in (house.ready)
+  if ((town || house).ready && !window.__readyAt) { window.__readyAt = performance.now(); console.info('textures ready', (performance.now() - tStart).toFixed(0), 'ms after start'); }
+});
+</script></body></html>

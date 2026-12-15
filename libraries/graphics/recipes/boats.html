@@ -1,0 +1,373 @@
+<!doctype html>
+<!-- A powerboat time trial on an endless Gerstner ocean: a speedboat built in code (V-hull lofted from stations with chines, antifouling bottom, boot stripe, gelcoat topsides, teak cockpit,
+     console, windscreen, chrome rails and an outboard that turns with the wheel), floating on real buoyancy: seven hull points sample ocean.heightAt (the same waves the shader draws),
+     so it pitches over swells, rolls in turns, rises onto the plane and slams down. Bow spray, a foam wake that spreads behind it, a tropical archipelago with palms, a lighthouse and a pier,
+     a course of red / green buoy gates around the islands against the clock.
+     Keys: W / Up throttle, S / Down reverse, A D / Left Right steer, Shift trim boost, C chase / helm camera, R back to the last gate, Esc pauses, mouse drag orbits.
+     How to adapt: ISLANDS (x, z, radius, height) shape the archipelago; GATES the course; BOAT the hull numbers (mass, thrust, drag, buoyancy); buildBoat() the model (+Z is the bow).
+     URL: ?play=1 straight in, ?at=SECONDS simulate ahead, ?auto=1 the autopilot drives the course, ?cam=helm. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reef Run</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
+  canvas { display: block; }
+  #bh { position: fixed; inset: 0; pointer-events: none; z-index: 20; display: none; color: #fff; font-variant-numeric: tabular-nums; }
+  #bh.on { display: block; }
+  #top { display: flex; gap: 10px; color: #fff; font-variant-numeric: tabular-nums; }
+  .chip { background: linear-gradient(180deg, rgba(4,26,38,0.72), rgba(4,26,38,0.5)); border: 1px solid rgba(120,230,255,0.22); border-radius: 12px; padding: 8px 16px; backdrop-filter: blur(6px); min-width: 80px; }
+  .chip .lab { font-size: 10px; letter-spacing: 0.2em; color: #74e6ff; } .chip .v { font-size: 24px; font-weight: 800; }
+  #marker { position: absolute; width: 40px; height: 40px; margin: -20px 0 0 -20px; display: none; }
+  #marker .d { position: absolute; inset: 8px; border: 3px solid #ffe066; border-radius: 50%; box-shadow: 0 0 14px rgba(255,220,90,0.7); }
+  #marker .t { position: absolute; top: 42px; left: 50%; transform: translateX(-50%); font-size: 12px; font-weight: 800; color: #ffe066; white-space: nowrap; text-shadow: 0 1px 4px #000; }
+  #marker.edge .d { border: 0; border-radius: 0; inset: auto; left: 7px; top: 6px; width: 0; height: 0; border-left: 13px solid transparent; border-right: 13px solid transparent; border-bottom: 24px solid #ffe066; transform: rotate(var(--a)); box-shadow: none; }
+  #msg { position: absolute; left: 50%; top: 20%; transform: translateX(-50%); font-size: 26px; font-weight: 800; letter-spacing: 0.06em; text-shadow: 0 3px 14px rgba(0,0,0,0.6); opacity: 0; transition: opacity 0.4s; white-space: nowrap; }
+  #finish { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(2, 14, 22, 0.5); backdrop-filter: blur(5px); z-index: 60; color: #effbff; }
+  #finish[hidden] { display: none; }
+  #finish .card { background: rgba(4, 24, 34, 0.94); border: 1px solid rgba(116, 230, 255, 0.35); border-radius: 18px; padding: 26px 32px; width: min(400px, 90vw); text-align: center; }
+  #finish .tag { font-size: 12px; letter-spacing: 0.22em; color: #74e6ff; } #finish h2 { margin: 6px 0 14px; font-size: 42px; font-weight: 900; }
+  #finish .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 18px; } #finish .grid div { background: rgba(255,255,255,0.06); border-radius: 10px; padding: 10px; }
+  #finish .grid span { display: block; font-size: 11px; letter-spacing: 0.12em; color: #74e6ff; } #finish .grid b { font-size: 20px; }
+  #finish button { width: 100%; padding: 13px; border: 0; border-radius: 10px; background: #74e6ff; color: #02151e; font: inherit; font-weight: 900; font-size: 16px; cursor: pointer; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+  "lens-graphics/": "../src/"
+} }
+</script>
+</head>
+<body>
+<div id="bh"><div id="top"><div class="chip"><div class="lab">GATES</div><div class="v" id="hGates">0/10</div></div><div class="chip"><div class="lab">TIME</div><div class="v" id="hTime">0:00.0</div></div><div class="chip"><div class="lab">BEST</div><div class="v" id="hBest">-</div></div></div>
+  <div id="marker"><div class="d"></div><div class="t" id="hDist"></div></div><div id="msg"></div></div>
+<div id="finish" hidden><div class="card"><div class="tag">COURSE COMPLETE</div><h2 id="fTime">0:00.0</h2>
+  <div class="grid"><div><span>GATES</span><b id="fGates">10/10</b></div><div><span>TOP SPEED</span><b id="fTop">0</b></div><div><span>AIRTIME</span><b id="fAir">0.0 s</b></div><div><span>BEST</span><b id="fBest">-</b></div></div>
+  <button id="fAgain">RUN IT AGAIN</button></div></div>
+<script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain, createHeightfield } from 'lens-graphics/terrain.js';
+import { createOcean } from 'lens-graphics/ocean.js';
+import { createFoliage } from 'lens-graphics/foliage.js';
+import { createFlock } from 'lens-graphics/flock.js';
+import { createMaterials } from 'lens-graphics/materials.js';
+import { createKit } from 'lens-graphics/kit.js';
+import { createParticles } from 'lens-graphics/particles.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createAudio } from 'lens-graphics/audio.js';
+import { createMinimap } from 'lens-graphics/minimap.js';
+import { createSfx } from 'lens-graphics/sfx.js';
+import { createGameUI } from 'lens-graphics/ui.js';
+import { createQuality } from 'lens-graphics/settings.js';
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+
+const q = new URLSearchParams(location.search);
+const seed = testSeed(5);
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const quality = createQuality({ renderer, target: 60, setPixelRatio: false });
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 9000);
+
+// ---- 1. sky, an archipelago, the sea ---------------------------------------------------------------------------------------------------------------
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 9.6), clouds: 0.35, shadowSize: 50 });
+const ISLANDS = [[0, 140, 120, 46], [-420, 520, 210, 120], [520, 380, 170, 70], [260, -380, 140, 52], [-520, -260, 180, 88], [1500, 1900, 520, 260], [-1900, 1300, 420, 210], [-300, -2100, 600, 300], [2300, -900, 380, 150]];
+const noise = createHeightfield({ preset: 'hills', size: 2400, seed, maxHeight: 1 });
+function seabed(x, z) {
+  let h = -26 + noise.heightAt(x * 0.7, z * 0.7) * 8;
+  for (const [ix, iz, R, H] of ISLANDS) { let r = Math.hypot(x - ix, z - iz) / R; if (r > 1.9) continue;
+    const n = noise.heightAt(x + ix, z - iz), ss = THREE.MathUtils.smoothstep; r *= 1 + (n - 0.5) * 0.3;   // a ragged coastline, not a circle
+    const shelf = -26 + 28.2 * (1 - ss(r, 1.0, 1.35));                       // sea floor up to a flat sand beach (+2.2 m) for palms
+    const hill = H * (1 - ss(r, 0.12, 0.86)) ** 1.5 * (0.7 + 0.6 * n);       // the green hill behind it: gentle enough for jungle, not bare cliff
+    const reef = Math.exp(-((r - 1.5) ** 2) * 60) * 14;                      // a fringing reef in the shallows
+    h = Math.max(h, shelf + hill + reef); }
+  return h;
+}
+const terrain = createTerrain({ renderer, scene, camera, preset: 'island', height: seabed, size: 4800, seed, water: false });
+const heightAt = (x, z) => terrain.heightAt(x, z);
+const ocean = createOcean({ renderer, scene, sky, groundAt: heightAt, size: 9000, depthArea: { x: 0, z: 0, size: 2400 }, depthResolution: 512, waveHeight: 1.1, waveLength: 48, choppiness: 0.7, windDirection: 40 });
+const foliage = createFoliage({ renderer, scene, heightAt, seed, waterLevel: 0, density: 0.85, viewDistance: 650, cellSize: 48, area: { minX: -900, maxX: 1000, minZ: -700, maxZ: 950 } });   // planted only over the course's islands: open-sea cells cost planting time and give nothing
+const birds = createFlock({ scene, kind: 'birds', heightAt, bounds: { center: new THREE.Vector3(-200, 50, 300), size: new THREE.Vector3(600, 40, 600) } });
+
+// ---- 2. landmarks: a lighthouse, the pier, the buoy gates -------------------------------------------------------------------------------------------
+const mats = createMaterials({ renderer });
+const kit = createKit({ renderer, scene, materials: mats, sky, seed });
+{ const lh = kit.lighthouse({ height: 24 }); const p = [-420 + 150, 0, 520 - 90]; let best = null;
+  for (let a = 0; a < 6.28; a += 0.2) { const x = -420 + Math.cos(a) * 170, z = 520 + Math.sin(a) * 170, h = heightAt(x, z); if (h > 4 && h < 14 && (!best || Math.hypot(x, z) < Math.hypot(best[0], best[2]))) best = [x, h, z]; }
+  lh.object.position.set(...(best || p)); scene.add(lh.object); lh.object.traverse((m) => m.isMesh && (m.castShadow = true)); }
+const PIER = new THREE.Vector3(0, 0, 0);
+{ for (let d = 0; d < 300; d += 2) { if (heightAt(0, 140 - d) < -1.5) { PIER.set(0, 0, 140 - d); break; } }
+  const pier = kit.pier({ length: 34, width: 3.4, height: 1.6 }); pier.object.position.set(PIER.x, 0, PIER.z + 8); pier.object.rotation.y = 0; scene.add(pier.object); pier.object.traverse((m) => m.isMesh && (m.castShadow = m.receiveShadow = true)); }
+// the course: gates of a red (port) and a green (starboard) buoy, threaded around the islands
+const GATE_PTS = [[0, -60], [140, -200], [400, -180], [700, 220], [800, 520], [560, 660], [160, 560], [-200, 330], [-640, 120], [-300, -120]];   // every leg in open water (check: no island between two gates)
+const START = new THREE.Vector3(PIER.x + 4, 0, PIER.z - 4);
+const buoyPaint = { metal_red: mats.get('metal_painted', { mapping: 'meters', color: 0xd8321e, wear: 0.25 }), metal_green: mats.get('metal_painted', { mapping: 'meters', color: 0x1f9a44, wear: 0.25 }) };
+const gates = GATE_PTS.map(([x, z], i) => {                                  // each gate faces the way the course runs through it: from the last gate (the start for gate 1) to the next
+  const [nx, nz] = GATE_PTS[(i + 1) % GATE_PTS.length], [px, pz] = i ? GATE_PTS[i - 1] : [START.x, START.z];
+  const dir = new THREE.Vector3(x - px, 0, z - pz).normalize().add(new THREE.Vector3(nx - x, 0, nz - z).normalize()).normalize(), side = new THREE.Vector3(dir.z, 0, -dir.x);
+  const mk = (sd, material) => { const b = kit.buoy({ material, seed: i * 2 + (sd > 0 ? 1 : 0) }); const g = new THREE.Group(); g.add(b.object);
+    b.object.traverse((m) => { if (!m.isMesh) return; m.castShadow = true; if (m.material === kit.material(material)) m.material = buoyPaint[material]; }); scene.add(g);   // bright racing paint, not the kit's weathered red / green
+    const flag = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.55), new THREE.MeshStandardMaterial({ color: 0xffe066, emissive: 0xffc020, emissiveIntensity: 0, side: THREE.DoubleSide })); flag.position.set(0.45, 2.7, 0); g.add(flag);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.2, 6), mats.get('metal_brushed', { mapping: 'object' })); pole.position.y = 2.6; g.add(pole);
+    return { g, flag, x: x + side.x * sd * 9, z: z + side.z * sd * 9 }; };
+  return { pos: new THREE.Vector3(x, 0, z), dir, side, buoys: [mk(1, 'metal_red'), mk(-1, 'metal_green')], prev: 0 };
+});
+
+// ---- 3. the boat, built in code ---------------------------------------------------------------------------------------------------------------------
+const gel = new THREE.MeshPhysicalMaterial({ color: 0xf4f4f0, roughness: 0.22, clearcoat: 1, clearcoatRoughness: 0.08, envMapIntensity: 1.2 });
+const bottom = new THREE.MeshPhysicalMaterial({ color: 0x0f2340, roughness: 0.45, clearcoat: 0.6 });
+const stripe = new THREE.MeshPhysicalMaterial({ color: 0xd8341f, roughness: 0.25, clearcoat: 1 });
+const teak = mats.get('planks', { color: 0x9a6a3c, mapping: 'object', scale: 0.35, dirt: 0.05, grime: 0.3 });
+const chrome = new THREE.MeshStandardMaterial({ color: 0xe6e8ea, metalness: 1, roughness: 0.12 });
+const blackGloss = new THREE.MeshPhysicalMaterial({ color: 0x0b0c0e, roughness: 0.25, clearcoat: 1 });
+const leather = mats.get('leather', { color: 0xe9e2d2, mapping: 'object' });
+function buildBoat() {
+  const root = new THREE.Group(), model = new THREE.Group(); root.add(model);
+  const L = 6.6, NS = 28;                                                      // stations from transom (z -3.3) to stem (+3.3)
+  const st = [];
+  for (let i = 0; i <= NS; i++) { const t = i / NS, z = -L / 2 + t * L;
+    const b = 1.18 * (t < 0.55 ? 1 : Math.sqrt(Math.max(0, 1 - ((t - 0.55) / 0.45) ** 2.2))) + 0.002, ys = 0.62 + 0.32 * t ** 2.4;
+    const yk = -0.42 + 0.5 * Math.max(0, (t - 0.72) / 0.28) ** 1.8, dead = 0.36 * (1 + t * 0.9), yc = Math.min(ys - 0.25, yk + dead);
+    st.push({ z, prof: [[0, yk], [b * 0.45, yk + dead * 0.42], [b * 0.86, yc], [b * 0.97, yc + 0.06], [b, ys - 0.2], [b, ys - 0.1], [b * 0.995, ys]] }); }
+  const strip = (j0, j1, mat) => { const pos = [], idx = [], W = (j1 - j0 + 1) * 2;
+    for (const s of st) { for (let j = j1; j >= j0; j--) pos.push(-s.prof[j][0], s.prof[j][1], s.z); for (let j = j0; j <= j1; j++) pos.push(s.prof[j][0], s.prof[j][1], s.z); }
+    for (let i = 0; i < NS; i++) for (let k = 0; k < W - 1; k++) { if (k === j1 - j0 && j0 > 0) continue; const a = i * W + k, b2 = a + W; idx.push(a, a + 1, b2, a + 1, b2 + 1, b2); }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals(); const m = new THREE.Mesh(g, mat); m.castShadow = m.receiveShadow = true; model.add(m); return m; };
+  strip(0, 3, bottom); strip(3, 4, gel); strip(4, 5, stripe); strip(5, 6, gel);
+  // transom and deck
+  { const s = st[0].prof, sh = new THREE.Shape(); sh.moveTo(-s[6][0], s[6][1]); for (let j = 6; j >= 0; j--) sh.lineTo(-s[j][0], s[j][1]); for (let j = 1; j <= 6; j++) sh.lineTo(s[j][0], s[j][1]);
+    const tr = new THREE.Mesh(new THREE.ShapeGeometry(sh), gel); tr.position.z = -L / 2; tr.rotation.y = Math.PI; tr.scale.x = -1; model.add(tr); }
+  { const pos = [], idx = []; st.forEach((s, i) => { const [b, y] = s.prof[6]; pos.push(-b, y, s.z, 0, y + 0.05 * (1 - i / NS * 0.5), s.z, b, y, s.z); if (i < NS) { const a = i * 3; idx.push(a, a + 3, a + 1, a + 1, a + 3, a + 4, a + 1, a + 4, a + 2, a + 2, a + 4, a + 5); } });
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals(); const deck = new THREE.Mesh(g, gel); deck.castShadow = deck.receiveShadow = true; model.add(deck); }
+  // cockpit: teak sole, side panels, seats, console, windscreen, wheel
+  const sole = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.06, 3.0), teak); sole.position.set(0, 0.67, -1.35); sole.receiveShadow = true; model.add(sole);
+  const well = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.5, 3.1), new THREE.MeshStandardMaterial({ color: 0xdedbd2, roughness: 0.6, side: THREE.BackSide })); well.position.set(0, 0.9, -1.35); model.add(well);
+  const rr = (w, h, d, r, mat, x, y, z) => { const m = new THREE.Mesh(kit.roundedBox(w, h, d, r, 3), mat); m.position.set(x, y, z); m.castShadow = true; model.add(m); return m; };
+  rr(1.8, 0.42, 0.62, 0.08, leather, 0, 0.92, -2.55); rr(1.8, 0.5, 0.14, 0.06, leather, 0, 1.25, -2.88);
+  rr(0.62, 0.42, 0.58, 0.08, leather, 0.42, 0.92, -0.95); rr(0.62, 0.5, 0.12, 0.05, leather, 0.42, 1.25, -1.22);
+  const cons = rr(0.78, 0.82, 0.7, 0.1, gel, 0.42, 1.08, -0.15);
+  const dash = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.02, 0.3), blackGloss); dash.position.set(0.42, 1.5, -0.12); dash.rotation.x = -0.5; model.add(dash);
+  const wheel = new THREE.Group(); wheel.position.set(0.42, 1.48, -0.42); wheel.rotation.x = -0.9; model.add(wheel);
+  wheel.add(new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.018, 8, 28), blackGloss)); for (let k = 0; k < 3; k++) { const sp = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.17, 0.012), chrome); sp.rotation.z = k * 2.09; sp.position.set(Math.sin(k * 2.09) * -0.085, Math.cos(k * 2.09) * 0.085, 0); wheel.add(sp); }
+  const screen = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.0, 0.42, 30, 1, true, -0.75, 1.5), new THREE.MeshPhysicalMaterial({ color: 0x89a7b6, roughness: 0.05, transparent: true, opacity: 0.2, side: THREE.DoubleSide, envMapIntensity: 0.8, depthWrite: false }));
+  screen.position.set(0, 1.72, -0.6); screen.scale.set(0.95, 1, 0.55); screen.rotation.x = -0.15; model.add(screen);
+  const frame = new THREE.Mesh(new THREE.TorusGeometry(1.0, 0.018, 6, 30, 1.5), chrome); frame.rotation.set(Math.PI / 2 - 0.15, 0, Math.PI / 2 - 0.75); frame.position.set(0, 1.93, -0.6); frame.scale.set(0.95, 0.55, 1); model.add(frame);
+  // rub rail, bow rail, cleats, nav lights
+  const sheer = (sd) => new THREE.CatmullRomCurve3(st.map((s) => new THREE.Vector3(sd * (s.prof[6][0] + 0.02), s.prof[6][1] - 0.02, s.z)));
+  for (const sd of [-1, 1]) { const rub = new THREE.Mesh(new THREE.TubeGeometry(sheer(sd), 60, 0.035, 6), new THREE.MeshStandardMaterial({ color: 0x23272c, roughness: 0.5 })); model.add(rub);
+    const rail = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(st.slice(16).map((s) => new THREE.Vector3(sd * (s.prof[6][0] - 0.06), s.prof[6][1] + 0.32, s.z))), 30, 0.016, 6), chrome); model.add(rail);
+    for (let i = 16; i <= NS; i += 4) { const s = st[i]; const p = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.32, 6), chrome); p.position.set(sd * (s.prof[6][0] - 0.06), s.prof[6][1] + 0.16, s.z); model.add(p); }
+    const nav = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), new THREE.MeshStandardMaterial({ color: 0x111111, emissive: sd < 0 ? 0x00ff44 : 0xff1a10, emissiveIntensity: 5 })); nav.position.set(sd * 0.5, st[24].prof[6][1] + 0.05, st[24].z); model.add(nav); }
+  // outboard: bracket, cowl, leg, cavitation plate, prop (turns with the wheel)
+  const motor = new THREE.Group(); motor.position.set(0, 0.6, -L / 2 - 0.12); model.add(motor);
+  const cowl = new THREE.Mesh(kit.roundedBox(0.56, 0.72, 0.78, 0.14, 4), blackGloss); cowl.position.set(0, 0.38, -0.28); cowl.castShadow = true; motor.add(cowl);
+  const band = new THREE.Mesh(kit.roundedBox(0.58, 0.08, 0.8, 0.04, 2), new THREE.MeshPhysicalMaterial({ color: 0xc9cdd2, metalness: 0.8, roughness: 0.25 })); band.position.set(0, 0.06, -0.28); motor.add(band);
+  const leg = new THREE.Mesh(kit.roundedBox(0.16, 1.0, 0.34, 0.06, 2), new THREE.MeshPhysicalMaterial({ color: 0x15171a, roughness: 0.3, clearcoat: 0.6 })); leg.position.set(0, -0.45, -0.2); leg.castShadow = true; motor.add(leg);
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.02, 0.5), blackGloss); plate.position.set(0, -0.78, -0.22); motor.add(plate);
+  const prop = new THREE.Group(); prop.position.set(0, -0.92, -0.42); motor.add(prop);
+  for (let k = 0; k < 3; k++) { const bl = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.16, 0.012), chrome); bl.position.y = 0.09; const h = new THREE.Group(); h.rotation.z = k * 2.09; bl.rotation.y = 0.5; h.add(bl); prop.add(h); }
+  // name on the topsides
+  const nameTex = (() => { const cv = document.createElement('canvas'); cv.width = 512; cv.height = 96; const g = cv.getContext('2d'); g.font = 'italic 800 70px system-ui, sans-serif'; g.fillStyle = '#0f2340'; g.textAlign = 'center'; g.fillText('MAREA', 256, 74); const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return t; })();
+  for (const sd of [-1, 1]) { const n = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.22), new THREE.MeshStandardMaterial({ map: nameTex, transparent: true, roughness: 0.3, polygonOffset: true, polygonOffsetFactor: -4 })); n.position.set(sd * 1.235, 0.62, 1.2); n.rotation.y = sd * Math.PI / 2; model.add(n); }
+  return { root, model, motor, prop, wheel, helm: new THREE.Vector3(0.42, 2.08, -0.85) };
+}
+const boat = buildBoat();
+scene.add(boat.root);
+
+// ---- 4. buoyancy and the hull's hydrodynamics -------------------------------------------------------------------------------------------------------
+const BOAT = { mass: 1350, inertia: new THREE.Vector3(2600, 5200, 900), thrust: 16000, reverse: 5000, cDrag: 24, cSide: 2400, k: 9200, damp: 2200, steer: 0.55, plane: 3.4 };
+const HULL = [[0, -0.32, 2.9], [0.55, -0.25, 1.8], [-0.55, -0.25, 1.8], [1.0, -0.28, 0], [-1.0, -0.28, 0], [0.95, -0.3, -3.1], [-0.95, -0.3, -3.1]].map((p) => new THREE.Vector3(...p));
+const B = { pos: new THREE.Vector3(), vel: new THREE.Vector3(), q: new THREE.Quaternion(), w: new THREE.Vector3(), throttle: 0, steer: 0, speed: 0, air: 0, wet: 0, slam: 0, ground: false };
+const _p = new THREE.Vector3(), _r = new THREE.Vector3(), _F = new THREE.Vector3(), _T = new THREE.Vector3(), _v = new THREE.Vector3(), _f = new THREE.Vector3(), _u = new THREE.Vector3(), _x = new THREE.Vector3(), _qi = new THREE.Quaternion(), _e = new THREE.Vector3();
+function boatStep(dt, input) {
+  _F.set(0, -BOAT.mass * 9.81, 0); _T.set(0, 0, 0);
+  _f.set(0, 0, 1).applyQuaternion(B.q); _u.set(0, 1, 0).applyQuaternion(B.q); _x.set(1, 0, 0).applyQuaternion(B.q);
+  let wet = 0;
+  for (const h of HULL) {                                                    // buoyancy: each point pushes up by how deep it sits under the CPU wave
+    _r.copy(h).applyQuaternion(B.q); _p.copy(_r).add(B.pos);
+    const depth = ocean.heightAt(_p.x, _p.z) - _p.y; if (depth <= 0) continue; wet++;
+    _v.copy(B.w).cross(_r).add(B.vel);                                       // the point's velocity
+    const f = BOAT.k * Math.min(depth, 0.9) - BOAT.damp * _v.y * 0.5;
+    _e.set(0, Math.max(0, f), 0); _F.add(_e); _T.add(_r.clone().cross(_e));
+  }
+  B.wet = wet / HULL.length;
+  _qi.copy(B.q).invert(); _v.copy(B.vel).applyQuaternion(_qi);              // body-frame velocity
+  if (wet) {
+    const k = B.wet;
+    _F.addScaledVector(_f, -BOAT.cDrag * _v.z * Math.abs(_v.z) * k);
+    _F.addScaledVector(_x, -(BOAT.cSide * _v.x + 300 * _v.x * Math.abs(_v.x)) * k);   // the keel resists sideways slip
+    const planing = Math.min(1, Math.max(0, _v.z) / 14); _e.copy(_u).multiplyScalar(BOAT.plane * Math.max(0, _v.z) ** 2 * (1 - planing * 0.5) * k);   // bow lift as it climbs onto the plane
+    _r.set(0, -0.3, 1.2).applyQuaternion(B.q); _F.add(_e); _T.add(_r.clone().cross(_e));
+    // the outboard: thrust at the stern, turned by the wheel (turning comes from the stern swinging out)
+    _r.set(0, -0.9, -3.4).applyQuaternion(B.q); _p.copy(_r).add(B.pos);
+    if (ocean.heightAt(_p.x, _p.z) > _p.y - 0.25) {
+      const thrust = input.forward >= 0 ? input.forward * BOAT.thrust * (input.boost ? 1.25 : 1) : input.forward * BOAT.reverse;
+      _e.set(Math.sin(-B.steer), 0, Math.cos(-B.steer)).applyQuaternion(B.q).multiplyScalar(thrust); _F.add(_e); _T.add(_r.clone().cross(_e));
+      _e.copy(_x).multiplyScalar(-Math.sin(B.steer) * _v.z * 160); _F.add(_e); _T.add(_r.clone().cross(_e));    // rudder force of the leg in the flow
+    }
+    _T.addScaledVector(B.w, -1800 * k);                                      // water damps rotation
+    const wy = B.w.dot(_u); _T.addScaledVector(_u, -wy * (6000 + 2600 * Math.abs(_v.z) + 6000 * Math.abs(wy)) * k);   // the hull's side area swept through a yaw: ~1 rad/s at full lock on the plane, no spin-outs
+    _T.add(_e.copy(_f).multiplyScalar(-input.right * Math.max(0, _v.z) * 120 * k));   // the hull leans into the turn
+  }
+  B.vel.addScaledVector(_F, dt / BOAT.mass);
+  _e.copy(_T).applyQuaternion(_qi); _e.set(_e.x / BOAT.inertia.x, _e.y / BOAT.inertia.y, _e.z / BOAT.inertia.z).applyQuaternion(B.q); B.w.addScaledVector(_e, dt);
+  B.pos.addScaledVector(B.vel, dt);
+  const wl = B.w.length(); if (wl > 1e-6) { _e.copy(B.w).divideScalar(wl); B.q.premultiply(new THREE.Quaternion().setFromAxisAngle(_e, wl * dt)).normalize(); }
+  // land: the hull scrapes on reefs and beaches and is shoved back downhill toward open water (it never sits stranded on an island)
+  const g = heightAt(B.pos.x, B.pos.z), pen = g - (B.pos.y - 0.5), was = B.ground; B.ground = pen > 0;
+  if (B.ground) { const gx = heightAt(B.pos.x + 1.5, B.pos.z) - heightAt(B.pos.x - 1.5, B.pos.z), gz = heightAt(B.pos.x, B.pos.z + 1.5) - heightAt(B.pos.x, B.pos.z - 1.5), gl = Math.hypot(gx, gz) || 1;
+    _e.set(-gx / gl, 0, -gz / gl); const into = -B.vel.dot(_e); if (into > 0) B.vel.addScaledVector(_e, into * 1.4);   // bounce off the slope
+    B.vel.addScaledVector(_e, Math.min(pen, 3) * 30 * dt); B.pos.y = Math.max(B.pos.y, g + 0.5 - 0.2); B.vel.multiplyScalar(1 - Math.min(1, 3 * dt));
+    if (!was && B.speed > 6) { sfx.play('impact-wood', { at: B.pos, volume: 0.8 }); shake = 0.6; } }
+  B.speed = _v.z; B.air = wet ? 0 : B.air + dt;
+}
+
+// ---- 5. wake, spray, sound -------------------------------------------------------------------------------------------------------------------------
+const foamTex = (() => { const cv = document.createElement('canvas'); cv.width = 128; cv.height = 256; const g = cv.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, 128, 256);
+  for (let i = 0; i < 900; i++) { const x = 64 + (Math.random() - 0.5) * 120 * Math.random(), y = Math.random() * 256, r = 0.6 + Math.random() * 2.4; g.fillStyle = `rgba(255,255,255,${0.15 + Math.random() * 0.5})`; g.beginPath(); g.ellipse(x, y, r, r * 3, 0, 0, 7); g.fill(); }
+  for (const e of [0, 128]) { const gr = g.createLinearGradient(e, 0, 64, 0); gr.addColorStop(0, 'rgba(0,0,0,1)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(Math.min(e, 64), 0, 64, 256); }
+  const t = new THREE.CanvasTexture(cv); t.wrapT = THREE.RepeatWrapping; return t; })();
+const WAKE_N = 90, wake = { pts: [], geo: new THREE.BufferGeometry(), t: 0 };
+{ wake.geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(WAKE_N * 2 * 3), 3)); wake.geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(WAKE_N * 2 * 2), 2)); wake.geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(WAKE_N * 2 * 4), 4));
+  const idx = []; for (let i = 0; i < WAKE_N - 1; i++) { const a = i * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); } wake.geo.setIndex(idx);
+  const m = new THREE.Mesh(wake.geo, new THREE.MeshBasicMaterial({ map: foamTex, vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2 })); m.frustumCulled = false; m.renderOrder = 3; scene.add(m); }
+function updateWake(dt) {
+  wake.t += dt; _r.set(0, 0, -3.3).applyQuaternion(B.q).add(B.pos);
+  if (wake.t > 0.12) { wake.t = 0; wake.pts.unshift({ x: _r.x, z: _r.z, age: 0, s: Math.min(1, Math.max(0, B.speed - 1.5) / 12) * (B.wet > 0.2 ? 1 : 0), side: _x.set(1, 0, 0).applyQuaternion(B.q).setY(0).normalize().clone() }); if (wake.pts.length > WAKE_N) wake.pts.pop(); }
+  const P = wake.geo.attributes.position.array, U = wake.geo.attributes.uv.array, Cc = wake.geo.attributes.color.array;
+  for (let i = 0; i < WAKE_N; i++) { const p = wake.pts[i] || wake.pts[wake.pts.length - 1] || { x: B.pos.x, z: B.pos.z, age: 99, s: 0, side: _x };
+    if (wake.pts[i]) p.age += dt;
+    const w = 1.1 + p.age * 1.9, a = 0.7 * p.s * Math.max(0, 1 - p.age / 8);
+    for (let sd = 0; sd < 2; sd++) { const k = (i * 2 + sd), x = p.x + p.side.x * w * (sd ? 1 : -1), z = p.z + p.side.z * w * (sd ? 1 : -1);
+      P[k * 3] = x; P[k * 3 + 1] = ocean.heightAt(x, z) + 0.06; P[k * 3 + 2] = z; U[k * 2] = sd; U[k * 2 + 1] = i * 0.18; Cc[k * 4] = Cc[k * 4 + 1] = Cc[k * 4 + 2] = a; Cc[k * 4 + 3] = a; } }
+  wake.geo.attributes.position.needsUpdate = wake.geo.attributes.uv.needsUpdate = wake.geo.attributes.color.needsUpdate = true;
+}
+const sprayL = createParticles({ scene, preset: 'spray', scale: 0.8, rate: 0, emitting: false }), sprayR = createParticles({ scene, preset: 'spray', scale: 0.8, rate: 0, emitting: false });
+const churn = createParticles({ scene, preset: 'mist', scale: 1.0, rate: 0.8, emitting: false });
+const slam = createParticles({ scene, preset: 'spray', scale: 1.6, emitting: false, direction: [0, 1, 0] });
+const audio = createAudio({ ocean: 0.55, coast: 0.35, wind: 0.3, time: 9.6 });
+const sfx = createSfx();
+
+// ---- 6. the run ---------------------------------------------------------------------------------------------------------------------------------
+const run = { state: 'title', t: 0, next: 0, best: Number(localStorage.getItem('reef-best')) || 0, top: 0, air: 0, camMode: q.get('cam') === 'helm' ? 'helm' : 'chase', auto: q.has('auto') };
+const keysDown = new Set();
+addEventListener('keydown', (e) => { keysDown.add(e.code); if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault(); });
+addEventListener('keyup', (e) => keysDown.delete(e.code)); addEventListener('blur', () => keysDown.clear());
+const ui = createGameUI({ theme: 'glass', title: 'REEF RUN', subtitle: 'Ten buoy gates around the islands. Red to port, green to starboard.', camera, audio, quality, sfx, tokens: { accent: '#74e6ff' },
+  start: q.has('play') ? 'play' : 'title',
+  controls: [{ action: 'move', label: 'Throttle / steer', keys: 'WASD', pad: 'LS', touch: 'stick' }, { action: 'run', label: 'Trim boost', keys: 'Shift', pad: 'RB', touch: 'button' },
+    { action: 'camera', label: 'Camera', keys: 'C', pad: 'Y', hint: false }, { action: 'reset', label: 'Last gate', keys: 'R', pad: 'B', hint: false }] });
+const gauge = ui.gauge({ max: 100, unit: 'km/h', redline: 0.85 });
+const $ = (id) => document.getElementById(id);
+ui.hud.add('top-left', $('top'));                                             // the kit's HUD slots, its minimap with the gates on it
+const map = createMinimap({ terrain, size: 2600, center: [0, 150], parent: ui.hud.slot('top-right'), range: 900, diameter: 180 });
+let gateMarks = [];
+function markGates() { gateMarks.forEach((m) => m.remove()); gateMarks = gates.map((g) => map.addMarker({ x: g.pos.x, z: g.pos.z, color: '#ffe066', size: 6 })); }
+markGates();
+const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+let msgT = 0, shake = 0; const say = (t, c = '#fff') => { $('msg').textContent = t; $('msg').style.color = c; $('msg').style.opacity = 1; msgT = 2; };
+function place(at, heading) { B.pos.set(at.x, 0.1, at.z); B.vel.set(0, 0, 0); B.w.set(0, 0, 0); B.q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), heading); B.throttle = 0; chase.init = false; }
+const startHeading = Math.atan2(GATE_PTS[0][0] - PIER.x, GATE_PTS[0][1] - (PIER.z - 6));
+function start() { run.state = 'race'; run.t = 0; run.next = 0; run.top = 0; run.air = 0; place(START, startHeading); gates.forEach((g) => (g.prev = 0)); markGates(); $('bh').classList.add('on'); $('finish').hidden = true; audio.start(); }
+function finish() { run.state = 'done'; const t = run.t; if (!run.best || t < run.best) { run.best = t; localStorage.setItem('reef-best', String(t)); }
+  $('fTime').textContent = fmt(t); $('fTop').textContent = `${Math.round(run.top * 3.6)} km/h`; $('fAir').textContent = `${run.air.toFixed(1)} s`; $('fBest').textContent = fmt(run.best); $('fGates').textContent = `${gates.length}/${gates.length}`;
+  setTimeout(() => ($('finish').hidden = false), q.has('at') ? 0 : 1500); sfx.play('powerup', { volume: 0.9 }); }
+ui.on('play', () => { if (run.state !== 'race') start(); });
+$('fAgain').addEventListener('click', start);
+addEventListener('keydown', (e) => { if (e.repeat || !ui.playing) return; if (e.code === 'KeyC') run.camMode = run.camMode === 'chase' ? 'helm' : 'chase';
+  if (e.code === 'KeyR' && run.state === 'race') { const g = gates[Math.max(0, run.next - 1)]; place(run.next ? g.pos : START, run.next ? Math.atan2(g.dir.x, g.dir.z) : startHeading); } });
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+function inputNow(dt) {
+  if (run.auto || run.state !== 'race') {                                     // autopilot: steer at the next gate, ease off in tight turns
+    const g = gates[run.state === 'race' ? run.next % gates.length : 0], tgt = run.state === 'race' ? g.pos : _e.set(Math.cos(run.t * 0.1) * 120, 0, Math.sin(run.t * 0.1) * 120 - 60);
+    _qi.copy(B.q).invert(); _v.copy(tgt).sub(B.pos).applyQuaternion(_qi); const ang = Math.atan2(-_v.x, _v.z);
+    return { forward: run.state === 'race' ? (Math.abs(ang) > 1 ? 0.25 : Math.abs(ang) > 0.5 ? 0.6 : 1) : 0.45, right: THREE.MathUtils.clamp(ang * 1.8 + B.w.y * 0.7, -1, 1), boost: false };   // + yaw rate: no weaving
+  }
+  if (!ui.playing) return { forward: 0, right: 0 };
+  const k = (a, b) => (keysDown.has(a) || keysDown.has(b) ? 1 : 0);
+  const t = ui.touch?.enabled ? ui.touch.vector : { x: 0, y: 0 };
+  return { forward: k('KeyW', 'ArrowUp') - k('KeyS', 'ArrowDown') - t.y, right: k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft') + t.x, boost: keysDown.has('ShiftLeft') || keysDown.has('ShiftRight') };
+}
+function step(dt) {
+  if (run.state !== 'done') run.t += dt;                                   // the clock stops on the finish line
+  const input = inputNow(dt);
+  B.steer += (-input.right * BOAT.steer - B.steer) * Math.min(1, dt * 4); B.throttle += (Math.max(0, input.forward) - B.throttle) * Math.min(1, dt * 2);
+  const sub = 2; for (let i = 0; i < sub; i++) boatStep(dt / sub, input);
+  if (B.air > 0.25 && B.wet > 0.3) { slam.moveTo(B.pos); slam.burst(60); sfx.play('splash', { at: B.pos, volume: Math.min(1, B.air) }); shake = Math.min(1, B.air); }
+  if (B.wet === 0) run.air += dt;
+  if (run.state === 'race') {
+    run.top = Math.max(run.top, B.speed);
+    const g = gates[run.next];
+    if (g) { _v.copy(B.pos).sub(g.pos); const along = _v.dot(g.dir), across = _v.dot(g.side), side = Math.sign(along);
+      if (g.prev < 0 && side > 0 && Math.abs(across) < 25) { if (Math.abs(across) < 9) { gateMarks[run.next]?.remove(); run.next++; sfx.play('coin', { pitch: 0.9 + run.next * 0.05 }); say(run.next === gates.length ? 'FINISH' : `GATE ${run.next} / ${gates.length}`, '#ffe066'); if (run.next === gates.length) finish(); } else say('MISSED GATE - GO BACK', '#ff9b6b'); }
+      g.prev = side; }
+  }
+}
+// cameras
+const chase = { pos: new THREE.Vector3(), init: false };
+function placeCamera(dt) {
+  const p = boat.root.position; _f.set(0, 0, 1).applyQuaternion(B.q).setY(0).normalize();
+  if (run.state === 'title') { const a = performance.now() * 0.00009 + 2.2; camera.position.set(p.x + Math.cos(a) * 13, p.y + 3.4, p.z + Math.sin(a) * 13); camera.lookAt(p.x, p.y + 0.9, p.z); camera.rotateY(0.32); return; }   // the boat sits right of the title menu
+  if (run.camMode === 'helm') { camera.position.copy(boat.helm).applyQuaternion(B.q).add(p); camera.quaternion.copy(B.q).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI)); camera.rotateX(-0.06); return; }
+  const back = 9 + Math.min(3, Math.max(0, B.speed) * 0.1);
+  _e.copy(p).addScaledVector(_f, -back); _e.y = Math.max(p.y, ocean.heightAt(_e.x, _e.z)) + 2.7;
+  if (!chase.init) { chase.pos.copy(_e); chase.init = true; }
+  chase.pos.lerp(_e, 1 - Math.exp(-dt * 4)); const wy = ocean.heightAt(chase.pos.x, chase.pos.z) + 1.2; if (chase.pos.y < wy) chase.pos.y = wy;
+  camera.position.copy(chase.pos); if (shake > 0) camera.position.add(_e.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(shake * 0.5));
+  camera.lookAt(_e.copy(p).addScaledVector(_f, 6).setY(p.y + 1.1));
+  camera.fov = 58 + THREE.MathUtils.clamp(B.speed / 26, 0, 1) * 10; camera.updateProjectionMatrix();
+}
+function sync(dt) {
+  boat.root.position.copy(B.pos); boat.root.quaternion.copy(B.q); boat.motor.rotation.y = B.steer; boat.wheel.rotation.z = -B.steer * 3; boat.prop.rotation.z += dt * (8 + B.throttle * 60);
+  // spray from the bow chines, churn behind the leg
+  const sp = Math.max(0, B.speed);
+  for (const [ps, sd] of [[sprayL, -1], [sprayR, 1]]) { ps.moveTo(_e.set(sd * 0.9, -0.1, 1.6).applyQuaternion(B.q).add(B.pos)); ps.setEmitting(B.wet > 0.25 && sp > 5); ps.setWind?.(_x.set(sd, 0, 0).applyQuaternion(B.q).multiplyScalar(2 + sp * 0.2).add(_v.set(0, 2, 0))); }
+  churn.moveTo(_e.set(0, -0.3, -3.6).applyQuaternion(B.q).add(B.pos)); churn.setEmitting(B.throttle > 0.15 && B.wet > 0.2);
+  gates.forEach((g, i) => g.buoys.forEach((b) => { const y = ocean.heightAt(b.x, b.z); b.g.position.set(b.x, y - 0.25, b.z); const n = ocean.normalAt(b.x, b.z); b.g.quaternion.setFromUnitVectors(_u.set(0, 1, 0), n);
+    b.flag.material.emissiveIntensity = i === run.next && run.state === 'race' ? 2.5 + Math.sin(performance.now() * 0.008) * 1.5 : 0; b.flag.visible = i >= run.next || run.state !== 'race'; }));
+  audio.engine({ kind: 'boat', speed: sp, throttle: B.throttle, position: B.pos, rpm: 0.2 + B.throttle * 0.8 * (B.wet > 0.2 ? 1 : 1.2) });
+}
+function hud(dt) {
+  $('hGates').textContent = `${run.next}/${gates.length}`; $('hTime').textContent = fmt(run.t); $('hBest').textContent = run.best ? fmt(run.best) : '-'; gauge.set(Math.max(0, B.speed) * 3.6); _f.set(0, 0, 1).applyQuaternion(B.q); map.update(B.pos, Math.atan2(_f.x, -_f.z));
+  const g = gates[run.next], mk = $('marker');
+  if (g && run.state === 'race') { _p.copy(g.pos).setY(ocean.heightAt(g.pos.x, g.pos.z) + 2).project(camera); const on = _p.z < 1 && Math.abs(_p.x) < 0.95 && Math.abs(_p.y) < 0.9; mk.style.display = 'block'; mk.classList.toggle('edge', !on);
+    let sx = _p.x, sy = _p.y; if (_p.z > 1) { sx = -sx; sy = -sy; } if (!on) { const m = Math.max(Math.abs(sx) / 0.9, Math.abs(sy) / 0.85); sx /= m; sy /= m; mk.style.setProperty('--a', `${Math.atan2(sx, sy)}rad`); }
+    mk.style.left = `${(sx * 0.5 + 0.5) * innerWidth}px`; mk.style.top = `${(-sy * 0.5 + 0.5) * innerHeight}px`; $('hDist').textContent = `${Math.round(g.pos.distanceTo(B.pos))} m`; } else mk.style.display = 'none';
+  if (msgT > 0 && (msgT -= dt) <= 0) $('msg').style.opacity = 0;
+}
+
+const post = createPost({ renderer, scene, camera, sky, preset: 'photoreal', dof: false, motionBlur: 0.1, bloom: { strength: 0.2, radius: 0.3, threshold: 1.8 }, vignette: 0.18 });
+exposeGame({ seed, debug: { renderer, scene, camera, sky, post, ocean, terrain, foliage, B }, state: () => { _u.set(0, 1, 0).applyQuaternion(B.q); _f.set(0, 0, 1).applyQuaternion(B.q); return { scene: run.state === 'race' && ui.playing ? 'play' : run.state === 'done' ? 'finished' : ui.state, player: B.pos, speed: B.speed * 3.6,
+  heading: Math.atan2(_f.x, _f.z), pitch: Math.asin(THREE.MathUtils.clamp(_f.y, -1, 1)), roll: Math.asin(THREE.MathUtils.clamp(new THREE.Vector3(1, 0, 0).applyQuaternion(B.q).y, -1, 1)), afloat: B.wet,
+  gates: run.next, gatesTotal: gates.length, time: run.t, best: run.best || null, over: run.state === 'done', won: run.state === 'done' }; },
+  actions: { restart: start }, step: (n, dt = 1 / 60) => { for (let i = 0; i < n; i++) step(dt); } });
+
+place(START, startHeading);
+for (let i = 0; i < 120; i++) boatStep(1 / 60, { forward: 0, right: 0 });     // settle on the water
+let preSim = Number(q.get('at') || 0), warm = 0, last = performance.now();
+renderer.setAnimationLoop((now) => {
+  quality.update();
+  const dt = Math.min(Math.max((now - last) / 1000, 0), 1 / 20); last = now;
+  if (ui.paused) { post.render(0); return; }
+  if (preSim > 0 && run.state === 'race') { for (let i = 0; i < preSim * 60 && run.state === 'race'; i++) { ocean.update(1 / 60, camera); step(1 / 60); sync(1 / 60); updateWake(1 / 60); placeCamera(1 / 60); } preSim = 0; warm = 6; for (let i = 0; i < 40; i++) terrain.update(0, camera); foliage.refresh?.(camera); post.resetExposure?.(); }
+  ocean.update(dt, camera);                                                   // the waves move first: buoyancy samples this frame's surface
+  step(dt); sync(dt); updateWake(dt); shake = Math.max(0, shake - dt * 2);
+  placeCamera(dt);
+  sky.update(dt, camera); terrain.update(dt, camera); foliage.update(dt, camera); birds.update(dt, camera); kit.update(dt);
+  sprayL.update(dt, camera); sprayR.update(dt, camera); churn.update(dt, camera); slam.update(dt, camera); audio.update(dt, camera);
+  if (ui.state === 'hud') hud(dt);
+  post.render(dt);
+  if (warm > 0) { warm--; return; }
+  if (ui.state === 'loading' || (q.has('play') && !ui.playing && ui.state !== 'pause')) return;   // screenshots and tests count frames once the screen is live
+  window.__frames = (window.__frames || 0) + 1;
+});
+</script>
+</body>
+</html>

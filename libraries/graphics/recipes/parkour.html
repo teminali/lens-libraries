@@ -1,7 +1,7 @@
 <!doctype html>
-<!-- A third-person alpine parkour & outpost traversal game: golden-hour physical sky with volumetric clouds, 2K Poly Haven HDRI, Cascaded Shadow Maps, snow-dusted alpine terrain & conifers, photoscanned 3D Megascans props (boulders, barrels, lanterns), non-blocking 2K streaming PBR plank/stone platforms and steel-trimmed orange vault walls, 55-bone CC0 human hero + 46-clip CC0 mocap + UE5-style turn banking, one-hand vaulting, ledge mantling and mid-air leap stride, crisp 60-FPS photoreal AgX post-processing (dof: false), timed 8-checkpoint course, flow combo, procedural audio/SFX, title/pause/settings/finish screens.
+<!-- A third-person alpine parkour & outpost traversal game: golden-hour physical sky with volumetric clouds, 2K Poly Haven HDRI, Cascaded Shadow Maps, snow-dusted alpine terrain & conifers, photoscanned 3D Megascans props (boulders, barrels, lanterns), non-blocking 2K streaming PBR plank/stone platforms and steel-trimmed orange vault walls, 55-bone CC0 human hero + 46-clip CC0 mocap + turn banking, one-hand vaulting, ledge mantling and mid-air leap stride, crisp 60-FPS photoreal AgX post-processing (dof: false), timed 8-checkpoint course, flow combo, procedural audio/SFX, title/pause/settings/finish screens.
      Keys: WASD / arrows move (relative to camera), Shift sprints, Space jumps / vaults / mantles, P or Esc pauses, R restarts, mouse drag orbits camera.
-     Easy to adapt to any 3D action/traversal genre: swap terrain preset ('alpine'|'canyon'|'island'|'mountains'), loadHDRI preset, character body ('human_explorer'|'human_runner'|'human_guardian'|'ue5_manny'|'ue5_quinn'), prop kinds, and course segments along +Z (heading 0 faces +Z). Keep dof: false in createPost({ preset: 'photoreal' }) for sharp vistas and 60 FPS. -->
+     Easy to adapt to any 3D action/traversal genre: swap terrain preset ('alpine'|'canyon'|'island'|'mountains'), loadHDRI preset, character body ('human_explorer'|'human_runner'|'human_guardian'|'mech'|'mech_slim'), prop kinds, and course segments along +Z (heading 0 faces +Z; timber steps join each stage's end to the next one's start, and every deck reaches down to the ground). Keep dof: false (and godRays: 0, see the createPost line) in createPost({ preset: 'photoreal' }) for sharp vistas. Shaders compile off the main thread before the first frame (warmShaders); ?play=1 starts in the run, and window.game.press / hold drive the hero (testhook). -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -51,7 +51,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { createSky } from 'lens-graphics/sky.js';
-import { createTerrain } from 'lens-graphics/terrain.js';
+import { createTerrainAsync } from 'lens-graphics/terrain.js';
 import { createFoliage } from 'lens-graphics/foliage.js';
 import { createMaterials } from 'lens-graphics/materials.js';
 import { createParticles } from 'lens-graphics/particles.js';
@@ -81,10 +81,11 @@ const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.1, 45
 
 // 1. Golden-hour sky, CSM shadows, and real 2K Poly Haven HDRI lighting (graceful offline fallback)
 const sky = createSky({ renderer, scene, time: 17.3, dayLength: 0, autoTime: false, clouds: 0.55, csm: { camera, cascades: 3, maxFar: 180 } });
-loadHDRI('golden_hour', { renderer, scene, sky, resolution: '2k' }).catch(() => {});
+const hdriReady = loadHDRI('golden_hour', { renderer, scene, sky, resolution: '2k' }).catch(() => {});
 
 // 2. Snow-dusted alpine ridges & auto-alpine conifer forest with a clear 18 m parkour corridor along X = 0
-const terrain = createTerrain({ renderer, scene, camera, preset: 'alpine', seed, size: 1800, water: false, snowLine: 110, maxHeight: 220 });
+// the erosion bake runs in slices with a paint between them, so the tab keeps answering while it builds (the one-pass bake froze it ~9 s)
+const terrain = await createTerrainAsync({ renderer, scene, camera, preset: 'alpine', seed, size: 1800, water: false, snowLine: 110, maxHeight: 220 });
 const heightAt = (x, z) => terrain.heightAt(x, z);
 const foliage = createFoliage({ renderer, scene, heightAt, seed, area: 280, viewDistance: 210, clearCenter: 9 });
 const world = createCollisionWorld({ heightAt });
@@ -96,8 +97,11 @@ const matPlanks = streamPBR('cedar_planks', { renderer, materials: mats, sky, re
 const matStone = streamPBR('stone_tiles', { renderer, materials: mats, sky, resolution: '2k', repeat: 2 });
 const matVault = sky.setupMaterial(mats.get('metal_painted', { color: 0xe6681c, mapping: 'world', wear: 0.25 }));
 const matDark = sky.setupMaterial(mats.get('metal_painted', { color: 0x262d38, mapping: 'world', wear: 0.3 }));
-const matAmber = new THREE.MeshStandardMaterial({ color: 0xffb84d, emissive: 0xff8c1a, emissiveIntensity: 1.7, roughness: 0.25 });
-const matFinish = new THREE.MeshStandardMaterial({ color: 0x62f5b4, emissive: 0x1ee68a, emissiveIntensity: 2.0, roughness: 0.2 });
+// beacon glow: unlit HDR colour (bright enough for bloom), not a lit PBR surface. A plain MeshStandardMaterial rendered pure black in this scene
+const GLOW = { amber: [0xff6a00, 1.1], finish: [0x00e070, 1.1], done: [0xb0ffe0, 1.6] }; // saturated and near 1: AgX bleaches bright colours toward white
+const setGlow = (m, key) => { m.color.setHex(GLOW[key][0]).multiplyScalar(GLOW[key][1]); return m; };
+const matAmber = setGlow(new THREE.MeshBasicMaterial({ fog: false }), 'amber');
+const matFinish = setGlow(new THREE.MeshBasicMaterial({ fog: false }), 'finish');
 
 // 4. Parkour course built cleanly along +Z (heading 0 faces +Z directly down the trail)
 const course = new THREE.Group();
@@ -105,7 +109,10 @@ scene.add(course);
 const obstacles = [];
 const checkpoints = [];
 
+// the lowest ground under a footprint (3 x 3 samples): a deck reaches down to it, so none floats over a dip with a hollow to walk into
+const minGround = (x, z, hw, hd) => { let m = Infinity; for (const i of [-1, 0, 1]) for (const j of [-1, 0, 1]) m = Math.min(m, heightAt(x + i * hw, z + j * hd)); return m; };
 function addDeck(x, yTop, z, w, h, d, mat, rotY = 0) {
+  h = Math.max(h, yTop - minGround(x, z, w / 2, d / 2) + 0.4);
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
   m.position.set(x, yTop - h / 2, z);
   m.rotation.y = rotY;
@@ -193,6 +200,7 @@ const STAGES = [
   { x: 0,    z: 138, kind: 'finish' },
 ];
 const boulderPts = [], barrelPts = [], lanternPts = [];
+const stageEnds = [];
 for (let i = 0; i < STAGES.length; i++) {
   const st = STAGES[i];
   const gY = maxGround(st.x, st.z, 2.6, 3.6);
@@ -209,6 +217,9 @@ for (let i = 0; i < STAGES.length; i++) {
   } else {
     addDeck(st.x, deckTop, st.z, 7.4, 3.4, 7.4, matStone);
   }
+  // where the stage's first deck starts and its last deck ends (z, top): the timber steps below join one stage to the next
+  const [inZ, inTop, outZ, outTop] = st.kind === 'vault' ? [-3.8, 0, 3.8, 0] : st.kind === 'gap' ? [-7.0, -0.3, 3.3, 0.15] : st.kind === 'mantle' ? [-5.3, -1.3, 3.4, 0] : [-3.7, 0, 3.7, 0];
+  stageEnds.push({ x: st.x, inZ: st.z + inZ, inTop: deckTop + inTop, outZ: st.z + outZ, outTop: deckTop + outTop });
   const arch = addArch(st.x, deckTop, st.z + (st.kind === 'vault' ? 2.4 : 1.6), st.kind === 'finish');
   checkpoints.push({ index: i + 1, isFinish: st.kind === 'finish', spawn: new THREE.Vector3(st.x, deckTop, st.z), done: false, ...arch });
   const side = i % 2 === 0 ? 1 : -1;
@@ -216,15 +227,21 @@ for (let i = 0; i < STAGES.length; i++) {
   if (i % 2 === 0) barrelPts.push({ x: st.x - side * 3.8, z: st.z - 3.5, scale: 1.0, rotY: i * 0.7 });
   if (i % 2 === 1 || i === 0) lanternPts.push({ x: st.x + side * 3.2, z: st.z + 1.2, scale: 1.2, rotY: 0 });
 }
+// a built trail between stages: timber steps (risers <= 0.25 m) from one stage's end to the next one's start, so the run never drops into a gully
+// of the alpine terrain with a deck face it cannot climb (the challenges are inside the stages: the vault walls, the gaps and the mantle steps)
+for (let i = 1; i < stageEnds.length; i++) {
+  const a = stageEnds[i - 1], b = stageEnds[i], n = Math.max(2, Math.ceil(Math.abs(b.inTop - a.outTop) / 0.24)), len = b.inZ - a.outZ;
+  for (let s = 0; s < n; s++) { const t = (s + 0.5) / n; addDeck(a.x + (b.x - a.x) * t, a.outTop + (b.inTop - a.outTop) * (s + 1) / (n + 1), a.outZ + len * t, 3.6, 0.6, len / n + 0.3, matPlanks); }
+}
 barrelPts.push({ x: -2.2, y: startTop, z: -2.0, scale: 1.0, rotY: 0.4 }, { x: 2.2, y: startTop, z: -1.8, scale: 1.0, rotY: 1.2 });
 lanternPts.push({ x: -2.15, y: startTop, z: 2.15, scale: 1.15 });
 
 // Real CC0 Poly Haven photoscanned 3D Megascans props along the outpost trail (automatic procedural fallback offline)
-scatterProps('boulder', boulderPts, { scene, heightAt, sky, shadows: true }).catch(() => {});
-scatterProps('barrel', barrelPts, { scene, heightAt, sky, shadows: true }).catch(() => {});
-scatterProps('lantern', lanternPts, { scene, heightAt, sky, shadows: true }).catch(() => {});
+const propsReady = Promise.all([['boulder', boulderPts], ['barrel', barrelPts], ['lantern', lanternPts]].map(([kind, pts]) => scatterProps(kind, pts, { scene, heightAt, sky, shadows: true }).catch(() => {})));
+// the lantern glass is a transmission material: it would cost a second full scene render every frame for five small panes; plain see-through glass reads the same
+propsReady.then(() => scene.traverse((o) => { const m = o.material; if (m && m.transmission > 0) { m.transmission = 0; m.transparent = true; m.opacity = 0.35; m.needsUpdate = true; } }));
 
-// 5. Real rigged UE5 hero + 46-clip CC0 mocap + UE5 traversal physics (auto-registers obstacles & snaps atop launch deck)
+// 5. A rigged hero + 46-clip CC0 mocap + traversal (vault, mantle, leap) (auto-registers obstacles & snaps atop launch deck)
 const audio = createAudio({ wind: 0.35, forest: 0.28, time: 17.3 });
 const sfx = createSfx();
 const ui = createGameUI({
@@ -250,10 +267,18 @@ cam.update(0);
 terrain.update(0, camera);
 
 const motes = createParticles({ scene, preset: 'dust', position: [0, startTop, 0], scale: 0.85, rate: 0.55, wind: [0.8, 0, 0.4] });
-const post = createPost({ renderer, scene, camera, sky, preset: 'photoreal', dof: false });
+// godRays: 0 while post.js's ray mask lets a NaN/negative sky pixel through (it smears black streaks across the title view)
+const post = createPost({ renderer, scene, camera, sky, preset: 'photoreal', dof: false, godRays: 0 });
+
+// Shader warm-up: ~85 programs (CSM-patched PBR, terrain, foliage, the HD body) compile in parallel off the main thread before they are drawn,
+// and again once the streamed HDRI / PBR maps / props / body land (they change programs). Frames are skipped meanwhile, so the page never
+// freezes for seconds inside a synchronous first-use compile. Play waits for it on the title's loading bar.
+let compiling = null;
+const warmShaders = () => { const p = renderer.compileAsync(scene, camera).catch(() => {}); compiling = p; p.then(() => { if (compiling === p) compiling = null; }); return p; };
+warmShaders();
 
 // 6. Live HUD & run state
-const state = { time: 0, reached: 0, combo: 1, bestCombo: 1, flowScore: 0, finished: false, rank: null, lastSpawn: new THREE.Vector3(0, startTop, 0), prevTrav: 'locomotion' };
+const state = { awardZ: 0, lowT: 0, time: 0, reached: 0, combo: 1, bestCombo: 1, flowScore: 0, finished: false, rank: null, lastSpawn: new THREE.Vector3(0, startTop, 0), prevTrav: 'locomotion' };
 const fmtTime = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
 const hudSpeed = ui.bar({ label: 'Speed', value: 0, max: 12, format: (v) => `${v.toFixed(1)} m/s`, slot: 'bottom-left' });
 const hudTime = ui.bar({ label: 'Time', value: 0, max: 1, format: () => fmtTime(state.time), slot: 'top-left' });
@@ -266,13 +291,11 @@ const doFlash = () => { flashEl.classList.add('on'); setTimeout(() => flashEl.cl
 
 function resetRun() {
   finishModal.hidden = true;
-  state.time = 0; state.reached = 0; state.combo = 1; state.bestCombo = 1; state.flowScore = 0; state.finished = false; state.rank = null;
+  state.awardZ = 0; state.lowT = 0; state.time = 0; state.reached = 0; state.combo = 1; state.bestCombo = 1; state.flowScore = 0; state.finished = false; state.rank = null;
   state.lastSpawn.set(0, startTop, 0);
   for (const cp of checkpoints) {
     cp.done = false;
-    cp.glowMat.color.setHex(cp.isFinish ? 0x62f5b4 : 0xffb84d);
-    cp.glowMat.emissive.setHex(cp.isFinish ? 0x1ee68a : 0xff8c1a);
-    cp.glowMat.emissiveIntensity = cp.isFinish ? 3.0 : 2.4;
+    setGlow(cp.glowMat, cp.isFinish ? 'finish' : 'amber');
     cp.light.intensity = cp.isFinish ? 4.0 : 2.4;
   }
   hero.teleport(0, 0, startTop);
@@ -280,7 +303,12 @@ function resetRun() {
   hudCp.set(0, 8);
 }
 
-ui.on('play', () => { audio.start(); if (state.finished) resetRun(); });
+// Play waits only for what the run cannot start without (the runner's body). The HDRI, the PBR maps and the props stream in while the run goes: each has a
+// frame-0 stand-in, and shaders warm again when they land. (Holding Play on all of them kept a player on a bar stuck at 16% for ~8 s.)
+ui.loading.track(hero.ready, 'The runner');
+Promise.all([hdriReady, matPlanks.userData.ready, matStone.userData.ready, propsReady]).then(warmShaders);
+
+ui.on('play', () => { audio.start(); resetRun(); }); // Play (from the title, a fresh start or after quitting mid-run) is a new run; Resume is its own event
 document.getElementById('btnAgain').addEventListener('click', () => { resetRun(); });
 addEventListener('keydown', (e) => {
   if (e.repeat) return;
@@ -289,9 +317,19 @@ addEventListener('keydown', (e) => {
 });
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 
+// window.game.press / hold speak game.js action names; the hero's input takes set({ forward, right, run }) and press('jump'), so translate
+const held = new Set();
+const heroDrive = {
+  press: (a) => hero.input.press(a === 'confirm' ? 'jump' : a),
+  hold(a, on = true) {
+    held[on ? 'add' : 'delete'](a);
+    const f = (held.has('up') || held.has('forward') ? 1 : 0) - (held.has('down') || held.has('back') ? 1 : 0), r = (held.has('right') ? 1 : 0) - (held.has('left') ? 1 : 0);
+    hero.input.set(held.size ? { forward: f, right: r, run: held.has('run') || held.has('sprint'), jump: held.has('jump') } : null);
+  },
+};
 exposeGame({
-  seed,
-  input: hero.input,
+  seed, debug: { renderer, scene, camera, sky, post, THREE, hero, trav, checkpoints },
+  input: heroDrive,
   state: () => ({
     scene: state.finished ? 'finished' : ui.state,
     player: { x: +hero.position.x.toFixed(3), y: +hero.position.y.toFixed(3), z: +hero.position.z.toFixed(3) },
@@ -313,15 +351,17 @@ renderer.setAnimationLoop((now) => {
   quality.update();
   const dt = Math.min(Math.max((now - lastFrameTime) * 0.001, 0), 1 / 25);
   lastFrameTime = now;
+  if (compiling) return;
   if (ui.paused) { post.render(0); return; }
 
+  if (!state.finished) { hero.update(dt, camera); trav.update(dt); }   // the hero idles behind the title too (ui holds its input)
   if (ui.playing && !state.finished) {
     state.time += dt;
-    hero.update(dt, camera);
-    trav.update(dt);
 
     // Flow combo rewards clean vaults, mantles & leaps
-    if (trav.state !== state.prevTrav && (trav.state === 'vault' || trav.state === 'mantle' || trav.state === 'leap')) {
+    // a move scores only when it carries the run forward (>= 1.5 m since the last scored one): hopping on the spot farms nothing
+    if (trav.state !== state.prevTrav && (trav.state === 'vault' || trav.state === 'mantle' || trav.state === 'leap') && hero.position.z > state.awardZ + 1.5) {
+      state.awardZ = hero.position.z;
       state.combo = Math.min(5, state.combo + 0.35);
       state.bestCombo = Math.max(state.bestCombo, state.combo);
       state.flowScore += Math.round(150 * state.combo);
@@ -334,9 +374,7 @@ renderer.setAnimationLoop((now) => {
     const next = checkpoints[state.reached];
     if (next && hero.position.distanceTo(next.pos) < (next.isFinish ? 4.4 : 3.6)) {
       next.done = true;
-      next.glowMat.color.setHex(0xffffff);
-      next.glowMat.emissive.setHex(0x8fffe0);
-      next.glowMat.emissiveIntensity = 4.2;
+      setGlow(next.glowMat, 'done');
       state.reached++;
       state.lastSpawn.copy(next.spawn);
       state.combo = Math.min(5, state.combo + 0.4);
@@ -360,7 +398,10 @@ renderer.setAnimationLoop((now) => {
     }
 
     // Respawn if falling far off the alpine trail
-    if (hero.position.y < heightAt(hero.position.x, hero.position.z) - 8 || Math.abs(hero.position.x) > 36) {
+    // or stranded: on the ground well below the last checkpoint for 1.5 s (the course only climbs, so this is off the trail with no way back up)
+    state.lowT = hero.grounded && hero.position.y < state.lastSpawn.y - 3 ? state.lowT + dt : 0;
+    if (hero.position.y < heightAt(hero.position.x, hero.position.z) - 8 || Math.abs(hero.position.x) > 36 || state.lowT > 1.5) {
+      state.lowT = 0; state.awardZ = state.lastSpawn.z;
       doFlash();
       sfx.play('hurt', { volume: 0.7 });
       hero.teleport(state.lastSpawn.x, state.lastSpawn.z, state.lastSpawn.y);

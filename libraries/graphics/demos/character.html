@@ -2,7 +2,7 @@
 <style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}
 #hud{position:fixed;left:12px;bottom:10px;font:12px/1.5 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000;opacity:.85;pointer-events:none}</style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
-</head><body><div id="hud">WASD / arrows move &middot; Shift run &middot; Space jump &middot; E get in / out of the jeep &middot; drag to look, wheel to zoom</div><script type="module">
+</head><body><div id="hud">WASD / arrows move &middot; V third / first person / free camera &middot; G cheer &middot; Shift run (tap twice + hold: sprint) &middot; C / Ctrl crouch &middot; Space jump (hold: higher) &middot; E jeep &middot; H hit &middot; K knock down &middot; X die / revive &middot; drag to look, wheel to zoom</div><script type="module">
 import * as THREE from 'three';
 import { createSky } from 'lens-graphics/sky.js';
 import { createCharacter } from 'lens-graphics/character.js';
@@ -10,27 +10,88 @@ import { createVehicle } from 'lens-graphics/vehicle.js';
 import { createFollowCamera } from 'lens-graphics/camera.js';
 import { createAudio } from 'lens-graphics/audio.js';
 import { heightAt, createHills, WATER } from './hills.js';
-// ?auto=1 a scripted walk, run and jump; ?auto=2 walk to the jeep, get in and drive; &at=<seconds> simulated before the first frame; &t=<hour>
+// Scripted views for headless screenshots: ?auto=1 walk, run and jump; 2 walk to the jeep and drive; 3 stairs and a 0.5 m step; 4 walk off a 7 m tower:
+// ragdoll, rest on the slope, get up; 5 shove crates; 6 swim; 7 sprint then crouch; 8 hit flinch, knockdown and get-up. &at=<seconds> simulated before the
+// first frame; 9 cheer and wave (gestures); &t=<hour> (21 = night); &zoom=&yaw=&pitch= a different camera; &post=0 plain render; &grass=0 no grass; &aerial=0 sky without aerial fog.
+// The scene: sky.js, the demo hills, grass.js meadow, post.js 'photoreal', a settings.js createQuality governor.
 const q = new URLSearchParams(location.search), auto = Number(q.get('auto') || 0);
 const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6; document.body.appendChild(renderer.domElement);
-const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, 10000);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 10000);
 addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
 
+const quality = await import('lens-graphics/settings.js').then(m => m.createQuality({ renderer, target: 60, setPixelRatio: false, auto: !auto })).catch(e => (console.warn('demo: settings.js unavailable', e.message), null));
 const hills = createHills({ scene });
-const crates = [];                                         // two crates to jump on: boxes the hero stands on
-for (const [x, z, s] of [[3, 8, 1.2], [5, 9.5, 2.2]]) {
-  const y = heightAt(x, z), m = new THREE.Mesh(new THREE.BoxGeometry(s, s, s), new THREE.MeshStandardMaterial({ color: 0x9a7448, roughness: 0.8 }));
-  m.position.set(x, y + s / 2 - 0.1, z); m.castShadow = m.receiveShadow = true; scene.add(m); crates.push(new THREE.Box3().setFromObject(m));
+const stone = new THREE.MeshStandardMaterial({ color: 0xa39a8a, roughness: 0.82 }), stoneDark = new THREE.MeshStandardMaterial({ color: 0x857a6c, roughness: 0.88 });
+const wood = new THREE.MeshStandardMaterial({ color: 0x9a7448, roughness: 0.8 });
+const solid = [];                                               // Box3 colliders the hero stands on / bumps into (and the ragdoll lands on)
+function block(x, z, w, d, top, mat = stone, base) {           // a box from below the ground up to `top` metres above the ground at (x, z)
+  const g = base ?? heightAt(x, z), y0 = g - 1.5, y1 = g + top;
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, y1 - y0, d), mat); m.position.set(x, (y0 + y1) / 2, z); m.castShadow = m.receiveShadow = true; scene.add(m);
+  solid.push(new THREE.Box3().setFromObject(m)); return m;
 }
-const audio = createAudio({ wind: 0.35, jungle: 0.4 });
-const colliders = [...hills.colliders, ...crates];
-const jeep = createVehicle({ scene, heightAt, kind: 'jeep', position: [-5, 0, 12], heading: 0.5, colliders, audio, waterLevel: WATER });
-const hero = createCharacter({ scene, heightAt, position: [0, 0, 0], colliders, waterLevel: WATER, audio });
-const sky = createSky({ renderer, scene, time: Number(q.get('t') || 16.2), shadowTarget: hero.object, shadowSize: 60 });
-const cam = createFollowCamera({ camera, target: hero, heightAt, dom: renderer.domElement, yaw: Math.PI + 0.7 });
+// two crates to jump on (as before)
+for (const [x, z, s] of [[3, 8, 1.2], [5, 9.5, 2.2]]) block(x, z, s, s, s - 0.1, wood);
+// stairs: six 0.22 m steps up to a landing, then one 0.5 m step onto a plinth (the controller's step-up limit is 0.55 m)
+const SX = -7, SZ = 4, sBase = heightAt(SX, SZ) + 0.05;
+for (let i = 0; i < 6; i++) block(SX, SZ + i * 0.42, 2.4, 0.42, 0.22 * (i + 1), i % 2 ? stone : stoneDark, sBase);
+block(SX, SZ + 6 * 0.42 + 1.1, 2.4, 2.2, 1.32, stone, sBase);
+block(SX, SZ + 6 * 0.42 + 2.2 + 1.0, 2.4, 2.0, 1.82, stoneDark, sBase);
+// a 7 m tower to walk off (auto=4): the body lands on the hillside next to it
+const TX = 16, TZ = -6, tBase = heightAt(TX, TZ), TOP = tBase + 7;
+block(TX, TZ, 3, 3, 7, stoneDark, tBase);
+// crates and a barrel to shove (props): mass sets how hard they are to push
+const props = [];
+let createProp = null; try { ({ createProp } = await import('lens-graphics/props.js')); } catch (e) { /* plain boxes */ }
+function prop(name, x, z, mass, size, radius) {
+  let obj = null;
+  try { if (createProp) { const p = createProp(name, { renderer }); obj = p.object; const bb = new THREE.Box3().setFromObject(obj), sz = bb.getSize(new THREE.Vector3()); obj.scale.multiplyScalar(size / Math.max(sz.x, sz.z)); } } catch (e) { obj = null; }
+  if (!obj) obj = new THREE.Mesh(radius ? new THREE.CylinderGeometry(size / 2, size / 2, size * 1.3, 20) : new THREE.BoxGeometry(size, size, size), wood);
+  const holder = new THREE.Group(); holder.add(obj); scene.add(holder);
+  const bb = new THREE.Box3().setFromObject(obj), c = bb.getCenter(new THREE.Vector3()); obj.position.sub(c); obj.position.y += 0;   // centre the mesh on the holder
+  obj.traverse(m => { if (m.isMesh) m.castShadow = m.receiveShadow = true; });
+  const sz = bb.getSize(new THREE.Vector3()); holder.position.set(x, heightAt(x, z) + sz.y / 2, z);
+  props.push(radius ? { object: holder, mass, radius: Math.max(sz.x, sz.z) / 2, height: sz.y } : { object: holder, mass, box: [sz.x, sz.y, sz.z] });
+}
+prop('crate', -1.5, 9, 35, 0.9); prop('crate', 0.2, 10.2, 70, 1.15); prop('barrel', -3.2, 10.6, 45, 0.7, true);
 
-// the script for headless screenshots
+const audio = createAudio({ wind: 0.35, jungle: 0.4 });
+const colliders = [...hills.colliders, ...solid];
+const jeep = createVehicle({ scene, heightAt, kind: 'jeep', position: [-5, 0, 12], heading: 0.5, colliders, audio, waterLevel: WATER });
+const START = { 3: [SX, SZ - 2.2, 0], 4: [TX, TZ + 0.3, 0.2], 5: [-1.5, 6.6, 0], 6: [45, -12.5, Math.PI], 7: [-14, -4, 0.4], 8: [-2, 2, 0.6], 9: [-2, 2, 2.4] }[auto] || [0, 0, 0];
+const hero = createCharacter({ scene, heightAt, position: [START[0], auto === 4 ? TOP : undefined, START[1]], heading: START[2], colliders, props, waterLevel: WATER, audio });
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 16.2), shadowTarget: hero.object, shadowSize: 40, ...(q.get('aerial') === '0' ? { aerial: false } : {}) });
+if (auto) document.getElementById('hud').style.display = 'none';
+const CAM = { 3: [Math.PI + 2.0, 0.22, 1], 4: [1.25, 0.36, 0.72], 5: [Math.PI + 1.9, 0.3, 0.9], 6: [0.9, 0.25, 0.9], 7: [Math.PI + 2.1, 0.18, 0.95], 8: [1.9, 0.16, 0.7], 9: [2.4, 0.08, 0.55] }[auto];
+const cam = createFollowCamera({ camera, target: hero, heightAt, dom: renderer.domElement, yaw: CAM ? CAM[0] : Math.PI + 0.7, world: null });
+if (CAM) { cam.pitch = CAM[1]; cam.distance = CAM[2]; cam.recenter = false; }
+// a meadow round it all (kept off the stairs, the tower and the pond), then the photoreal post chain
+let grass = null, post = null;
+if (q.get('grass') !== '0') try {
+  const { createGrass } = await import('lens-graphics/grass.js');
+  grass = createGrass({ renderer, scene, camera, heightAt, seaLevel: WATER + 0.4, kind: q.get('kind') || 'lawn', area: { minX: -60, maxX: 80, minZ: -60, maxZ: 60 },
+    exclude: [{ minX: SX - 1.4, maxX: SX + 1.4, minZ: SZ - 0.4, maxZ: SZ + 6.6 }, { minX: TX - 1.7, maxX: TX + 1.7, minZ: TZ - 1.7, maxZ: TZ + 1.7 }, { minX: 2.2, maxX: 6.3, minZ: 7.2, maxZ: 10.8 }] });
+} catch (e) { console.warn('demo: grass.js unavailable', e.message); }
+if (q.get('post') !== '0') try { const { createPost } = await import('lens-graphics/post.js'); post = createPost({ renderer, scene, camera, sky, preset: 'photoreal', focus: hero, quality: 'high' }); }
+catch (e) { console.warn('demo: post.js unavailable', e.message); }
+
+// keys for the physics: H a blow from the camera's side, K a knockdown, X die / revive
+addEventListener('keydown', e => {
+  const d = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+  if (e.code === 'KeyH') hero.hit(d, 0.7);
+  if (e.code === 'KeyG') hero.play('cheer');
+  if (e.code === 'KeyK') hero.knockdown(d, 1.4);
+  if (e.code === 'KeyX') { if (hero.dead) hero.revive(); else hero.die(d); }
+});
+
+// stick toward a world point, in camera terms
+const _f = new THREE.Vector3();
+function toward(x, z, extra) {
+  const dx = x - hero.position.x, dz = z - hero.position.z, d = Math.hypot(dx, dz) || 1; camera.getWorldDirection(_f); _f.y = 0; _f.normalize();
+  return { forward: (dx * _f.x + dz * _f.z) / d, right: (dx * -_f.z + dz * _f.x) / d, ...extra };
+}
+const head = (a, extra) => toward(hero.position.x + Math.sin(a) * 10, hero.position.z + Math.cos(a) * 10, extra);
 function script(t) {
   if (auto === 1) {
     if (t < 2.4) return { forward: 1 };
@@ -39,27 +100,39 @@ function script(t) {
     return { forward: 1, right: -0.3, run: t < 5 };
   }
   if (auto === 2) {                                        // walk to the jeep, get in, drive off
-    if (!hero.vehicle) { const dx = jeep.position.x - hero.position.x, dz = jeep.position.z - hero.position.z, d = Math.hypot(dx, dz);
-      if (d > 2.2) { const f = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();   // stick = the way to the jeep, in camera terms
-        return { forward: (dx * f.x + dz * f.z) / d, right: (dx * -f.z + dz * f.x) / d, run: true }; }
-      return { use: true }; }
+    if (!hero.vehicle) { const d = Math.hypot(jeep.position.x - hero.position.x, jeep.position.z - hero.position.z); return d > 2.2 ? toward(jeep.position.x, jeep.position.z, { run: true }) : { use: true }; }
     return { forward: 1, right: 0.25 * Math.sin(t) };
+  }
+  if (auto === 3) return t < 4.2 ? head(0) : {};                                    // straight up the stairs and the step
+  if (auto === 4) return t < 0.9 ? head(0.2) : {};                                  // off the edge, then let go
+  if (auto === 5) return t < 0.5 ? {} : t < 4.5 ? toward(-1.5, 16) : {};           // into the crate, square on
+  if (auto === 6) return toward(45, -35);                                            // into the pond
+  if (auto === 7) return t < 2.4 ? head(0.4, { run: true, sprint: t > 0.4 }) : t < 4.5 ? head(0.4, { crouch: true }) : { crouch: true };
+  if (auto === 9) { if (t > 0.3 && !script.g1) { script.g1 = 1; hero.play('cheer'); } if (t > 3.2 && !script.g2) { script.g2 = 1; hero.gesture('wave'); } return {}; }
+  if (auto === 8) {
+    if (t > 1.0 && !script.h1) { script.h1 = 1; hero.hit(new THREE.Vector3(-0.9, 0, -0.45), 0.85); }
+    if (t > 2.2 && !script.k1) { script.k1 = 1; hero.knockdown(new THREE.Vector3(-0.8, 0, -0.6), 1.3); }
+    return {};
   }
   return null;
 }
 let simT = 0;
 function step(dt) {
   if (auto) hero.input.set(script(simT));
-  jeep.update(dt); hero.update(dt, camera); cam.update(dt); sky.update(dt, camera); audio.update(dt, camera);
+  quality?.update?.(); jeep.update(dt); hero.update(dt, camera); cam.update(dt); hero.updateView(dt, camera, cam); sky.update(dt, camera); grass?.update(dt, camera); audio.update(dt, camera);
   simT += dt;
 }
-if (auto) { const pre = Number(q.get('at') || (auto === 2 ? 7 : 3.25)); for (let i = 0; i < pre * 60; i++) step(1 / 60); }
+if (auto) {
+  await Promise.race([hero.ready, new Promise(r => setTimeout(r, 20000))]);        // the HD body (and its ragdoll) first
+  const pre = Number(q.get('at') || (auto === 2 ? 7 : 3.25)); for (let i = 0; i < pre * 60; i++) step(1 / 60);
+}
 if (q.get('zoom')) cam.distance = Number(q.get('zoom'));        // &zoom=0.5&yaw=2.5&pitch=0.2: a closer look
 if (q.get('yaw')) { cam.yaw = Number(q.get('yaw')); cam.recenter = false; }
 if (q.get('pitch')) cam.pitch = Number(q.get('pitch'));
+window.__hero = hero;
 let last = performance.now(); window.__frames = 0;
 renderer.setAnimationLoop(() => {
   const now = performance.now(), dt = auto ? 1 / 60 : Math.min((now - last) / 1000, 0.1); last = now;
-  step(dt); renderer.render(scene, camera); window.__frames++;
+  step(q.get('freeze') ? 0 : dt); if (post) post.render(dt); else renderer.render(scene, camera); window.__frames++;
 });
 </script></body></html>

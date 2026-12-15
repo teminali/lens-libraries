@@ -1,59 +1,141 @@
 <!doctype html><html><head><meta charset="utf-8"><title>lens-graphics terrain</title>
-<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#info{position:fixed;left:10px;bottom:8px;font:12px system-ui;color:#fff8;pointer-events:none}</style>
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
-</head><body><div id="info">?t= hour, ?preset=island|mountains|hills|canyon, ?seed=, ?fly=1</div><script type="module">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#info{position:fixed;left:10px;bottom:8px;font:12px system-ui;color:#fff8;pointer-events:none}
+#boot{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0b0f14;color:#cfd8e3;font:14px system-ui;gap:12px;transition:opacity .4s}
+#bar{width:280px;height:4px;background:#ffffff18;border-radius:2px;overflow:hidden}#fill{height:100%;width:0;background:#9fd3c7}</style>
+<script>// the import map (three 0.170.0; ?three=0.186.1 checks the version Lens pages use)
+const tv = (new URLSearchParams(location.search).get('three') || '0.170.0').replace(/[^0-9.]/g, '');
+document.write(`<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@${tv}/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@${tv}/examples/jsm/","lens-graphics/":"../src/"}}<\/script>`);</script>
+</head><body><div id="boot"><div id="stage">shaping the land</div><div id="bar"><div id="fill"></div></div></div>
+<div id="info">?preset= island|temperate|volcanic|mountains|alpine|hills|canyon|desert|tundra|farmland ?erosion=0|1 ?t= hour ?cam= aerial|valley|beach|gully|cliff ?seed= ?fly=1 ?bench=1 ?full=1 (ocean, grass, foliage, character, post) ?three=0.186.1</div>
+<script type="module">
 import * as THREE from 'three';
 import { createSky } from 'lens-graphics/sky.js';
-import { createTerrain } from 'lens-graphics/terrain.js';
+import { createTerrainAsync } from 'lens-graphics/terrain.js';
 const q = new URLSearchParams(location.search);
-const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
-renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6; document.body.appendChild(renderer.domElement);
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(devicePixelRatio, q.has('dpr') ? +q.get('dpr') : 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.6; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.5, 30000);
-const sky = createSky({ renderer, scene, time: Number(q.get('t') || 10) });
-const preset = q.get('preset') || 'island';
-const terrain = createTerrain({ renderer, scene, preset, seed: q.get('seed') || 7 });
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 10), shadowSize: 160 });
+const preset = q.get('preset') || 'island', mode = q.get('cam') || (preset === 'island' ? 'cliff' : 'aerial');
+const fill = document.getElementById('fill'), stageEl = document.getElementById('stage');
+const words = { shaping: 'shaping the land', eroding: 'eroding: rain, rivers, rockfall', fields: 'reading slopes, water and shores', building: 'building the view', done: 'ready' };
+const t0 = performance.now();
+const full = q.get('full') === '1';   // the whole scene: FFT ocean, grass, foliage, a character on a levelled pad, post, the quality governor
+const terrain = await createTerrainAsync({ renderer, scene, sky, preset, seed: q.get('seed') || 7, erosion: q.has('erosion') ? +q.get('erosion') : 1, water: !full,
+  onProgress: (f, stage) => { fill.style.width = (f * 100).toFixed(1) + '%'; stageEl.textContent = words[stage] || stage; } });
+const bootMs = performance.now() - t0;
+document.getElementById('boot').style.opacity = 0; setTimeout(() => document.getElementById('boot').remove(), 500);
 
-// find a view: of the ten highest sea cliffs, the one whose face (and the sea beyond) a hill 300-1200 m away can see
-const S = terrain.size, sea = terrain.seaLevel, cliffs = [];
-const sees = (x, y, z, X, Y, Z) => { for (let k = 1; k < 48; k++) { const f = k / 48; if (terrain.heightAt(x + (X - x) * f, z + (Z - z) * f) > y + (Y - y) * f - 0.5) return false; } return true; };
-for (let a = 0; a < Math.PI * 2; a += Math.PI / 64) {
-  const dx = Math.cos(a), dz = Math.sin(a); let land = false;
-  for (let r = 0; r < S * 0.7; r += 8) {
-    const h = terrain.heightAt(dx * r, dz * r); if (h > sea + 3) land = true;
-    if (land && h < sea) { let top = 0; for (let k = 8; k <= 40; k += 8) top = Math.max(top, terrain.heightAt(dx * (r - k), dz * (r - k))); cliffs.push({ top, x: dx * r, z: dz * r, dx, dz }); break; }
+// ---- views, found by asking the terrain
+const S = terrain.size, sea = terrain.seaLevel, H = (x, z) => terrain.heightAt(x, z);
+const rng = (() => { let s = 12345; return () => ((s = Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x6d2b79f5 | 0) >>> 0) / 4294967296; })();
+const sees = (x, y, z, X, Y, Z) => { for (let k = 1; k < 48; k++) { const f = k / 48; if (H(x + (X - x) * f, z + (Z - z) * f) > y + (Y - y) * f - 0.5) return false; } return true; };
+const look = new THREE.Vector3();
+function place(p, t) { camera.position.copy(p); look.copy(t); camera.lookAt(look); }
+function viewAerial() {
+  let top = 0; for (let i = 0; i < 400; i++) top = Math.max(top, H((rng() - 0.5) * S * 0.8, (rng() - 0.5) * S * 0.8));
+  const a = 0.7, d = S * 0.62; place(new THREE.Vector3(Math.cos(a) * d, top + S * 0.17, Math.sin(a) * d), new THREE.Vector3(-S * 0.04, top * 0.15, -S * 0.04));
+}
+function viewValley() { // the lowest dry spot with the most relief around it, looking at the highest ground near it
+  let best = null;
+  for (let i = 0; i < 500; i++) {
+    const x = (rng() - 0.5) * S * 0.7, z = (rng() - 0.5) * S * 0.7, h = H(x, z); if (h < sea + 4 || terrain.slopeAt(x, z) > 0.12) continue;
+    let mx = h, mx_a = 0; for (let k = 0; k < 16; k++) { const a = k / 16 * Math.PI * 2; for (const r of [150, 300, 500]) { const hh = H(x + Math.cos(a) * r, z + Math.sin(a) * r); if (hh > mx) { mx = hh; mx_a = a; } } }
+    const score = mx - h * 1.5; if (!best || score > best.score) best = { x, z, h, a: mx_a, score };
   }
+  const b = best || { x: 0, z: 0, h: H(0, 0), a: 0 };
+  const sun = sky.sunDirection || new THREE.Vector3(1, 0, 0), a = q.has('look') ? +q.get('look') : b.a;
+  place(new THREE.Vector3(b.x, b.h + 1.7, b.z), new THREE.Vector3(b.x + Math.cos(a) * 300, b.h + 40, b.z + Math.sin(a) * 300));
 }
-cliffs.sort((p, c) => c.top - p.top);
-let view = null;
-for (const c of cliffs.slice(0, 10)) {
-  const face = []; for (const fr of [0.3, 0.6, 0.85]) for (let k = 0; k < 60; k += 2) { const x = c.x - c.dx * k, z = c.z - c.dz * k; if (terrain.heightAt(x, z) > c.top * fr) { face.push([x + c.dx * 3, c.top * fr, z + c.dz * 3]); break; } }
-  for (let i = 0; i < 250; i++) {
-    const a = i * 2.39996, r = 300 + 900 * ((i * 0.618) % 1), x = c.x + Math.cos(a) * r, z = c.z + Math.sin(a) * r, h = terrain.heightAt(x, z);
-    if (h < sea + 10 || terrain.slopeAt(x, z) > 0.3) continue;
-    let v = 0; for (const f of face) if (sees(x, h + 8, z, ...f)) v++;
-    const seaPt = sees(x, h + 8, z, c.x + c.dx * 400, sea + 1, c.z + c.dz * 400);
-    const score = v * 100 + (seaPt ? 80 : 0) + c.top + Math.min(h, 150) * 0.3 - Math.abs(r - 650) * 0.05;
-    if (!view || score > view.score) view = { x, z, h, score, c };
+function viewBeach() { // a sandy spot ~12 m from the water, looking along the shore with the sea on one side
+  let best = null;
+  for (let i = 0; i < 3000 && !best; i++) {
+    const a = rng() * Math.PI * 2; let prev = null;
+    for (let r = S * 0.2; r < S * 0.6; r += 3) { const x = Math.cos(a) * r, z = Math.sin(a) * r, h = H(x, z);
+      if (h < sea) { if (prev && prev.h > sea + 0.6 && prev.h < sea + 2.2 && terrain.slopeAt(prev.x, prev.z) < 0.06 && terrain.fieldAt('shoreDistance', prev.x, prev.z) > 6) best = { ...prev, a }; break; }
+      prev = { x, z, h }; }
   }
+  const b = best || { x: S * 0.3, z: 0, h: 1.5, a: 0 }; const ox = Math.cos(b.a), oz = Math.sin(b.a), sx = -oz, sz = ox;
+  const p = new THREE.Vector3(b.x - ox * 10, H(b.x - ox * 10, b.z - oz * 10) + 1.7, b.z - oz * 10);
+  place(p, new THREE.Vector3(p.x + sx * 60 + ox * 25, sea + 0.6, p.z + sz * 60 + oz * 25));
 }
-if (!view) view = { x: 0, z: 0, h: terrain.heightAt(0, 0), c: { x: S * 0.3, z: 0, dx: 1, dz: 0, top: 0 } };
-camera.position.set(view.x, view.h + 8, view.z);
-const look = new THREE.Vector3(view.c.x + view.c.dx * 40, sea + view.c.top * 0.3, view.c.z + view.c.dz * 40);
-camera.lookAt(look);
-const cam = view;
-if (q.get('high') === '1') { camera.position.set(view.x, view.h + 700, view.z); camera.lookAt(view.c.x - view.c.dx * 600, sea, view.c.z - view.c.dz * 600); }
-if (q.get('close') === '1') { // stand on the cliff top's edge, eye height, looking along the face
-  const c = view.c, sx = -c.dz, sz = c.dx, x = c.x - c.dx * 70, z = c.z - c.dz * 70;
-  camera.position.set(x, terrain.heightAt(x, z) + 2, z); camera.lookAt(c.x + sx * 120 + c.dx * 10, sea + c.top * 0.5, c.z + sz * 120 + c.dz * 10);
+function viewGully() { // above a runoff channel on a slope, looking down it
+  let best = null;
+  for (let i = 0; i < 4000; i++) {
+    const x = (rng() - 0.5) * S * 0.7, z = (rng() - 0.5) * S * 0.7, h = H(x, z); if (h < sea + 15) continue;
+    const s = terrain.slopeAt(x, z), w = terrain.fieldAt('water', x, z), score = w + (s > 0.12 && s < 0.35 ? 0.5 : 0);
+    if (!best || score > best.score) best = { x, z, h, score };
+  }
+  const n = terrain.normalAt(best.x, best.z), dl = Math.hypot(n.x, n.z) || 1, dx = n.x / dl, dz = n.z / dl;     // downhill
+  const p = new THREE.Vector3(best.x - dx * 45, 0, best.z - dz * 45); p.y = H(p.x, p.z) + 22;
+  place(p, new THREE.Vector3(best.x + dx * 30, H(best.x + dx * 30, best.z + dz * 30), best.z + dz * 30));
 }
-const fly = q.get('fly') === '1'; let ang = 0; const centre = look.clone();
-let last = performance.now(); window.__frames = 0;
-renderer.setAnimationLoop(() => {
+function viewCliff() { // of the ten highest sea cliffs, the one whose face a hill 300-1200 m away can see
+  const cliffs = [];
+  for (let a = 0; a < Math.PI * 2; a += Math.PI / 64) {
+    const dx = Math.cos(a), dz = Math.sin(a); let land = false;
+    for (let r = 0; r < S * 0.7; r += 8) { const h = H(dx * r, dz * r); if (h > sea + 3) land = true;
+      if (land && h < sea) { let top = 0; for (let k = 8; k <= 40; k += 8) top = Math.max(top, H(dx * (r - k), dz * (r - k))); cliffs.push({ top, x: dx * r, z: dz * r, dx, dz }); break; } }
+  }
+  cliffs.sort((p, c) => c.top - p.top); let view = null;
+  for (const c of cliffs.slice(0, 10)) {
+    const face = []; for (const fr of [0.3, 0.6, 0.85]) for (let k = 0; k < 60; k += 2) { const x = c.x - c.dx * k, z = c.z - c.dz * k; if (H(x, z) > c.top * fr) { face.push([x + c.dx * 3, c.top * fr, z + c.dz * 3]); break; } }
+    for (let i = 0; i < 250; i++) {
+      const a = i * 2.39996, r = 300 + 900 * ((i * 0.618) % 1), x = c.x + Math.cos(a) * r, z = c.z + Math.sin(a) * r, h = H(x, z);
+      if (h < sea + 10 || terrain.slopeAt(x, z) > 0.3) continue;
+      let v = 0; for (const f of face) if (sees(x, h + 8, z, ...f)) v++;
+      const score = v * 100 + (sees(x, h + 8, z, c.x + c.dx * 400, sea + 1, c.z + c.dz * 400) ? 80 : 0) + c.top + Math.min(h, 150) * 0.3 - Math.abs(r - 650) * 0.05;
+      if (!view || score > view.score) view = { x, z, h, score, c };
+    }
+  }
+  if (!view) return viewAerial();
+  place(new THREE.Vector3(view.x, view.h + 8, view.z), new THREE.Vector3(view.c.x + view.c.dx * 40, sea + view.c.top * 0.3, view.c.z + view.c.dz * 40));
+}
+({ aerial: viewAerial, valley: viewValley, beach: viewBeach, gully: viewGully, cliff: viewCliff }[mode] || viewAerial)();
+let post = null, quality = null; const parts = [];
+if (full) {
+  const [{ createOcean }, { createGrass }, { createFoliage }, { createCharacter }, { createPost }, { createQuality }] = await Promise.all(
+    ['ocean', 'grass', 'foliage', 'character', 'post', 'settings'].map((m) => import(`lens-graphics/${m}.js`)));
+  quality = createQuality({ renderer, target: 60, auto: false });
+  const ocean = createOcean({ renderer, scene, sky, preset: terrain.preset === 'island' ? 'tropical' : 'open', groundAt: terrain.heightAt, depthArea: { x: 0, z: 0, size: S * 1.2 } });
+  terrain.useOcean(ocean); parts.push(ocean);
+  // a levelled pad 14 x 10 m a few metres ahead, with a plain block house on it: the pad must blend into the slope
+  const ahead = new THREE.Vector3().subVectors(look, camera.position).setY(0).normalize(), px = camera.position.x + ahead.x * 22, pz = camera.position.z + ahead.z * 22;
+  if (q.get('pad') !== '0') {
+    const y = terrain.flatten(px, pz, 14, 10, Math.atan2(ahead.x, ahead.z), 6);
+    const house = new THREE.Mesh(new THREE.BoxGeometry(8, 4, 6), new THREE.MeshStandardMaterial({ color: 0xd8cfc0, roughness: 0.8 }));
+    house.position.set(px, y + 2, pz); house.rotation.y = Math.atan2(ahead.x, ahead.z); house.castShadow = house.receiveShadow = true; scene.add(house);
+  }
+  const tropical = (x, z) => { const b = terrain.biomeAt(x, z); return terrain.preset === 'island' && (b === 'forest' || b === 'grass') ? 'jungle' : b; };
+  parts.push(createGrass({ renderer, scene, camera, terrain, kind: preset === 'desert' ? 'dune' : preset === 'alpine' || preset === 'tundra' ? 'alpine' : 'meadow',
+    where: (x, z) => terrain.fieldAt('grass', x, z), exclude: [{ x: px, z: pz, radius: 9 }] }));
+  parts.push(createFoliage({ renderer, scene, heightAt: terrain.heightAt, biomeAt: tropical, seed: 7, clearCenter: 0, waterLevel: sea }));
+  const hero = createCharacter({ scene, heightAt: terrain.heightAt, position: [camera.position.x + ahead.x * 6, 0, camera.position.z + ahead.z * 6], keyboard: false });
+  parts.push(hero);
+  try { post = createPost({ renderer, scene, camera, sky, preset: q.get('post') || 'photoreal' }); } catch (e) { post = createPost({ renderer, scene, camera, sky }); }
+}
+if (q.has('fov')) { camera.fov = +q.get('fov'); camera.updateProjectionMatrix(); }
+terrain.forceView(camera);
+
+const fly = q.get('fly') === '1'; let ang = 0; const centre = look.clone(), r0 = Math.hypot(camera.position.x - centre.x, camera.position.z - centre.z), y0 = camera.position.y - Math.max(H(camera.position.x, camera.position.z), sea);
+let last = performance.now(), fpsAcc = 0, fpsN = 0; window.__frames = 0;
+window.__info = { preset, cam: mode, bootMs: Math.round(bootMs), bakeMs: terrain.bakeMs, eroded: terrain.eroded, resolution: terrain.fields.resolution };
+const bench = q.get('bench') === '1', gl = renderer.getContext(), px = new Uint8Array(4);
+function frame() {
   const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
-  if (fly) { ang += dt * 0.04; const r = Math.hypot(cam.x - centre.x, cam.z - centre.z); const x = centre.x + Math.cos(ang) * r, z = centre.z + Math.sin(ang) * r;
-    camera.position.set(x, Math.max(terrain.heightAt(x, z), sea) + 40, z); camera.lookAt(centre); }
-  sky.update(dt, camera); terrain.update(dt, camera); renderer.render(scene, camera); window.__frames++;
-  if (window.__frames % 30 === 1) info.textContent = `${renderer.info.render.calls} draws, ${(renderer.info.render.triangles / 1e6).toFixed(2)} M tris, ${(1 / Math.max(dt, 1e-3)).toFixed(0)} fps   ?t= ?preset= ?seed= ?fly=1`;
-});
+  if (fly) { ang += dt * 0.04; const x = centre.x + Math.cos(ang) * r0, z = centre.z + Math.sin(ang) * r0; camera.position.set(x, Math.max(H(x, z), sea) + y0, z); camera.lookAt(centre); }
+  if (quality) quality.update();
+  sky.update(dt, camera); terrain.update(dt, camera); for (const p of parts) p.update && p.update(dt, camera);
+  if (post) post.render(dt); else renderer.render(scene, camera); window.__frames++;
+  if (window.__frames % 30 === 1) info.textContent = `${renderer.info.render.calls} draws, ${(renderer.info.render.triangles / 1e6).toFixed(2)} M tris, bake ${terrain.bakeMs} ms (${terrain.eroded ? 'eroded ' + terrain.fields.resolution + '²' : 'no erosion'})`;
+}
+if (bench) { // GPU-synchronised frame times at the page's size, after a warm-up: the honest cost of a frame
+  for (let i = 0; i < 20; i++) { frame(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+  const times = []; for (let i = 0; i < 60; i++) { const a = performance.now(); frame(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); times.push(performance.now() - a); }
+  times.sort((a, b) => a - b);
+  Object.assign(window.__info, { w: renderer.domElement.width, h: renderer.domElement.height, msP50: +times[30].toFixed(2), msP95: +times[57].toFixed(2), draws: renderer.info.render.calls, tris: renderer.info.render.triangles, renderer: (gl.getExtension('WEBGL_debug_renderer_info') && gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL)) || '' });
+}
+renderer.setAnimationLoop(frame);
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 </script></body></html>

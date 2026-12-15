@@ -1,0 +1,231 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics props</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}#s{position:fixed;left:8px;top:6px;color:#fff;font:12px monospace;opacity:.75;text-shadow:0 1px 2px #000}
+.lb{position:fixed;transform:translate(-50%,0);color:#fff;font:600 11px system-ui,sans-serif;text-shadow:0 1px 3px #000,0 0 2px #000;white-space:nowrap;pointer-events:none;text-align:center}.lb i{font-style:normal;opacity:.75;font-weight:400;font-size:10px}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="s"></div><script type="module">
+// ?view=catalog|village|beach|harbour|camp|road   catalog: &cat=containers (a category) &page=0 &per=5 (props a page) &name=crate (one prop, all variants)
+// scenes: &t= hour (camp defaults to 21.5), &cam=0.. (alternate camera)
+// view=room&kind=living (one furnished room, &seed, &w, &d, &cam) | view=rooms (the six interiors) | view=yard (patio, poolside, garden, cafe) | view=photoreal (sky + terrain + post 'photoreal' + createQuality; &t=10 day, &t=20.6 lamplight)
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createMaterials } from 'lens-graphics/materials.js';
+import { createProp, createProps, propNames, propInfo, createPath, createFence, createBridge, createDock, createStairs, createRetainingWall, createFurnitureSet, FURNITURE_SETS } from 'lens-graphics/props.js';
+const q = new URLSearchParams(location.search), view = q.get('view') || 'catalog';
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.62; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 6000);
+const T0 = Number(q.get('t') || (view === 'camp' ? 21.6 : view === 'catalog' ? 15.5 : view === 'photoreal' ? 10 : 16.2));
+const shadowTarget = new THREE.Object3D(); const sky = createSky({ renderer, scene, time: T0, clouds: 0.35, shadowTarget, ...(q.get('aerial') === '0' ? { aerial: false } : {}) });
+let post = null, quality = null;
+const updaters = []; const labels = []; const mats = createMaterials({ renderer });
+await new Promise((r) => setTimeout(r, 30));   // let the page finish loading before the heavy build (the shot tool waits for 'load')
+function label(text, sub, pos) { const d = document.createElement('div'); d.className = 'lb'; d.innerHTML = text + (sub ? `<br><i>${sub}</i>` : ''); document.body.appendChild(d); labels.push({ d, pos }); }
+
+if (view === 'check') {   // builds every variant of every prop at both levels of detail; failures go to the console
+  const bad = []; let n = 0, tris = 0;
+  for (const name of propNames()) { const info = propInfo(name); for (let v = 0; v < info.variants; v++) for (const detail of [1, 0.3]) { try { const p = createProp(name, { renderer, sky, variant: v, detail }); p.object.traverse((m) => { if (m.isMesh) tris += m.geometry.index.count / 3; }); n++; } catch (e) { bad.push(`${name}/${v}/${detail}: ${e.message}`); console.error(name, v, e); } } }
+  document.getElementById('s').dataset.title = `check: ${propNames().length} kinds, ${n} builds ok, ${bad.length} failed ${bad.slice(0, 3).join(' | ')}  avg ${(tris / n / 1000).toFixed(1)}k tris`;
+  camera.position.set(0, 2, 6); camera.lookAt(0, 0, 0);
+}
+if (view === 'catalog') {
+  scene.fog.density = 0.002;
+  const names = q.get('name') ? q.get('name').split(',') : propNames(q.get('cat') || undefined);
+  const per = Number(q.get('per') || 5), page = Number(q.get('page') || 0), list = names.slice(page * per, page * per + per);
+  // showcase grid: every prop scaled to fit a cell (&real=1 keeps true sizes), its true size in the label
+  const real = q.get('real') === '1', vmax = Number(q.get('vmax') || 4), cells = [];
+  for (const n of list) { const info = propInfo(n); for (let v = 0; v < Math.min(info.variants, vmax); v++) cells.push({ n, v }); }
+  const cols = Number(q.get('cols') || Math.min(6, Math.ceil(Math.sqrt(cells.length * 1.8)))), rowsN = Math.ceil(cells.length / cols), C = 1.7;
+  cells.forEach((c, i) => { const p = createProp(c.n, { renderer, materials: mats, sky, variant: c.v, seed: 3 + c.v }); const s = real ? 1 : 1 / Math.max(p.size.x, p.size.y * 1.05, p.size.z);
+    const x = (i % cols - (cols - 1) / 2) * C, z = (Math.floor(i / cols) - (rowsN - 1) / 2) * C; p.object.scale.setScalar(s); p.object.position.set(x, 0, z); p.object.rotation.y = Number(q.get('rot') || -0.55); scene.add(p.object); updaters.push(p);
+    if (p.interactive === 'open' && c.v % 2 === 0) p.open(true);
+    label('', `<b>${c.n}</b> ${c.v}<br><i>${p.size.x.toFixed(2)} x ${p.size.y.toFixed(2)} x ${p.size.z.toFixed(2)} m</i>`, new THREE.Vector3(x, 0, z + C * 0.42)); });
+  const W = cols * C, D = rowsN * C, H = 1;
+  const g = new THREE.Mesh(new THREE.CircleGeometry(80, 64).rotateX(-Math.PI / 2), mats.get('concrete', { mapping: 'world', color: 0x8a867c, scale: 0.6 })); g.receiveShadow = true; scene.add(g);
+  const zoom = Number(q.get('zoom') || 1), dist = (Math.max(W * 0.72, D * 1.05) + 0.6) / zoom;
+  camera.position.set(0, dist * 0.68, dist * 0.82 + D * 0.12); camera.lookAt(0, 0.1, D * 0.05);
+  const sc = sky.sunLight.shadow.camera; sc.left = sc.bottom = -W; sc.right = sc.top = W; sc.updateProjectionMatrix(); sky.sunLight.shadow.bias = -0.0004; sky.sunLight.shadow.normalBias = 0.01;
+  document.getElementById('s').dataset.title = `${q.get('cat') || 'all'} page ${page + 1}/${Math.ceil(names.length / per)}: ${list.join(', ')}`;
+}
+
+
+const ROOM_FLOOR = { bathroom: ['marble', { color: 0xe8e4dc, scale: 0.6 }], kitchen: ['stone', { color: 0xc8c0b0, scale: 0.8 }] };
+function roomShell(x, z, W, D, kind, rot = 0) {   // floor + three walls (front open) so the set reads as a room
+  const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = rot; scene.add(g); const H = 2.8, t = 0.18, f = ROOM_FLOOR[kind] || ['planks', { color: 0xb08860 }];
+  const fl = new THREE.Mesh(new THREE.BoxGeometry(W + 2 * t, 0.1, D + t), mats.get(f[0], { mapping: 'world', ...f[1] })); fl.position.set(0, -0.05, -t / 2); fl.receiveShadow = true; g.add(fl);
+  const wm = mats.get('plaster', { mapping: 'world', color: kind === 'bathroom' ? 0xd8e0e0 : 0xe8e0d0, scale: 1.5 });
+  for (const [w, px, pz, ry] of [[W + 2 * t, 0, -D / 2 - t / 2, 0], [D, -W / 2 - t / 2, 0, Math.PI / 2], [D, W / 2 + t / 2, 0, Math.PI / 2]]) { const m = new THREE.Mesh(new THREE.BoxGeometry(w, H, t), wm); m.position.set(px, H / 2, pz); m.rotation.y = ry; m.castShadow = m.receiveShadow = true; g.add(m); }
+  return g;
+}
+if (view === 'room') {
+  const kind = q.get('kind') || 'living', seed = Number(q.get('seed') || 1), W = q.get('w') ? Number(q.get('w')) : undefined, D = q.get('d') ? Number(q.get('d')) : undefined;
+  const set = createFurnitureSet({ renderer, scene, sky, kind, position: [0, 0, 0], width: W, depth: D, seed, maxLights: 4 }); updaters.push(set);
+  const [w, d] = set.size; roomShell(0, 0, w, d, kind); const cam = Number(q.get('cam') || 0);
+  if (cam === 0) { camera.position.set(0, 2.3, d / 2 + 2.6 + w * 0.25); camera.lookAt(0, 0.65, -d * 0.1); } else if (cam === 1) { camera.position.set(w * 0.42, 1.55, d / 2 - 0.3); camera.lookAt(-w * 0.2, 0.7, -d * 0.25); } else { camera.position.set(0, w + d, d * 0.6); camera.lookAt(0, 0, 0); }
+  const sc = sky.sunLight.shadow.camera; sc.left = sc.bottom = -8; sc.right = sc.top = 8; sc.updateProjectionMatrix(); sky.sunLight.shadow.normalBias = 0.02;
+  window.__set = set; document.getElementById('s').dataset.title = `room ${kind} ${w} x ${d} m: ${set.instances.map((i) => i.name).join(', ')}`;
+}
+if (view === 'rooms' || view === 'yard') {
+  const kinds = q.get('kinds') ? q.get('kinds').split(',') : view === 'rooms' ? ['living', 'bedroom', 'kitchen', 'dining', 'office', 'bathroom'] : ['patio', 'poolside', 'garden', 'cafe'];
+  const cols = view === 'rooms' ? 3 : 2, sets = []; let maxW = 0, maxD = 0;
+  const g = new THREE.Mesh(new THREE.CircleGeometry(120, 64).rotateX(-Math.PI / 2), view === 'yard' ? mats.get('cobble', { mapping: 'world', color: 0xb8b0a0, scale: 2.2 }) : mats.get('concrete', { mapping: 'world', color: 0x8a867c, scale: 0.6 })); g.position.y = view === 'yard' ? 0 : -0.11; g.receiveShadow = true; scene.add(g);
+  kinds.forEach((kind, i) => { const W = view === 'yard' ? 8 : undefined, D = view === 'yard' ? 5.5 : undefined, cx = (i % cols - (cols - 1) / 2) * (view === 'rooms' ? 6.4 : 10), cz = (Math.floor(i / cols) - (Math.ceil(kinds.length / cols) - 1) / 2) * (view === 'rooms' ? 6 : 7.5);
+    const set = createFurnitureSet({ renderer, scene, sky, kind, position: [cx, 0, cz], width: W, depth: D, seed: Number(q.get('seed') || 1) + i, maxLights: 3 }); updaters.push(set); sets.push(set);
+    if (view === 'rooms') roomShell(cx, cz, set.size[0], set.size[1], kind); label('', `<b>${kind}</b>`, new THREE.Vector3(cx, 0, cz + set.size[1] / 2 + 0.4)); });
+  const span = view === 'rooms' ? 21 : 22; camera.position.set(0, span * 0.85, span * 0.85); camera.lookAt(0, 0, 0.5);
+  const sc = sky.sunLight.shadow.camera; sc.left = sc.bottom = -22; sc.right = sc.top = 22; sc.updateProjectionMatrix(); sky.sunLight.shadow.normalBias = 0.02;
+  document.getElementById('s').dataset.title = `${view}: ${kinds.join(', ')}  ${sets.reduce((a, s) => a + s.instances.length, 0)} pieces`;
+}
+
+if (view === 'doc') {   // the doc comment's example, verbatim, on a gentle terrain with a collide.js world
+  const { createCollisionWorld } = await import('lens-graphics/collide.js');
+  const heightAt = (x, z) => 0.6 * Math.sin(x * 0.05) * Math.cos(z * 0.04); const world = createCollisionWorld({ heightAt });
+  const g = new THREE.Mesh(new THREE.PlaneGeometry(400, 400, 200, 200).rotateX(-Math.PI / 2), mats.get('mud', { mapping: 'world', color: 0x6a7a4a })); const P = g.geometry.attributes.position; for (let i = 0; i < P.count; i++) P.setY(i, heightAt(P.getX(i), P.getZ(i))); g.geometry.computeVertexNormals(); g.receiveShadow = true; scene.add(g);
+  // ---- the example (props.js doc comment) ----
+  const chest = createProp('chest', { renderer, sky, variant: 0 }); scene.add(chest.object); chest.open();   // world.add(chest) for collide.js
+  const props = createProps({ renderer, scene, sky, heightAt, items: [
+    { name: 'crate', count: 40, area: { x: 0, z: 0, radius: 30 } },                      // random variants, sizes, turns, on the ground
+    { name: 'street_light', positions: [[4, 0], [4, 20]], rotation: Math.PI / 2 },
+    { name: 'barrel', count: 200, area: 120, where: (x, z, y) => y > 1 } ] });
+  const road = createPath({ scene, heightAt, points: [[0, 0], [40, 10], [90, 0]], width: 7, kind: 'road' });   // road.maskAt(x, z): 1 on it
+  const fence = createFence({ scene, heightAt, points: [[0, 6], [40, 14]], kind: 'picket' });
+  const lounge = createFurnitureSet({ renderer, scene, sky, kind: 'living', position: [4, 3.2, -2], rotation: 0, width: 5, depth: 4.2 });  // a room on a floor at y 3.2
+  const pool = createFurnitureSet({ renderer, scene, sky, heightAt, kind: 'poolside', position: [0, 12], width: 10, depth: 3.5 });  // [x, z] + heightAt: on the ground
+  world.add(props); world.add(lounge); world.add(chest);   // collide.js: sets and scatters are sources (collidersNear), a prop gives hints in its frame
+  // ---- end ----
+  chest.object.position.set(-3, heightAt(-3, 3), 3); updaters.push(props, lounge, pool, chest);
+  const near = world.near(4, -2, 3).length, hit = world.resolveCircle(new THREE.Vector3(4, 3.2, -2.2), 0.3, 1.7);
+  camera.position.set(-8, 9, 22); camera.lookAt(3, 1.5, 2);
+  document.getElementById('s').dataset.title = `doc example: ${props.instances.length} props, road mask ${road.maskAt(20, 5).toFixed(2)}, fence ${fence.colliders.length} hints, lounge ${lounge.instances.length} pieces, world.near ${near}, push ${hit && hit.hit !== undefined ? hit.hit : JSON.stringify(hit).slice(0, 60)}`;
+}
+if (view === 'photoreal') {   // the integrated look: sky (defaults) + terrain + post.js 'photoreal' + settings createQuality, props and furniture sets in a little plaza
+  const { createQuality } = await import('lens-graphics/settings.js'); const { createPost } = await import('lens-graphics/post.js');
+  quality = createQuality({ renderer, target: 60 });
+  const heightAt = (x, z) => { const r = Math.hypot(x, z + 4); return 0.25 + Math.max(0, r - 26) * 0.12 + Math.sin(x * 0.11) * Math.cos(z * 0.09) * Math.min(1, Math.max(0, r - 24) / 10) * 1.2; };
+  try { const { createTerrain } = await import('lens-graphics/terrain.js'); const terrain = createTerrain({ renderer, scene, camera, height: heightAt, size: 600 }); updaters.push(terrain); } catch (e) { console.warn('terrain', e); }
+  const plaza = createPath({ renderer, scene, heightAt, points: [[-26, 2], [0, 0], [26, -2]], width: 15, kind: 'cobblestone' });
+  const lane = createPath({ renderer, scene, heightAt, points: [[0, 6], [2, 30], [-6, 60]], width: 3.5, kind: 'stone' });
+  const cafe = createFurnitureSet({ renderer, scene, sky, kind: 'cafe', position: [-8, heightAt(-8, 1) + 0.03, 1], width: 9, depth: 5.5, seed: 4 });
+  const patio = createFurnitureSet({ renderer, scene, sky, kind: 'patio', position: [9, heightAt(9, -1) + 0.03, -1.5], width: 6.5, depth: 4.5, rotation: 0, seed: 2 });
+  const garden = createFurnitureSet({ renderer, scene, sky, heightAt, kind: 'garden', position: [2, -13], width: 7, depth: 5, seed: 3 });
+  updaters.push(cafe, patio, garden);
+  const props = createProps({ renderer, scene, sky, heightAt, seed: 5, items: [
+    { name: 'fountain', positions: [[1.5, 3.5]], variant: 0 }, { name: 'lamp_post', positions: [[-13, -4.5], [-3, 6.5], [6, 6.2], [16, -6], [-20, 6]], rotation: 0, variant: 0 },
+    { name: 'market_stall', positions: [[-20, -5], [-16, 7.5]], rotation: 0.2 }, { name: 'barrel', count: 6, area: { x: -22, z: -2, radius: 2.5 } }, { name: 'crate', count: 6, area: { x: -18, z: 4, radius: 2 } },
+    { name: 'bench', positions: [[22, -5], [22, 2]], rotation: -Math.PI / 2 }, { name: 'potted_plant', count: 8, area: { minX: -24, maxX: 24, minZ: -7, maxZ: 7 }, where: (x, z) => Math.abs(z) > 5.5 },
+    { name: 'bin', positions: [[3.2, 6.6]], rotation: Math.PI }, { name: 'sign', positions: [[-11.5, -4]], rotation: 0.3 }, { name: 'cart', positions: [[18, 5.5]], rotation: 2.2 }] });
+  updaters.push(props);
+  try { const { createFoliage } = await import('lens-graphics/foliage.js'); const foliage = createFoliage({ renderer, scene, heightAt, area: { minX: -70, maxX: 70, minZ: -70, maxZ: 70 }, seed: 3,
+      rules: [{ species: 'oak', density: 0.5, where: (x, z) => Math.hypot(x, z) > 24 && lane.maskAt(x, z) < 0.1 }, { species: 'grass', density: 3, where: (x, z) => plaza.maskAt(x, z) < 0.05 && lane.maskAt(x, z) < 0.1 && Math.hypot(x - 2, z + 13) > 4 }] }); updaters.push(foliage); } catch (e) { console.warn('foliage', e); }
+  const cam = Number(q.get('cam') || 0); if (cam === 0) { camera.position.set(-17, 1.75, 10.5); camera.lookAt(2, 0.9, -1); } else if (cam === 1) { camera.position.set(14, 1.6, 4.5); camera.lookAt(7, 0.6, -2.5); } else { camera.position.set(-10, 1.5, 6); camera.lookAt(-8, 0.6, 0.5); }
+  post = createPost({ renderer, scene, camera, sky, preset: 'photoreal' });
+  window.__props = props; document.getElementById('s').dataset.title = `photoreal t=${T0}`;
+}
+
+if (!['catalog', 'check', 'room', 'rooms', 'yard', 'photoreal', 'doc'].includes(view)) {
+  // one small world: a village plateau, a road east over a gully (three bridges) to a harbour and a beach, a campsite in the woods to the north-west
+  const h2 = (x, z) => { let h = Math.imul(x | 0, 374761393) + Math.imul(z | 0, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+  const vn = (x, z) => { const i = Math.floor(x), j = Math.floor(z); let fx = x - i, fz = z - j; fx = fx * fx * (3 - 2 * fx); fz = fz * fz * (3 - 2 * fz); const a = h2(i, j), b = h2(i + 1, j), c = h2(i, j + 1), d = h2(i + 1, j + 1); return a + (b - a) * fx + (c - a) * fz + (a - b - c + d) * fx * fz; };
+  const fbm = (x, z) => { let s = 0, a = 0.5, f = 1; for (let o = 0; o < 4; o++) { s += a * vn(x * f, z * f); a *= 0.5; f *= 2.03; } return s / 0.9375; };
+  const sm = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const shoreX = (z) => 150 + 14 * Math.sin(z * 0.012);
+  function heightAt(x, z) {
+    let h = 5 + 9 * (fbm(x * 0.007 + 3, z * 0.007) - 0.45) + 1.2 * (fbm(x * 0.05, z * 0.05) - 0.5);
+    const r = Math.hypot(x, z); h = h + (4.5 - h) * (1 - sm(32, 52, r));                                    // the village plateau
+    const g = Math.abs(x - 72 - 6 * Math.sin(z * 0.03)); h -= 7.5 * (1 - sm(3, 13, g)) * sm(-160, -120, z);  // the gully
+    const cr = Math.hypot(x + 90, z - 60); h = h + (8 - h) * (1 - sm(14, 30, cr));                          // the camp clearing
+    const s = shoreX(z); h = h + (-4 - h) * sm(s - 45, s + 25, x);                                         // down to the sea
+    const hx = x - (s - 8), hz = z + 80; if (hx > -30 && Math.abs(hz) < 26) h = Math.max(h, (1.4) * (1 - sm(-6, 2, hx)) - 4 * sm(-6, 2, hx));   // the harbour quay
+    return h;
+  }
+  const cams = { village: [[-17, 6.4, 19], [3, 5.2, -3]], village2: [[16, 9, -20], [-2, 4.5, 4]], harbour: [[HX - 26, 7, -58], [HX + 6, 1, -84]], harbour2: [[HX + 30, 4, -66], [HX + 2, 2, -82]], beach: [[SX - 34, 4.2, -20], [SX - 14, 0.5, 8]],
+    camp: [[-98.5, 9.6, 71], [-89.5, 8.6, 59.5]], road: [[44, 22, 24], [72, 0, -20]], road2: [[56, 3.2, 8], [72, -1, -24]], bridges: [[100, 18, 20], [72, -1, 30]] };
+  const SX = shoreX(0), HX = shoreX(-80);
+  const key = view + (q.get('cam') ? q.get('cam') : ''); const [cp, ct] = cams[key] || cams[view] || cams.village;
+  camera.position.set(...cp); if (q.get('ground')) camera.position.y = heightAt(cp[0], cp[2]) + Number(q.get('ground')); camera.lookAt(...ct); camera.far = 3000; camera.updateProjectionMatrix();
+  shadowTarget.position.set((cp[0] + ct[0]) / 2, 0, (cp[2] + ct[2]) / 2); sky.sunLight.shadow.camera.left = sky.sunLight.shadow.camera.bottom = -60; sky.sunLight.shadow.camera.right = sky.sunLight.shadow.camera.top = 60; sky.sunLight.shadow.camera.updateProjectionMatrix();
+  let terrain = null, ocean = null;
+  try { const { createTerrain } = await import('lens-graphics/terrain.js'); terrain = createTerrain({ renderer, scene, camera, height: heightAt, size: 1400, water: true, seaLevel: 0, viewDistance: 2500 }); }
+  catch (e) { console.warn('terrain.js unavailable, plain ground', e); const G = 900, N = 300, gg = new THREE.PlaneGeometry(G, G, N, N).rotateX(-Math.PI / 2); const gp = gg.attributes.position; for (let i = 0; i < gp.count; i++) gp.setY(i, heightAt(gp.getX(i), gp.getZ(i))); gg.computeVertexNormals();
+    const gm = new THREE.Mesh(gg, mats.get('mud', { mapping: 'world', color: 0x6a7a3a, color2: 0x4a5a2a })); gm.receiveShadow = true; scene.add(gm); }
+  if (view === 'harbour' || view === 'beach') try { const { createOcean } = await import('lens-graphics/ocean.js'); ocean = createOcean({ renderer, scene, sky, groundAt: heightAt, depthArea: { x: 160, z: -40, size: 600 }, waveHeight: 0.35, waveLength: 18 }); if (terrain && terrain.water) terrain.water.visible = false; updaters.push(ocean); }
+  catch (e) { console.warn('ocean.js unavailable', e); }
+  const pathOpts = { scene, heightAt, renderer, materials: mats };
+  // the roads and paths
+  const plaza = createPath({ ...pathOpts, points: [[-14, 0], [14, 0]], width: 28, kind: 'cobblestone', smooth: false });
+  const road1 = createPath({ ...pathOpts, points: [[14, -2], [36, -6], [56, -14], [63.5, -17]], width: 7, kind: 'road' });
+  const road2 = createPath({ ...pathOpts, points: [[81, -22], [100, -30], [122, -52], [shoreX(-80) - 30, -80]], width: 7, kind: 'road' });
+  const lane = createPath({ ...pathOpts, points: [[-12, 14], [-30, 30], [-55, 48], [-78, 56]], width: 2.6, kind: 'dirt' });
+  const track = createPath({ ...pathOpts, points: [[shoreX(-80) - 30, -76], [shoreX(-40) - 34, -40], [shoreX(0) - 34, -5], [shoreX(20) - 32, 18]], width: 2.4, kind: 'gravel' });
+  const walk = createPath({ ...pathOpts, points: [[shoreX(10) - 30, 8], [shoreX(10) - 6, 8]], width: 2, kind: 'boardwalk', smooth: false });
+  const lines = [plaza, road1, road2, lane, track, walk];
+  lines.push(createBridge({ ...pathOpts, from: [63.5, -17], to: [81, -22], kind: 'stone', width: 7.4 }));
+  lines.push(createBridge({ ...pathOpts, from: [62, 40], to: [83, 36], kind: 'wooden', width: 2.6 }));
+  lines.push(createBridge({ ...pathOpts, from: [60, 95], to: [86, 92], kind: 'rope' }));
+  lines.push(createBridge({ ...pathOpts, from: [60, -90], to: [86, -96], kind: 'steel', width: 6 }));
+  const off = (path, side, every, from = 0, to = 1) => { const S = path.samples, out = []; for (let i = Math.floor(from * (S.length - 1)); i <= Math.floor(to * (S.length - 1)); i += every) { const p = S[i]; out.push([p.x + p.nx * side, p.z + p.nz * side]); } return out; };
+  lines.push(createFence({ ...pathOpts, points: off(road1, 5.2, 3, 0.1, 0.97), kind: 'picket' }));
+  lines.push(createFence({ ...pathOpts, points: off(road1, -5.4, 3, 0.15, 0.97), kind: 'stone' }));
+  lines.push(createFence({ ...pathOpts, points: off(road2, 5.4, 4, 0.04, 0.7), kind: 'rail' }));
+  lines.push(createFence({ ...pathOpts, points: off(road2, -5.6, 4, 0.05, 0.6), kind: 'barbed' }));
+  lines.push(createFence({ ...pathOpts, points: [[-22, -16], [-22, -30], [-6, -36]], kind: 'hedge' }));
+  lines.push(createFence({ ...pathOpts, points: [[18, 16], [30, 22], [36, 34]], kind: 'iron' }));
+  lines.push(createStairs({ ...pathOpts, from: [0, heightAt(0, 26), 26], to: [0, heightAt(0, 36), 36], kind: 'stone', width: 2.4 }));
+  lines.push(createRetainingWall({ ...pathOpts, points: [[24, -14], [40, -18], [52, -24]], kind: 'stone', height: 1.4 }));
+  const dock = createDock({ ...pathOpts, position: [shoreX(-80) - 8, -80], heading: 0, length: 26, width: 3.4 }); lines.push(dock); updaters.push(dock);
+  const dock2 = createDock({ ...pathOpts, position: [shoreX(-96) - 8, -96], heading: 0.12, length: 16, width: 2.6, lamps: false, dressing: false }); lines.push(dock2);
+  const mask = (x, z) => Math.max(...lines.filter((l) => l.maskAt).map((l) => l.maskAt(x, z)));
+  // the dressing
+  const items = [
+    // village square
+    { name: 'fountain', positions: [[0, 0]], variant: 0, rotation: 0 },
+    ...[0, 1, 2, 3].map((i) => ({ name: 'market_stall', positions: [{ x: Math.cos(i * 1.2 + 2.2) * 10.5, z: Math.sin(i * 1.2 + 2.2) * 10.5, rotation: -(i * 1.2 + 2.2) - Math.PI / 2 }], variant: i, seed: i + 2 })),
+    { name: 'bench', positions: [{ x: 5.2, z: 3.6, rotation: -2.2 }, { x: -5.4, z: -3.2, rotation: 0.95 }, { x: 4.8, z: -4.2, rotation: -0.85 }], variant: 0 },
+    { name: 'lamp_post', positions: [[7, 7], [-7, -7], [7, -7], [-8, 8]], variant: [0, 1] , rotation: 0.6 },
+    { name: 'barrel', count: 10, area: { x: -9, z: -11, radius: 3 }, variant: [0, 3] }, { name: 'crate', count: 8, area: { x: -11, z: -9, radius: 3 } }, { name: 'sack', count: 4, area: { x: -12, z: -6, radius: 2 }, variant: [0, 1] },
+    { name: 'cart', positions: [{ x: 9, z: -12, rotation: 0.4 }, { x: -12, z: 11, rotation: 2.1 }], variant: [0, 2] }, { name: 'wheelbarrow', positions: [{ x: -13.5, z: 4, rotation: 1.2 }], variant: 2 },
+    { name: 'well', positions: [[12, 9]], variant: 0, rotation: 0.4 }, { name: 'signpost', positions: [[14.5, -3.5]], variant: 0 }, { name: 'sign', positions: [{ x: 13.5, z: 4, rotation: -1.6 }], variant: 1 },
+    { name: 'potted_plant', count: 8, area: { x: 0, z: 0, radius: 14 }, where: (x, z) => Math.hypot(x, z) > 12.5 }, { name: 'planter', positions: [{ x: 2.5, z: 12.8, rotation: 0 }, { x: -3, z: -12.8, rotation: 0 }], variant: [0, 2] },
+    { name: 'haybale', count: 5, area: { x: -14, z: 16, radius: 4 }, variant: [0, 1] }, { name: 'woodpile', positions: [{ x: 16, z: 12, rotation: -0.6 }], variant: 0 }, { name: 'bin', positions: [[6, 12.5], [-6.5, 12.6]], variant: 0 },
+    { name: 'mailbox', positions: [{ x: 14, z: -6, rotation: -1.6 }], variant: 1 }, { name: 'table', positions: [{ x: -2, z: 8, rotation: 0.3 }], variant: 1 }, { name: 'chair', positions: [{ x: -2.7, z: 8.3, rotation: 1.9 }, { x: -1.3, z: 7.6, rotation: -1.2 }], variant: 2 },
+    { name: 'statue', positions: [[0, 27]], variant: 2, rotation: Math.PI }, { name: 'gravestone', count: 14, area: { x: -26, z: -24, radius: 7 }, rotation: 0.7, jitter: 0.3 }, { name: 'column', positions: [[30, 32], [33, 36]], variant: [0, 1] }, { name: 'ruin_wall', positions: [{ x: 40, z: 30, rotation: 0.4 }], variant: 2 }, { name: 'arch', positions: [{ x: 25, z: 42, rotation: -0.3 }], variant: 0 },
+    // road
+    { name: 'street_light', positions: off(road1, 4.6, 7, 0.1).map(([x, z]) => ({ x, z, rotation: 0 })).concat(off(road2, 4.6, 9, 0.1, 0.9).map(([x, z]) => ({ x, z }))), variant: 0, rotation: Math.PI * 0.95 },
+    { name: 'traffic_cone', positions: off(road2, 2, 1, 0.42, 0.5), variant: 0 }, { name: 'barrier', positions: [{ x: 108, z: -38, rotation: 0.8 }], variant: 0 }, { name: 'billboard', positions: [{ x: 96, z: -16, rotation: -0.5 }], variant: 0, text: 1 },
+    { name: 'signpost', positions: [{ x: 58, z: -9, rotation: 0 }], variant: 2 }, { name: 'hydrant', positions: [[40, -1.5]], variant: 0 }, { name: 'bollard', positions: off(road1, -3.9, 2, 0.02, 0.12), variant: 0 },
+    // harbour
+    { name: 'crate', count: 18, area: { minX: HX - 30, maxX: HX - 12, minZ: -94, maxZ: -68 }, where: (x, z) => mask(x, z) < 0.5 }, { name: 'barrel', count: 12, area: { minX: HX - 30, maxX: HX - 12, minZ: -94, maxZ: -68 }, where: (x, z) => mask(x, z) < 0.5 },
+    { name: 'fishing_gear', count: 8, area: { minX: HX - 20, maxX: HX - 10, minZ: -92, maxZ: -70 }, where: (x, z) => mask(x, z) < 0.5 }, { name: 'anchor', positions: [{ x: HX - 22, z: -66, rotation: 0.4 }], variant: 0 }, { name: 'rope_coil', count: 4, area: { x: HX - 12, z: -86, radius: 4 }, where: (x, z) => mask(x, z) < 0.5 },
+    { name: 'pallet', count: 6, area: { x: HX - 26, z: -88, radius: 4 }, variant: [0, 1] }, { name: 'mooring_bollard', positions: [[HX - 10, -70], [HX - 10, -90], [HX - 10, -100]], variant: 0 }, { name: 'lamp_post', positions: [[HX - 13, -72], [HX - 13, -88]], variant: 0 },
+    { name: 'rowboat', positions: [{ x: HX + 4, z: -76.8, rotation: 0.1 }], variant: 0, ocean }, { name: 'motorboat', positions: [{ x: HX + 13, z: -76.2, rotation: -0.06 }], variant: 0, ocean }, { name: 'sailboat', positions: [{ x: HX + 11, z: -85.5, rotation: 0.05 }], variant: 0, ocean },
+    { name: 'rowboat', positions: [{ x: HX + 2, z: -92, rotation: 2.8 }], variant: 1, ocean }, { name: 'canoe', positions: [{ x: HX - 3, z: -60, rotation: 1.4 }], variant: 0 }, { name: 'buoy', positions: [{ x: HX + 34, z: -70, y: 0 }, { x: HX + 36, z: -100, y: 0 }], variant: 2, ocean }, { name: 'buoy', positions: [{ x: HX + 24, z: -80, y: 0 }], variant: 1, ocean },
+    // beach
+    ...[0, 1, 2, 3, 4].map((i) => ({ name: 'parasol', positions: [{ x: SX - 18 + (i % 2) * 3, z: -10 + i * 6 }], variant: i % 2 ? 3 : 0, pattern: i * 3 + 1, seed: i })),
+    { name: 'sun_lounger', positions: [0, 1, 2, 3, 4].flatMap((i) => [{ x: SX - 19.2 + (i % 2) * 3, z: -8.8 + i * 6, rotation: Math.PI / 2 + 0.2 }, { x: SX - 16.8 + (i % 2) * 3, z: -11.4 + i * 6, rotation: Math.PI / 2 - 0.1 }]), variant: [0, 1, 2] },
+    { name: 'towel', count: 8, area: { minX: SX - 26, maxX: SX - 14, minZ: -14, maxZ: 22 } }, { name: 'surfboard', positions: [{ x: SX - 22, z: 18, rotation: 1 }, { x: SX - 21, z: 19, rotation: 0.4 }], variant: [3] }, { name: 'surfboard', positions: [{ x: SX - 13, z: -14, rotation: 0.3 }], variant: 1 },
+    { name: 'beach_ball', positions: [[SX - 12, 3]], variant: 0 }, { name: 'lifeguard_tower', positions: [{ x: SX - 24, z: 30, rotation: -Math.PI / 2 }], variant: 0 }, { name: 'buoy', positions: [{ x: SX - 21.5, z: 27 }], variant: 0 }, { name: 'bin', positions: [[SX - 27, -16]], variant: 1 },
+    { name: 'canoe', positions: [{ x: SX - 9, z: 26, rotation: 1.2 }], variant: 1 }, { name: 'rowboat', positions: [{ x: SX - 6, z: 34, rotation: 0.9 }], variant: 2 },
+    // campsite
+    { name: 'campfire', positions: [[-90, 60]], variant: 1 }, { name: 'tent', positions: [{ x: -96, z: 55, rotation: 0.9 }, { x: -84, z: 54, rotation: -0.9 }, { x: -91, z: 68.5, rotation: Math.PI }], variant: [0, 1, 3], color: undefined },
+    { name: 'stool', positions: [{ x: -88.2, z: 61.4 }, { x: -91.6, z: 61.6 }, { x: -89.2, z: 58.2 }], variant: 2 }, { name: 'woodpile', positions: [{ x: -84, z: 63, rotation: 1.8 }], variant: 0 }, { name: 'lantern', positions: [{ x: -88.6, z: 58.4, y: heightAt(-88.6, 58.4) + 0.45 }], variant: 0 },
+    { name: 'tool', positions: [{ x: -86.5, z: 59.5, rotation: 0.6 }], variant: 2 }, { name: 'fishing_gear', positions: [{ x: -95, z: 61, rotation: 0.3 }], variant: 2 }, { name: 'torch', positions: [[-97, 63], [-83, 58]], variant: 0 }, { name: 'cart', positions: [{ x: -80, z: 66, rotation: 0.6 }], variant: 3 },
+    { name: 'windmill', positions: [{ x: -40, z: -44, rotation: 0.6 }], variant: 0 }, { name: 'water_tower', positions: [{ x: 30, z: -40, rotation: 0.4 }], variant: 0 }, { name: 'windmill', positions: [{ x: -60, z: 10, rotation: 0.9 }], variant: 1 },
+  ];
+  const props = createProps({ scene, renderer, materials: mats, sky, heightAt, items, ocean, viewDistance: 320 }); updaters.push(props);
+  for (const l of lines) if (l.update && !updaters.includes(l)) updaters.push(l);
+  // trees around the camp and the village (foliage.js) when it loads
+  try { const { createFoliage } = await import('lens-graphics/foliage.js'); const foliage = createFoliage({ renderer, scene, heightAt, area: { minX: -160, maxX: 140, minZ: -140, maxZ: 160 }, density: Number(q.get('trees') ?? 1),
+      rules: [{ species: 'pine', density: 2.2, where: (x, z, h) => Math.hypot(x + 90, z - 60) > 13 && Math.hypot(x + 90, z - 60) < 60 && mask(x, z) < 0.1 }, { species: 'oak', density: 0.25, where: (x, z, h) => Math.hypot(x, z) > 46 && x < 120 && mask(x, z) < 0.1 && Math.abs(x - 72) > 14 },
+        { species: 'grass', density: 4, where: (x, z, h) => h > 1.5 && mask(x, z) < 0.2 && Math.hypot(x, z) > 15 && x < shoreX(z) - 40 }, { species: 'coconutPalm', density: 0.35, where: (x, z, h) => h > 0.6 && h < 3 && x > shoreX(z) - 40 && mask(x, z) < 0.1 && z > -50 }] }); updaters.push(foliage); } catch (e) { console.warn('foliage', e); }
+  if (terrain) updaters.push(terrain);
+  window.__props = props;
+  document.getElementById('s').dataset.title = view;
+  const st0 = document.getElementById('s'); setInterval(() => { const s = props.stats(); st0.dataset.title = `${view}: ${s.instances} props (${s.near} near, ${s.far} far, ${s.dynamic} live, ${s.lights} lights)`; }, 500);
+}
+
+const stat = document.getElementById('s'); let last = performance.now(); window.__frames = 0;
+sky.update(0, camera); for (const u of updaters) u.update(0.016, camera);
+renderer.setAnimationLoop(() => { const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (quality) quality.update(); sky.update(dt, camera); for (const u of updaters) u.update(dt, camera); if (post) post.render(dt); else renderer.render(scene, camera); window.__frames++;
+  for (const l of labels) { const p = l.pos.clone().project(camera); l.d.style.left = ((p.x + 1) / 2 * innerWidth) + 'px'; l.d.style.top = ((1 - p.y) / 2 * innerHeight) + 'px'; l.d.style.display = p.z < 1 ? '' : 'none'; }
+  if (window.__frames % 30 === 1) stat.textContent = `${stat.dataset.title || view}   ${renderer.info.render.calls} calls  ${(renderer.info.render.triangles / 1e6).toFixed(2)}M tris  ${(dt * 1000).toFixed(0)} ms`; });
+</script></body></html>

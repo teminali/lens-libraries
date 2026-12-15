@@ -2,7 +2,7 @@
  * End-to-end headless verification of the Hyper 3D AI Rigging & Physics Animation stack:
  *   1. libraries/hyperrig CLI (Taubin smooth + Loop subdiv + Geodesic Heat-Diffusion Sparse Laplacian skinning -> rigged .glb + .rig.json)
  *   2. GPU Dual Quaternion Skinning (skinning.js enableDualQuaternionSkinning + CSM shader chaining)
- *   3. UE5-style Critically Damped Pose Inertialization (skinning.js createInertializer)
+ *   3. Critically damped pose inertialization (skinning.js createInertializer)
  *   4. Analytical Two-Bone IK with Pole Vector (ragdoll.js solveTwoBoneIK)
  *   5. Active Ragdoll Quaternion PD Torque Controller (ragdoll.js createActiveRagdoll: impulse recoil, knockdown floor contact, recovery)
  */

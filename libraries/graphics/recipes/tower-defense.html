@@ -1,0 +1,529 @@
+<!doctype html>
+<!-- A 3D tower defence: a cobbled road winds across a green valley from a cursed cave to a walled keep; twelve waves of shambling dead, runners, wolves, armoured brutes and a clockwork golem walk it; four towers (Bolt, Mortar, Frost, Tesla) on stone pads, each upgradable twice or sold, with projectiles, splash, slows, chain lightning and impact particles; gold, lives, wave HUD and 1x / 2x / 3x speed.
+     Keys / mouse: click a stone pad to build, click a tower to upgrade or sell (1 2 3 4 build the hovered pad, U upgrades, X sells), N or the button calls the next wave early (bonus gold), F cycles the speed, WASD / arrows / right-drag pan, wheel zooms, Esc pauses.
+     ?play=1 starts in the game; ?t=70 plays 70 s on autopilot first (shots, tests).
+     How to adapt: ROUTE (the road's corners), TOWERS (stats per level, looks in makeTower), ENEMIES (stats and figure looks), WAVES (who comes and how fast), heightAt (the valley).
+     Wiring order: sky -> terrain (its height carves the road) -> road mesh -> foliage (kept off the road) -> pads -> keep and cave -> pools (figures, projectiles, particles);
+     every tick: spawns -> enemies walk the road by arc length -> towers aim and fire -> projectiles land (damage, splash, slow) -> bounty and lives; every frame: figures, effects, post.render, overlay (health bars). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bastion Road</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0906; }
+  canvas { display: block; }
+  #overlay { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
+  .td-stats { display: flex; gap: 8px; }
+  .td-stats div { display: flex; align-items: center; gap: 8px; padding: 7px 14px 7px 10px; font: 700 18px var(--u-font); font-variant-numeric: tabular-nums; }
+  .td-stats svg { width: 20px; height: 20px; }
+  .td-wave { display: flex; align-items: center; gap: 12px; padding: 6px 8px 6px 16px; pointer-events: auto; font: 700 16px var(--u-font); }
+  .td-wave small { display: block; font-size: 11px; opacity: .7; letter-spacing: .12em; text-transform: uppercase; }
+  .td-wave button, .td-speed button { font: 700 14px var(--u-font); padding: 8px 14px; border-radius: var(--u-radius); border: 1px solid var(--u-line); background: var(--u-accent); color: var(--u-on-accent); cursor: pointer; }
+  .td-wave button:disabled { opacity: .4; cursor: default; }
+  .td-speed { display: flex; gap: 4px; padding: 5px; pointer-events: auto; }
+  .td-speed button { background: transparent; color: var(--u-fg); min-width: 44px; } .td-speed button.on { background: var(--u-accent); color: var(--u-on-accent); }
+  .td-menu { position: fixed; z-index: 40; transform: translate(-50%, calc(-100% - 18px)); pointer-events: auto; padding: 10px; border-radius: var(--u-radius); display: none; }
+  .td-menu h3 { margin: 0 0 8px; font: 700 15px var(--u-display); color: var(--u-title); text-align: center; }
+  .td-menu .row { display: flex; gap: 6px; }
+  .td-menu button { width: 86px; min-height: 92px; border-radius: var(--u-radius); border: 1px solid var(--u-line); background: rgba(255,255,255,.04); color: var(--u-fg); cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font: 700 12px var(--u-font); position: relative; }
+  .td-menu button:hover:not(:disabled) { border-color: var(--u-accent); background: rgba(255,255,255,.1); }
+  .td-menu button:disabled { opacity: .4; cursor: default; }
+  .td-menu button small { color: var(--u-warn); font-size: 12px; } .td-menu button kbd { position: absolute; top: 4px; left: 6px; font-size: 10px; opacity: .6; }
+  .td-menu svg { width: 30px; height: 30px; }
+  .td-menu p { margin: 8px 2px 0; font: 600 12px var(--u-font); color: var(--u-muted); text-align: center; max-width: 360px; }
+  .td-end { position: fixed; inset: 0; display: none; place-items: center; background: var(--u-scrim); pointer-events: auto; z-index: 60; }
+  .td-end .lgu-panel { padding: 34px 44px; border-radius: var(--u-radius); text-align: center; min-width: 360px; }
+  .td-end .lgu-btn { justify-content: center; margin-top: 10px; }
+  .td-stars { font-size: 44px; letter-spacing: 8px; color: #ffd24a; text-shadow: 0 2px 10px #0008; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+  "lens-graphics/": "../src/"
+} }
+</script>
+</head>
+<body>
+<canvas id="overlay"></canvas>
+<script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+import { createFoliage } from 'lens-graphics/foliage.js';
+import { createKit } from 'lens-graphics/kit.js';
+import { createBuilding } from 'lens-graphics/building.js';
+import { createFigure } from 'lens-graphics/figure.js';
+import { createParticles } from 'lens-graphics/particles.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createJuice } from 'lens-graphics/juice.js';
+import { createSfx } from 'lens-graphics/sfx.js';
+import { createAudio } from 'lens-graphics/audio.js';
+import { createGameUI } from 'lens-graphics/ui.js';
+import { createQuality } from 'lens-graphics/settings.js';
+import { createRng, createSave } from 'lens-graphics/game.js';
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+
+const q = new URLSearchParams(location.search), SIM = +q.get('t') || 0, AUTO = q.has('auto') || SIM > 0;
+const seed = testSeed(31), rng = createRng(seed);
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; // three r186 removed PCFSoftShadowMap (it falls back with a warning)
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 1, 6000);
+const quality = createQuality({ renderer, target: 60, setPixelRatio: false });
+await new Promise((r) => setTimeout(r, 0)); // let the page finish loading before the heavy build
+
+// ---------------------------------------------------------------------------------------------------- 1. the road and the valley
+const ROUTE = [[-50, -16], [-30, -16], [-23, -6], [-28, 4], [-22, 15], [-10, 16], [-6, 5], [-12, -6], [-5, -16], [7, -16], [11, -5], [4, 4], [9, 15], [21, 16], [25, 5], [20, -5], [26, -14], [37, -12], [40, 0], [50, 4]];
+const curve = new THREE.CatmullRomCurve3(ROUTE.map(([x, z]) => new THREE.Vector3(x, 0, z)), false, 'centripetal', 0.5);
+const LEN = curve.getLength(), ROAD_W = 3.4;
+const samples = curve.getSpacedPoints(Math.ceil(LEN / 0.5));
+// distance to the road on a 0.5 m grid (the terrain and the foliage ask it a hundred thousand times)
+const DG = { x0: -70, z0: -45, n: 0.5, w: 280, h: 180 }, roadDist = new Float32Array(DG.w * DG.h);
+for (let j = 0; j < DG.h; j++) for (let i = 0; i < DG.w; i++) { const x = DG.x0 + i * DG.n, z = DG.z0 + j * DG.n; let d = 1e9; for (let k = 0; k < samples.length; k += 2) { const p = samples[k], dd = (p.x - x) ** 2 + (p.z - z) ** 2; if (dd < d) d = dd; } roadDist[j * DG.w + i] = Math.sqrt(d); }
+function distRoad(x, z) {
+  const fx = (x - DG.x0) / DG.n, fz = (z - DG.z0) / DG.n; if (fx < 0 || fz < 0 || fx >= DG.w - 1 || fz >= DG.h - 1) return 99;
+  const i = fx | 0, j = fz | 0, tx = fx - i, tz = fz - j, a = roadDist[j * DG.w + i], b = roadDist[j * DG.w + i + 1], c = roadDist[(j + 1) * DG.w + i], d = roadDist[(j + 1) * DG.w + i + 1];
+  return (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz;
+}
+const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+function heightAt(x, z) {
+  let h = 7 + 1.4 * Math.sin(x * 0.06 + 0.6) * Math.cos(z * 0.07) + 0.6 * Math.sin(x * 0.15 + z * 0.11) + 0.25 * Math.sin(x * 0.4 - z * 0.33);
+  const r = Math.sqrt(Math.hypot((x / 58) ** 2, (z / 34) ** 2)), k = 1 - 0.88 * smooth(0.3, 0.8, z / 34 / (r || 1)); // rounded rim, low on the south (camera) side so the view clears it
+  if (r > 1) h += ((r - 1) ** 2 * 260 + (r - 1) * 30 * (0.6 + 0.4 * Math.sin(x * 0.11 + z * 0.07))) * k; // hills ring the valley
+  h -= 0.3 * (1 - smooth(1.4, 2.8, distRoad(x, z)));      // the road sits in a shallow worn bed
+  return h;
+}
+const sky = createSky({ renderer, scene, time: 16.9, clouds: 0.4, shadowSize: 110, fogDensity: 0.0022 });
+const terrain = createTerrain({ renderer, scene, camera, height: heightAt, size: 360, water: false, seed, minChunkSize: 16,
+  colors: { grass: 0x5b8030, forest: 0x4a6b2c, dryGrass: 0x6d7c38 } }); // close greens: the biome edges on this flat valley floor stay soft
+const kit = createKit({ renderer, scene, sky, seed });
+const mats = kit.materials;
+// the road: a ribbon a little above the bed, cobbled, with kerb stones along both edges
+{
+  const pos = [], uv = [], idx = [], n = samples.length, tang = new THREE.Vector3(), side = new THREE.Vector3();
+  for (let i = 0; i < n; i++) {
+    const p = samples[i]; curve.getTangentAt(Math.min(0.9999, i / (n - 1)), tang); side.set(-tang.z, 0, tang.x).normalize();
+    for (const s of [-1, -0.5, 0, 0.5, 1]) { const x = p.x + side.x * s * ROAD_W / 2, z = p.z + side.z * s * ROAD_W / 2; pos.push(x, heightAt(x, z) + 0.06 + (1 - s * s) * 0.05, z); uv.push(s * ROAD_W / 2, i * 0.5); }
+    if (i) for (let k = 0; k < 4; k++) { const a = (i - 1) * 5 + k, b = a + 5; idx.push(a, a + 1, b, a + 1, b + 1, b); } // counter-clockwise seen from above: the ribbon faces up
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals();
+  const road = new THREE.Mesh(g, mats.get('cobble', { mapping: 'world', scale: 0.8, color: 0xc9b48e, dirt: 0.4, variation: 0.5, grime: 0.35 })); road.receiveShadow = true; scene.add(road);
+  const kerb = []; for (let i = 0; i < n; i += 2) { curve.getTangentAt(Math.min(0.9999, i / (n - 1)), tang); side.set(-tang.z, 0, tang.x).normalize(); for (const s of [-1, 1]) { const off = ROAD_W / 2 + 0.15 + rng.float(-0.08, 0.12), x = samples[i].x + side.x * s * off, z = samples[i].z + side.z * s * off; kerb.push([x, heightAt(x, z) - 0.05, z]); } }
+  const k = kit.rocks({ positions: kerb, size: [0.22, 0.42], seed: 9 }); scene.add(k.object);
+}
+// ---------------------------------------------------------------------------------------------------- 2. build pads between the bends (found from the road, so a new ROUTE gets its own)
+const pads = [];
+for (let z = -30; z <= 30; z += 1.5) for (let x = -46; x <= 47; x += 1.5) {
+  const d = distRoad(x, z); if (d < 3.6 || d > 5.4 || nearEnds(x, z)) continue;
+  if (pads.some((p) => Math.hypot(p.x - x, p.z - z) < 7.2)) continue;
+  pads.push({ x, z, y: heightAt(x, z), tower: null, i: pads.length });
+}
+function nearPad(x, z, r) { return pads.some((p) => Math.hypot(p.x - x, p.z - z) < r); }
+function nearEnds(x, z) { return Math.hypot(x - ROUTE[0][0], z - ROUTE[0][1]) < 9 || x > 41; }
+const padGeo = kit.lathe([[0, -0.6], [1.75, -0.6], [1.8, 0.1], [1.65, 0.28], [0, 0.28]], { segments: 36 }), padMat = kit.material('stone');
+const runeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.25, 0.95, 0.45), transparent: true, opacity: 0.55, depthWrite: false });
+for (const p of pads) {
+  const m = new THREE.Mesh(padGeo, padMat); m.position.set(p.x, p.y, p.z); m.castShadow = m.receiveShadow = true; scene.add(m);
+  p.rune = new THREE.Mesh(new THREE.RingGeometry(1.1, 1.3, 40).rotateX(-Math.PI / 2), runeMat.clone()); p.rune.position.set(p.x, p.y + 0.3, p.z); scene.add(p.rune);
+}
+
+const foliage = createFoliage({ renderer, scene, heightAt, seed, area: 300, viewDistance: 300, rules: [
+  { species: 'grass', density: 34, clump: 0.5, where: (x, z) => distRoad(x, z) > 2.5 && !nearPad(x, z, 2.2) },
+  { species: 'flowers', density: 2.2, clump: 0.8, where: (x, z) => distRoad(x, z) > 3 && !nearPad(x, z, 2.5) },
+  { species: 'fern', density: 1.4, where: (x, z) => distRoad(x, z) > 4 && !nearPad(x, z, 3) },
+  { species: 'oak', density: 0.3, scale: [0.4, 0.65], where: (x, z) => distRoad(x, z) > 7 && !nearPad(x, z, 5) && !nearEnds(x, z) },
+  { species: 'pine', density: 5, scale: [0.7, 1.1], where: (x, z) => Math.sqrt(Math.hypot((x / 58) ** 2, (z / 34) ** 2)) > 0.97 },
+  { species: 'shrub', density: 0.6, where: (x, z) => distRoad(x, z) > 3.5 && !nearPad(x, z, 3) },
+  { species: 'rock', density: 0.18, where: (x, z) => distRoad(x, z) > 4 && !nearPad(x, z, 3) },
+] });
+
+// ---------------------------------------------------------------------------------------------------- 3. the keep (end) and the cave (start)
+const effects = [], houses = []; let portal;
+{
+  const ex = 44, ey = heightAt(ex, 4);
+  const wall = kit.wall([[ex, -16], [ex, 0.6], [ex, 7.4], [ex, 22]], { height: 7, thickness: 2, gate: 1 }); wall.object.position.y = ey - 0.6; wall.object.traverse((m) => { m.castShadow = m.receiveShadow = true; }); scene.add(wall.object);
+  // the keep and its hall: building.js houses (stone, timber, lit windows at dusk); front faces the gate (-x)
+  for (const [x, z, w, d, n, seed] of [[ex + 10, 12, 10, 9, 4, 7], [ex + 9, -6, 8, 7, 2, 3]])
+    houses.push(createBuilding({ renderer, scene, sky, materials: mats, heightAt, kind: 'medieval', seed, width: w, depth: d, storeys: n, position: [x, 0, z], rotation: -Math.PI / 2, interior: false, furnish: false, maxLights: 0 })); // real lights stay a fixed few: each new one recompiles every shader
+  for (const z of [-1.4, 9.4]) { const tower = new THREE.Mesh(kit.lathe([[0, 0], [2.2, 0], [2.0, 9], [2.4, 9.2], [2.4, 10.2], [0, 10.2]], { segments: 24 }), kit.material('stone')); tower.position.set(ex, ey - 0.5, z); tower.castShadow = tower.receiveShadow = true; scene.add(tower);
+    const fire = createParticles({ scene, preset: 'fire', position: [ex - 1.6, ey + 6.2, z + (z < 0 ? 1.6 : -1.6)], scale: 0.4 }); effects.push(fire);
+    const l = new THREE.PointLight(0xff8a3a, 22, 16, 2); l.position.set(ex - 2, ey + 6.5, z + (z < 0 ? 1.6 : -1.6)); scene.add(l); }
+  const sx = ROUTE[0][0] - 4, sz = ROUTE[0][1];
+  const cliff = kit.cliff({ width: 26, height: 14, depth: 8, seed: 4 }); cliff.object.rotation.y = Math.PI / 2; cliff.object.position.set(sx - 4, heightAt(sx, sz) - 2, sz); cliff.object.traverse((m) => { m.castShadow = m.receiveShadow = true; }); scene.add(cliff.object);
+  const arch = new THREE.Mesh(new THREE.TorusGeometry(3.2, 0.55, 10, 30, Math.PI), kit.material('stone')); arch.rotation.y = Math.PI / 2; arch.position.set(sx - 0.5, heightAt(sx, sz) - 0.3, sz); arch.castShadow = true; scene.add(arch);
+  const veil = new THREE.Mesh(new THREE.CircleGeometry(3, 32, 0, Math.PI), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.9, 0.2, 2.2), transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }));
+  veil.rotation.y = Math.PI / 2; veil.position.copy(arch.position); scene.add(veil); portal = veil;
+  effects.push(createParticles({ scene, preset: 'magic', position: [sx, heightAt(sx, sz) + 1.2, sz], scale: 1.3, color: [1.0, 0.45, 1.6] }));
+  const pl = new THREE.PointLight(0xb048ff, 30, 18, 2); pl.position.set(sx + 1, heightAt(sx, sz) + 2, sz); scene.add(pl);
+}
+
+// ---------------------------------------------------------------------------------------------------- 4. data: towers, enemies, waves
+const TOWERS = {
+  bolt:   { name: 'Bolt Tower', desc: 'Fast ballista bolts at one target.', cost: [70, 90, 150], dmg: [14, 24, 40], rate: [0.7, 0.55, 0.42], range: [11, 12.5, 14], color: '#e8c27a' },
+  mortar: { name: 'Mortar', desc: 'Slow arcing shells that burst on a crowd.', cost: [110, 130, 210], dmg: [30, 52, 90], rate: [2.3, 2.0, 1.8], range: [10.5, 11.5, 13], splash: [2.7, 3.1, 3.7], color: '#ff9a5a' },
+  frost:  { name: 'Frost Spire', desc: 'Ice shards that chill and slow everything close.', cost: [90, 110, 170], dmg: [6, 10, 16], rate: [1.0, 0.9, 0.8], range: [9, 10, 11], splash: [2.2, 2.5, 2.9], slow: [0.45, 0.55, 0.65], color: '#8fe4ff' },
+  tesla:  { name: 'Tesla Coil', desc: 'Lightning that jumps from enemy to enemy.', cost: [140, 160, 250], dmg: [22, 36, 60], rate: [1.5, 1.3, 1.1], range: [9.5, 10.5, 12], chains: [3, 4, 6], color: '#b9a6ff' },
+};
+const ENEMIES = {
+  grunt:  { name: 'Risen', hp: 70, speed: 1.7, bounty: 6, harm: 1, fig: { kind: 'undead', seed: 4, gait: 'shamble' } },
+  runner: { name: 'Ghoul', hp: 42, speed: 3.3, bounty: 5, harm: 1, fig: { kind: 'creature', seed: 6 } },
+  wolf:   { name: 'Dire Wolf', hp: 58, speed: 3.9, bounty: 6, harm: 1, fig: { kind: 'quadruped', seed: 2, colors: { fur: '#3a342e' } } },
+  brute:  { name: 'Brute', hp: 320, speed: 1.25, armor: 6, bounty: 18, harm: 3, fig: { kind: 'heavy', seed: 9, outfit: { armour: 'full', hat: 'helmet', boots: true }, colors: { metal: '#4a4e55', accent: '#6a1a1a' } } },
+  golem:  { name: 'Clockwork Golem', hp: 2600, speed: 0.95, armor: 9, bounty: 160, harm: 10, scale: 1.9, fig: { kind: 'clockwork', seed: 1 } },
+};
+const WAVES = [
+  [['grunt', 8, 1.3]], [['grunt', 8, 1.0], ['runner', 5, 0.8]], [['wolf', 8, 0.6], ['grunt', 8, 0.9]], [['brute', 3, 3], ['grunt', 10, 0.7]],
+  [['runner', 14, 0.45], ['wolf', 8, 0.5]], [['brute', 6, 2], ['grunt', 12, 0.6], ['runner', 8, 0.5]], [['wolf', 16, 0.35], ['brute', 4, 2]],
+  [['grunt', 20, 0.4], ['brute', 6, 1.6], ['runner', 10, 0.4]], [['brute', 10, 1.2], ['wolf', 14, 0.35]], [['golem', 1, 1], ['grunt', 16, 0.5]],
+  [['runner', 20, 0.3], ['brute', 10, 1.0], ['wolf', 16, 0.3]], [['golem', 2, 8], ['brute', 12, 0.9], ['runner', 20, 0.3]],
+];
+
+// ---------------------------------------------------------------------------------------------------- 5. tower models (procedural, three levels each)
+const M = { stone: kit.material('stone'), timber: kit.material('timber'), steel: kit.material('steel'), dark: kit.material('metal_dark'), roof: mats.get('roof_tiles', { color: 0x6a2a20 }),
+  brass: mats.get('metal_brushed', { color: 0xc8963c }), ice: new THREE.MeshPhysicalMaterial({ color: 0xbfefff, roughness: 0.08, metalness: 0, clearcoat: 1, emissive: 0x2a9cff, emissiveIntensity: 0.9, transparent: true, opacity: 0.88 }),
+  orb: new THREE.MeshStandardMaterial({ color: 0x1a1030, emissive: new THREE.Color(0.55, 0.45, 1), emissiveIntensity: 3.2, roughness: 0.2 }) };
+const mesh = (geo, mat, x = 0, y = 0, z = 0, parent) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; parent?.add(m); return m; };
+function makeTower(type, level) {
+  const g = new THREE.Group(), head = new THREE.Group(), s = 1 + level * 0.12; g.add(head);
+  if (type === 'bolt') {
+    const H = 3.6 + level * 0.9;
+    for (const [x, z] of [[-0.8, -0.8], [0.8, -0.8], [-0.8, 0.8], [0.8, 0.8]]) mesh(new THREE.BoxGeometry(0.22, H, 0.22), M.timber, x * s, H / 2, z * s, g).rotation.set(z * 0.05, 0, -x * 0.05);
+    for (let y = 1; y < H; y += 1.2) for (const r of [0, Math.PI / 2]) mesh(new THREE.BoxGeometry(1.9 * s, 0.12, 0.12), M.timber, 0, y, 0, g).rotation.y = r;
+    mesh(kit.roundedBox(2.3 * s, 0.25, 2.3 * s, 0.04), M.timber, 0, H, 0, g);
+    if (level) mesh(new THREE.CylinderGeometry(1.25 * s, 1.35 * s, 0.6, 8), M.stone, 0, H - 0.4, 0, g);
+    head.position.y = H + 0.15;
+    mesh(new THREE.BoxGeometry(0.3, 0.3, 1.8 + level * 0.3), M.timber, 0, 0.45, 0, head);
+    const bow = mesh(new THREE.TorusGeometry(0.9 + level * 0.12, 0.06, 6, 16, Math.PI), level > 1 ? M.steel : M.timber, 0, 0.5, 0.5, head); bow.rotation.set(Math.PI / 2, 0, 0);
+    mesh(new THREE.CylinderGeometry(0.25, 0.3, 0.4, 10), M.dark, 0, 0.15, 0, head);
+    if (level > 1) { const roof = mesh(new THREE.ConeGeometry(1.8 * s, 1.4, 4), M.roof, 0, 2.3, 0, head); roof.rotation.y = Math.PI / 4; for (const x of [-1, 1]) mesh(new THREE.BoxGeometry(0.1, 1.8, 0.1), M.timber, x * 1.05, 1.0, -0.9, head); }
+  } else if (type === 'mortar') {
+    const H = 2.2 + level * 0.6;
+    mesh(kit.lathe([[0, 0], [1.6 * s, 0], [1.45 * s, H], [1.7 * s, H + 0.1], [1.7 * s, H + 0.5], [0, H + 0.5]], { segments: 28 }), M.stone, 0, 0, 0, g);
+    for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2; mesh(new THREE.BoxGeometry(0.5, 0.5, 0.4), M.stone, Math.cos(a) * 1.5 * s, H + 0.75, Math.sin(a) * 1.5 * s, g).rotation.y = -a; }
+    head.position.y = H + 0.5;
+    mesh(new THREE.CylinderGeometry(0.8, 0.9, 0.35, 16), M.dark, 0, 0.2, 0, head);
+    const n = level > 1 ? 2 : 1;
+    for (let i = 0; i < n; i++) { const b = mesh(kit.lathe([[0.32, 0], [0.42 + level * 0.05, 0], [0.38 + level * 0.05, 1.3], [0.48 + level * 0.05, 1.45], [0.3, 1.45]], { segments: 18 }), M.dark, (i - (n - 1) / 2) * 0.9, 0.35, 0, head); b.rotation.x = 0.75; }
+    if (level) for (const x of [-1, 1]) mesh(new THREE.TorusGeometry(0.5, 0.06, 6, 16), M.brass, x * 0.55, 0.6, 0, head).rotation.y = Math.PI / 2;
+  } else if (type === 'frost') {
+    const H = 2.6 + level * 0.8;
+    mesh(kit.lathe([[0, 0], [1.3 * s, 0], [1.1 * s, 0.6], [0.7 * s, H * 0.7], [0.95 * s, H], [0, H]], { segments: 6 }), M.stone, 0, 0, 0, g);
+    for (let i = 0; i < 3 + level; i++) { const a = i / (3 + level) * Math.PI * 2, c = mesh(new THREE.OctahedronGeometry(0.35, 0).scale(0.6, 2.2, 0.6), M.ice, Math.cos(a) * 1.05 * s, 0.8, Math.sin(a) * 1.05 * s, g); c.rotation.set(Math.sin(a) * 0.4, 0, -Math.cos(a) * 0.4); }
+    head.position.y = H + 1.3;
+    mesh(new THREE.OctahedronGeometry(0.75 + level * 0.15, 0).scale(0.75, 1.6, 0.75), M.ice, 0, 0, 0, head);
+    const ring = mesh(new THREE.TorusGeometry(1.0 + level * 0.15, 0.04, 6, 40), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.6, 1.6, 2.4) }), 0, 0, 0, head); ring.rotation.x = Math.PI / 2; ring.castShadow = false;
+  } else {
+    const H = 3.2 + level * 0.8;
+    mesh(kit.lathe([[0, 0], [1.2 * s, 0], [1.0 * s, 0.7], [0, 0.7]], { segments: 20 }), M.stone, 0, 0, 0, g);
+    const prof = [[0, 0.7], [0.45, 0.7]]; for (let y = 0.9; y < H; y += 0.32) prof.push([0.5, y], [0.62 + level * 0.04, y + 0.08], [0.5, y + 0.16]); prof.push([0.3, H], [0, H]);
+    mesh(kit.lathe(prof, { segments: 20 }), M.brass, 0, 0, 0, g);
+    for (let i = 0; i < 3; i++) { const a = i / 3 * Math.PI * 2; mesh(new THREE.CylinderGeometry(0.07, 0.1, H * 0.8, 6), M.dark, Math.cos(a) * 0.95 * s, H * 0.42, Math.sin(a) * 0.95 * s, g); }
+    head.position.y = H + 0.55;
+    mesh(new THREE.SphereGeometry(0.5 + level * 0.1, 24, 16), M.orb, 0, 0, 0, head);
+    mesh(new THREE.TorusGeometry(0.85 + level * 0.12, 0.08, 8, 30), M.brass, 0, 0, 0, head).rotation.x = Math.PI / 2;
+  }
+  return { group: g, head }; // no PointLight per tower: the glow is emissive + bloom, so building a tower never changes the light count (a shader recompile hitch)
+}
+
+// ---------------------------------------------------------------------------------------------------- 6. pools, effects and sound
+const juice = createJuice({ camera });
+const sfx = createSfx();
+const audio = createAudio({ forest: 0.5, wind: 0.25, time: 16.9 });
+const fx = {
+  spark: createParticles({ scene, preset: 'sparks', emitting: false, scale: 0.45 }), boom: createParticles({ scene, preset: 'explosion', emitting: false, scale: 0.75 }),
+  dust: createParticles({ scene, preset: 'dust', emitting: false, scale: 0.8 }), ice: createParticles({ scene, preset: 'magic', emitting: false, scale: 0.6, color: [0.5, 1.4, 2.2] }),
+  zap: createParticles({ scene, preset: 'sparks', emitting: false, scale: 0.5, color: [0.8, 0.7, 2.0] }), soul: createParticles({ scene, preset: 'magic', emitting: false, scale: 0.5, color: [1, 0.5, 1.5] }),
+};
+const burst = (k, x, y, z, n) => { fx[k].moveTo(new THREE.Vector3(x, y, z)); fx[k].burst(n); };
+const figPool = new Map();
+function takeFigure(kind) {
+  const pool = figPool.get(kind) || figPool.set(kind, []).get(kind), f = pool.pop();
+  if (f) { f.revive(); f.object.visible = true; return f; }
+  const E = ENEMIES[kind], fig = createFigure({ scene, heightAt, detail: 'low', ...E.fig }); fig.object.scale.setScalar(E.scale || 1);
+  fig.object.traverse((m) => { if (m.isMesh) m.castShadow = true; }); return fig;
+}
+const giveFigure = (e) => { e.fig.object.visible = false; figPool.get(e.kind).push(e.fig); };
+const boltGeo = new THREE.CylinderGeometry(0.03, 0.03, 1.0, 5).rotateX(Math.PI / 2), shellGeo = new THREE.SphereGeometry(0.22, 12, 8), shardGeo = new THREE.OctahedronGeometry(0.16, 0).scale(0.6, 0.6, 2.2);
+const shellMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, emissive: 0xff5a10, emissiveIntensity: 0.6, roughness: 0.5 });
+const arcMat = new THREE.LineBasicMaterial({ color: new THREE.Color(2.2, 1.9, 4.5), transparent: true });
+// the range shown on the ground: a ring and a faint fill draped over the terrain (a flat disc would sink into the hummocks)
+const rangeRing = new THREE.Mesh(new THREE.RingGeometry(0.97, 1, 96, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.3, 1), transparent: true, opacity: 0.8, depthWrite: false }));
+const rangeFill = new THREE.Mesh(new THREE.RingGeometry(0, 1, 96, 10).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xfff0d0, transparent: true, opacity: 0.025, depthWrite: false })); // blended in linear HDR over dark grass: 2.5% already reads
+for (const m of [rangeRing, rangeFill]) { m.userData.base = m.geometry.attributes.position.array.slice(); m.frustumCulled = false; m.visible = false; scene.add(m); }
+function drape(m, x, z, r) { const b = m.userData.base, a = m.geometry.attributes.position; for (let i = 0; i < a.count; i++) { const px = x + b[i * 3] * r, pz = z + b[i * 3 + 2] * r; a.setXYZ(i, px, heightAt(px, pz) + 0.25, pz); } a.needsUpdate = true; m.visible = true; }
+
+// ---------------------------------------------------------------------------------------------------- 7. state
+let enemies, towers, shots, arcs, money, lives, wave, spawnQ, spawnT, waveOn, restT, time, speed = 1, over, won, nextId = 1, fast = false, kills, leaked;
+const MAX_LIVES = 20;
+const roadPoint = (s, lat, out = new THREE.Vector3()) => { const u = Math.max(0, Math.min(1, s / LEN)); curve.getPointAt(u, out); const t = curve.getTangentAt(Math.min(0.9999, u)); out.x += -t.z * lat; out.z += t.x * lat; out.y = heightAt(out.x, out.z); return out; };
+function newGame() {
+  for (const e of enemies || []) giveFigure(e); for (const t of towers || []) t.obj.removeFromParent(); for (const s of shots || []) s.m.removeFromParent(); for (const a of arcs || []) a.line.removeFromParent();
+  enemies = []; towers = []; shots = []; arcs = []; money = 260; lives = MAX_LIVES; wave = 0; spawnQ = []; spawnT = 0; waveOn = false; restT = 25; time = 0; over = false; won = false; kills = 0; leaked = 0;
+  for (const p of pads) p.tower = null; select(null); endEl.style.display = 'none';
+}
+function startWave() {
+  if (waveOn && spawnQ.length || wave >= WAVES.length || over) return;
+  const early = !waveOn && restT > 1 ? Math.round(restT * 2) : 0; if (early) { money += early; if (!fast) ui.toast(`Called early: +${early} gold`, { kind: 'good', time: 1.8 }); }
+  wave++; waveOn = true; spawnT = 0; restT = 0;
+  for (const [kind, n, every] of WAVES[wave - 1]) for (let i = 0; i < n; i++) spawnQ.push({ kind, every });
+  if (!fast) { banner(`Wave ${wave}`, wave === WAVES.length ? 'The final assault' : WAVES[wave - 1].map(([k, n]) => `${n} ${ENEMIES[k].name}`).join(' · ')); sfx.play('ui-confirm', { volume: 0.5 }); }
+}
+function spawnEnemy(kind) {
+  const E = ENEMIES[kind], hp = Math.round(E.hp * (1 + 0.14 * (wave - 1)));
+  const e = { id: nextId++, kind, E, hp, maxHp: hp, s: 0, lat: rng.float(-0.9, 0.9), slowT: 0, slowK: 0, fig: takeFigure(kind), pos: new THREE.Vector3(), dead: 0, flash: 0 };
+  roadPoint(0, e.lat, e.pos); e.fig.object.position.copy(e.pos); enemies.push(e); return e;
+}
+function hurt(e, dmg, from, kind) {
+  if (e.dead || e.hp <= 0) return;
+  const d = Math.max(1, dmg - (kind === 'tesla' ? 0 : (e.E.armor || 0))); e.hp -= d; e.flash = 0.12;
+  if (e.hp <= 0) {
+    e.hp = 0; e.dead = 0.001; money += e.E.bounty; kills++;
+    if (!fast) { e.fig.die(new THREE.Vector3(e.pos.x - from.x, 0, e.pos.z - from.z).normalize()); juice.numbers.spawn(`+${e.E.bounty}`, { x: e.pos.x, y: e.pos.y + 2.2, z: e.pos.z }, { color: '#ffd24a', size: 18 }); burst('soul', e.pos.x, e.pos.y + 1, e.pos.z, 10); if (Math.random() < 0.4) sfx.play('coin', { volume: 0.18, pitch: 1.2 }); }
+    else e.dead = 99;
+  }
+}
+// towers pick the enemy furthest along the road within range
+function targetFor(t) { let best = null; for (const e of enemies) if (!e.dead && Math.hypot(e.pos.x - t.x, e.pos.z - t.z) < t.range && (!best || e.s > best.s)) best = e; return best; }
+function fire(t, e) {
+  const T = TOWERS[t.type], L = t.level, hx = t.x, hy = t.y + t.headY, hz = t.z;
+  t.cd = T.rate[L]; t.kick = 1;
+  if (t.type === 'bolt') { const m = mesh(boltGeo, M.timber); m.castShadow = false; scene.add(m); shots.push({ m, kind: 'bolt', from: new THREE.Vector3(hx, hy + 0.5, hz), target: e, to: e.pos.clone(), t: 0, dur: 0.12 + Math.hypot(e.pos.x - hx, e.pos.z - hz) / 45, dmg: T.dmg[L], tower: t, arc: 0.4 }); play('swoosh', 0.25); }
+  if (t.type === 'mortar') { const m = mesh(shellGeo, shellMat); m.castShadow = false; scene.add(m); const lead = roadPoint(e.s + e.E.speed * (1 - e.slowK) * 1.1, e.lat); shots.push({ m, kind: 'mortar', from: new THREE.Vector3(hx, hy + 0.8, hz), target: null, to: lead, t: 0, dur: 1.1, dmg: T.dmg[L], splash: T.splash[L], tower: t, arc: 6 }); if (!fast) { burst('dust', hx, hy + 1.2, hz, 6); juice.shake.add(0.06); } play('gun-shotgun', 0.3); }
+  if (t.type === 'frost') { const m = mesh(shardGeo, M.ice); m.castShadow = false; scene.add(m); shots.push({ m, kind: 'frost', from: new THREE.Vector3(hx, hy, hz), target: e, to: e.pos.clone(), t: 0, dur: 0.1 + Math.hypot(e.pos.x - hx, e.pos.z - hz) / 30, dmg: T.dmg[L], splash: T.splash[L], slow: T.slow[L], tower: t, arc: 0.6 }); play('magic-ice', 0.18); }
+  if (t.type === 'tesla') { // chain: each jump to the nearest enemy not hit yet
+    let from = new THREE.Vector3(hx, hy, hz), cur = e; const hit = new Set();
+    for (let i = 0; i < T.chains[L] && cur; i++) { hit.add(cur); const to = cur.pos.clone(); to.y += 1.1 * (cur.E.scale || 1); if (!fast) addArc(from, to); hurt(cur, T.dmg[L] * Math.pow(0.82, i), t, 'tesla'); if (!fast) burst('zap', to.x, to.y, to.z, 6);
+      from = to; let nx = null, nd = 5.5; for (const o of enemies) if (!o.dead && !hit.has(o)) { const d = o.pos.distanceTo(cur.pos); if (d < nd) { nd = d; nx = o; } } cur = nx; }
+    play('zap', 0.3);
+  }
+}
+function addArc(a, b) {
+  const pts = []; const n = 10; for (let i = 0; i <= n; i++) { const k = i / n, j = i && i < n ? 0.45 : 0; pts.push(new THREE.Vector3(a.x + (b.x - a.x) * k + rng.float(-j, j), a.y + (b.y - a.y) * k + rng.float(-j, j), a.z + (b.z - a.z) * k + rng.float(-j, j))); }
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), arcMat.clone()); scene.add(line); arcs.push({ line, t: 0 });
+}
+function land(s) {
+  const p = s.to;
+  if (s.kind === 'bolt') { if (s.target && !s.target.dead) { hurt(s.target, s.dmg, s.tower); if (!fast) burst('spark', p.x, p.y + 1, p.z, 5); play('impact-flesh', 0.18); } }
+  if (s.kind === 'mortar' || s.kind === 'frost') {
+    for (const e of enemies) if (!e.dead) { const d = Math.hypot(e.pos.x - p.x, e.pos.z - p.z); if (d < s.splash) { hurt(e, s.dmg * (s.kind === 'mortar' ? 1 - 0.5 * d / s.splash : 1), s.tower); if (s.slow) { e.slowK = Math.max(e.slowK, s.slow); e.slowT = 1.8; } } }
+    if (!fast) { if (s.kind === 'mortar') { burst('boom', p.x, p.y + 0.4, p.z); juice.shake.add(0.12); play('explosion-small', 0.45); } else { burst('ice', p.x, p.y + 0.8, p.z, 18); } }
+  }
+}
+function play(name, volume) { if (!fast) sfx.play(name, { volume }); }
+function build(pad, type) {
+  if (!pad || pad.tower || over) return false; const T = TOWERS[type]; if (money < T.cost[0]) { if (!fast) { ui.toast('Not enough gold', { kind: 'bad', time: 1.2 }); sfx.play('ui-error', { volume: 0.4 }); } return false; }
+  money -= T.cost[0];
+  const t = { id: nextId++, type, level: 0, pad, x: pad.x, y: pad.y + 0.28, z: pad.z, cd: 0.3, kick: 0, spent: T.cost[0], grow: 0 };
+  setModel(t); pad.tower = t; towers.push(t);
+  if (!fast) { burst('dust', t.x, t.y + 0.5, t.z, 14); sfx.play('impact-stone', { volume: 0.5 }); }
+  return t;
+}
+function setModel(t) {
+  const T = TOWERS[t.type]; t.obj?.removeFromParent();
+  const { group, head } = makeTower(t.type, t.level); group.position.set(t.x, t.y, t.z); scene.add(group); t.obj = group; t.head = head; t.headY = head.position.y; t.range = T.range[t.level]; t.grow = 0;
+}
+function upgrade(t) {
+  if (!t || t.level >= 2) return false; const c = TOWERS[t.type].cost[t.level + 1]; if (money < c) { if (!fast) sfx.play('ui-error', { volume: 0.4 }); return false; }
+  money -= c; t.spent += c; t.level++; setModel(t); if (!fast) { burst('ice', t.x, t.y + 2, t.z, 20); sfx.play('powerup', { volume: 0.45 }); } return true;
+}
+function sell(t) { if (!t) return; money += Math.round(t.spent * 0.7); t.obj.removeFromParent(); t.pad.tower = null; towers.splice(towers.indexOf(t), 1); if (!fast) { burst('dust', t.x, t.y + 0.5, t.z, 14); sfx.play('coin', { volume: 0.4 }); } select(null); }
+
+// ---------------------------------------------------------------------------------------------------- 8. the tick
+const TICK = 1 / 60;
+function tick(dt) {
+  if (over) return;
+  time += dt;
+  if (waveOn) { spawnT -= dt; if (spawnQ.length && spawnT <= 0) { const n = spawnQ.shift(); spawnEnemy(n.kind); spawnT = n.every; } if (!spawnQ.length && !enemies.some((e) => !e.dead)) { waveOn = false; restT = 18; money += 20 + wave * 5; if (wave >= WAVES.length) finish(true); else if (!fast) ui.toast(`Wave ${wave} cleared  +${20 + wave * 5} gold`, { kind: 'good', time: 2.4 }); } }
+  else if (wave < WAVES.length) { restT -= dt; if (restT <= 0) startWave(); }
+  for (const e of enemies) {
+    if (e.dead) { e.dead += dt; continue; }
+    e.slowT -= dt; if (e.slowT <= 0) e.slowK = 0;
+    e.s += e.E.speed * (1 - e.slowK) * dt; roadPoint(e.s, e.lat, e.pos);
+    if (e.s >= LEN) { e.dead = 99; e.hp = 0; lives -= e.E.harm; leaked++; if (!fast) { juice.screen.vignette('#d0102a', 0.5, 0.6); sfx.play('hurt', { volume: 0.5 }); ui.toast(`${e.E.name} broke through  −${e.E.harm}`, { kind: 'bad', time: 1.4 }); } if (lives <= 0) { lives = 0; finish(false); } }
+  }
+  for (let i = enemies.length - 1; i >= 0; i--) if (enemies[i].dead > 4) { giveFigure(enemies[i]); enemies.splice(i, 1); }
+  for (const t of towers) { t.cd -= dt; const e = targetFor(t); t.target = e; if (e && t.cd <= 0) fire(t, e); }
+  for (let i = shots.length - 1; i >= 0; i--) { const s = shots[i]; s.t += dt / s.dur; if (s.target && !s.target.dead) s.to.copy(s.target.pos); if (s.t >= 1) { land(s); s.m.removeFromParent(); shots.splice(i, 1); } }
+  if (AUTO) autopilot();
+}
+// autopilot (?auto=1, ?t=N): builds towers round the road, upgrades, calls waves
+let autoTypes = ['bolt', 'mortar', 'frost', 'tesla', 'bolt', 'mortar'];
+function autopilot() {
+  if (!waveOn && restT > 3 && restT < 16 && wave < WAVES.length) startWave();
+  const free = pads.filter((p) => !p.tower).sort((a, b) => a.i * 7 % pads.length - b.i * 7 % pads.length)[0], type = autoTypes[towers.length % autoTypes.length];
+  if (free && money >= TOWERS[type].cost[0] + 10) build(free, type);
+  else if (!free || towers.length > 7) { const t = towers.find((k) => k.level < 2 && money > TOWERS[k.type].cost[k.level + 1] + 40); if (t) upgrade(t); }
+}
+
+// ---------------------------------------------------------------------------------------------------- 9. UI
+const ui = createGameUI({ theme: 'fantasy', title: 'BASTION ROAD', subtitle: 'The dead march from the cursed cave. Raise towers along the old road and hold the keep through twelve waves.',
+  camera, sfx, quality, audio, start: q.has('play') || SIM ? 'play' : 'title', hintTime: 25,
+  controls: [{ action: 'build', label: 'Build / upgrade', keys: 'Mouse0' }, { action: 'wave', label: 'Next wave', keys: 'N' }, { action: 'speed', label: 'Speed', keys: 'F' }, { action: 'pan', label: 'Pan', keys: 'WASD' }] });
+const el = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.firstElementChild; };
+const SVG = {
+  coin: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#f0b428" stroke="#7a5000" stroke-width="2"/><path d="M12 7v10M9 9.5h4.5a1.8 1.8 0 010 3.6h-3a1.8 1.8 0 000 3.6H15" stroke="#7a5000" stroke-width="1.6" fill="none"/></svg>',
+  heart: '<svg viewBox="0 0 24 24"><path d="M12 21s-8-5.2-8-11a4.6 4.6 0 018-3 4.6 4.6 0 018 3c0 5.8-8 11-8 11z" fill="#ef5050" stroke="#6a1010" stroke-width="1.6"/></svg>',
+  bolt: '<path d="M4 20L18 6M14 6h4v4M4 16l4 4" stroke="currentColor" stroke-width="2" fill="none"/>', mortar: '<circle cx="12" cy="14" r="6" stroke="currentColor" stroke-width="2" fill="none"/><path d="M12 8V3M9 4h6" stroke="currentColor" stroke-width="2"/>',
+  frost: '<path d="M12 2v20M3 7l18 10M21 7L3 17" stroke="currentColor" stroke-width="2"/>', tesla: '<path d="M13 2L5 14h6l-1 8 8-12h-6z" stroke="currentColor" stroke-width="2" fill="none"/>',
+  up: '<path d="M12 4l7 8h-4v8H9v-8H5z" stroke="currentColor" stroke-width="2" fill="none"/>', sell: '<circle cx="12" cy="12" r="8" stroke="currentColor" stroke-width="2" fill="none"/><path d="M12 7v10M9 10h5a2 2 0 010 4H9" stroke="currentColor" stroke-width="1.6" fill="none"/>',
+};
+ui.hud.add('top-left', el(`<div class="td-stats"><div class="lgu-card">${SVG.coin}<span id="money"></span></div><div class="lgu-card">${SVG.heart}<span id="lives"></span></div></div>`));
+const waveEl = ui.hud.add('top-center', el(`<div class="td-wave lgu-card"><div><small>Wave</small><span id="wavet"></span></div><button id="nextw">Next wave <kbd>N</kbd></button></div>`));
+const speedEl = ui.hud.add('top-right', el(`<div class="td-speed lgu-card"><button data-s="1">1×</button><button data-s="2">2×</button><button data-s="3">3×</button></div>`));
+speedEl.querySelectorAll('button').forEach((b) => (b.onclick = () => { speed = +b.dataset.s; ui.sound('click'); }));
+document.getElementById('nextw').onclick = () => { startWave(); ui.sound('confirm'); };
+const menu = el(`<div class="td-menu lgu-panel"></div>`); ui.root.appendChild(menu);
+const bannerEl = el(`<div style="position:fixed;left:50%;top:22%;transform:translateX(-50%);text-align:center;pointer-events:none;opacity:0;transition:opacity .5s"><div class="lgu-h1" style="font-size:64px"></div><div class="lgu-sub" style="margin:6px auto"></div></div>`); ui.root.appendChild(bannerEl);
+function banner(a, b) { bannerEl.firstChild.textContent = a; bannerEl.lastChild.textContent = b; bannerEl.style.opacity = 1; clearTimeout(banner.t); banner.t = setTimeout(() => (bannerEl.style.opacity = 0), 2200); }
+const endEl = el(`<div class="td-end"><div class="lgu-panel"><h1 class="lgu-h1" style="font-size:60px"></h1><div class="td-stars"></div><p class="lgu-sub" style="margin:10px auto 18px"></p><button class="lgu-btn pri">Play again</button><button class="lgu-btn">Back to title</button></div></div>`);
+ui.root.appendChild(endEl);
+endEl.querySelectorAll('button')[0].onclick = () => { newGame(); ui.sound('confirm'); };
+endEl.querySelectorAll('button')[1].onclick = () => { newGame(); ui.quit(); };
+const save = createSave('lens-bastion-road', { defaults: { best: 0 } });
+function finish(win) {
+  if (over) return; over = true; won = win;
+  const stars = win ? (lives >= MAX_LIVES ? 3 : lives >= MAX_LIVES / 2 ? 2 : 1) : 0; save.best('best', stars);
+  endEl.querySelector('h1').textContent = win ? 'The keep holds' : 'The keep has fallen';
+  endEl.querySelector('.td-stars').textContent = '★'.repeat(stars) + '☆'.repeat(3 - stars);
+  endEl.querySelector('p').textContent = win ? `All ${WAVES.length} waves repelled with ${lives} of ${MAX_LIVES} lives left. ${kills} foes slain.` : `Overrun on wave ${wave}. ${kills} foes slain, ${towers.length} towers standing.`;
+  if (!fast) { endEl.style.display = 'grid'; sfx.play(win ? 'powerup' : 'death', { volume: 0.6 }); }
+}
+let selected = null; // { pad } or { tower }
+function select(sel) {
+  selected = sel; menu.style.display = sel ? 'block' : 'none'; rangeRing.visible = rangeFill.visible = false; if (!sel) return;
+  const t = sel.tower;
+  if (!t) { menu.innerHTML = `<h3>Build a tower</h3><div class="row">${Object.entries(TOWERS).map(([k, T], i) => `<button data-k="${k}" ${money < T.cost[0] ? 'disabled' : ''}><kbd>${i + 1}</kbd><svg viewBox="0 0 24 24" style="color:${T.color}">${SVG[k]}</svg>${T.name}<small>${T.cost[0]}</small></button>`).join('')}</div><p>Hover a tower for its range.</p>`;
+    menu.querySelectorAll('button').forEach((b) => { b.onclick = () => { if (build(sel.pad, b.dataset.k)) { select({ tower: sel.pad.tower }); ui.sound('confirm'); } }; b.onmouseenter = () => showRange(sel.pad, TOWERS[b.dataset.k].range[0]); b.onmouseleave = () => (rangeRing.visible = rangeFill.visible = false); }); }
+  else { const T = TOWERS[t.type], up = t.level < 2 ? T.cost[t.level + 1] : 0;
+    menu.innerHTML = `<h3>${T.name} · level ${t.level + 1}</h3><div class="row"><button data-a="up" ${!up || money < up ? 'disabled' : ''}><kbd>U</kbd><svg viewBox="0 0 24 24" style="color:${T.color}">${SVG.up}</svg>${up ? 'Upgrade' : 'Max level'}<small>${up || ''}</small></button><button data-a="sell"><kbd>X</kbd><svg viewBox="0 0 24 24" style="color:#ffd24a">${SVG.sell}</svg>Sell<small>+${Math.round(t.spent * 0.7)}</small></button></div><p>${T.desc} Damage ${T.dmg[t.level]}${up ? ` → ${T.dmg[t.level + 1]}` : ''} · range ${T.range[t.level]}${up ? ` → ${T.range[t.level + 1]}` : ''}</p>`;
+    menu.querySelector('[data-a=up]').onclick = () => { if (upgrade(t)) { select({ tower: t }); ui.sound('confirm'); } };
+    menu.querySelector('[data-a=sell]').onclick = () => sell(t);
+    showRange(t.pad, t.range); }
+}
+function showRange(p, r) { drape(rangeRing, p.x, p.z, r); drape(rangeFill, p.x, p.z, r); }
+
+// ---------------------------------------------------------------------------------------------------- 10. camera, mouse, keys
+const cam = { x: -2, z: 4, dist: 82, tdist: 82, yaw: 0, pitch: 0.92 };
+const keys = new Set(); let mouse = { x: -1, y: -1 }, rdrag = null, hoverPad = null;
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), _v = new THREE.Vector3();
+function updateCamera(dt) {
+  let mx = 0, mz = 0; const sp = cam.dist * 0.8 * dt;
+  if (keys.has('KeyW') || keys.has('ArrowUp')) mz -= 1; if (keys.has('KeyS') || keys.has('ArrowDown')) mz += 1; if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1; if (keys.has('KeyD') || keys.has('ArrowRight')) mx += 1;
+  cam.x = Math.max(-50, Math.min(50, cam.x + mx * sp)); cam.z = Math.max(-28, Math.min(28, cam.z + mz * sp));
+  cam.dist += (cam.tdist - cam.dist) * Math.min(1, dt * 8);
+  const pitch = cam.pitch + (cam.dist - 82) * 0.002, gy = 7;
+  camera.position.set(cam.x, gy + Math.sin(pitch) * cam.dist, cam.z + Math.cos(pitch) * cam.dist);
+  camera.position.y = Math.max(camera.position.y, heightAt(camera.position.x, camera.position.z) + 6); camera.lookAt(cam.x, gy, cam.z); // never inside a hill
+}
+function groundAt(sx, sy) {
+  ndc.set(sx / innerWidth * 2 - 1, -sy / innerHeight * 2 + 1); ray.setFromCamera(ndc, camera); const o = ray.ray.origin, d = ray.ray.direction; let t = 0;
+  for (let i = 0; i < 400; i++) { _v.copy(o).addScaledVector(d, t); if (_v.y < heightAt(_v.x, _v.z)) return _v.clone(); t += 0.5; } return null;
+}
+const pickPad = (sx, sy) => { const g = groundAt(sx, sy); if (!g) return null; let best = null, bd = 2.6; for (const p of pads) { const d = Math.hypot(p.x - g.x, p.z - g.z); if (d < bd) { bd = d; best = p; } } return best; };
+const dom = renderer.domElement;
+dom.addEventListener('contextmenu', (e) => e.preventDefault());
+dom.addEventListener('mousemove', (e) => { mouse = { x: e.clientX, y: e.clientY }; if (rdrag) { const k = cam.dist / innerHeight * 1.4; cam.x -= (e.clientX - rdrag.x) * k; cam.z -= (e.clientY - rdrag.y) * k * 1.3; rdrag = { x: e.clientX, y: e.clientY }; } });
+dom.addEventListener('wheel', (e) => { cam.tdist = Math.max(30, Math.min(100, cam.tdist * (1 + Math.sign(e.deltaY) * 0.1))); }, { passive: true });
+dom.addEventListener('mousedown', (e) => {
+  if (!ui.playing) return;
+  if (e.button === 2) { rdrag = { x: e.clientX, y: e.clientY }; return; }
+  if (e.button !== 0) return;
+  const p = pickPad(e.clientX, e.clientY);
+  if (p) { select(p.tower ? { tower: p.tower } : { pad: p }); ui.sound('click'); } else select(null);
+});
+addEventListener('mouseup', (e) => { if (e.button === 2) rdrag = null; });
+addEventListener('keydown', (e) => {
+  keys.add(e.code); if (!ui.playing || e.repeat) return;
+  if (e.code === 'KeyN') startWave();
+  if (e.code === 'KeyF') speed = speed % 3 + 1;
+  const pad = selected?.pad || hoverPad; const n = '1234'.indexOf(e.key);
+  if (n >= 0 && pad && !pad.tower) { const t = build(pad, Object.keys(TOWERS)[n]); if (t) select({ tower: t }); }
+  const t = selected?.tower || hoverPad?.tower;
+  if (e.code === 'KeyU' && t) { upgrade(t); select({ tower: t }); }
+  if (e.code === 'KeyX' && t) sell(t);
+});
+addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('blur', () => keys.clear());
+
+// ---------------------------------------------------------------------------------------------------- 11. start, autopilot run-ahead, the frame
+newGame();
+ui.on('play', () => audio.start());
+if (SIM) { fast = true; for (let t = 0; t < SIM; t += TICK) tick(TICK); fast = false; cam.tdist = cam.dist = 62; if (over) endEl.style.display = 'grid';
+  const live = enemies.filter((e) => !e.dead); if (live.length) { cam.x = live.reduce((s, e) => s + e.pos.x, 0) / live.length; cam.z = live.reduce((s, e) => s + e.pos.z, 0) / live.length; } }
+if (q.get('cam')) { const [x, z, d] = q.get('cam').split(',').map(Number); cam.x = x; cam.z = z; if (d) cam.tdist = cam.dist = d; }
+const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic', dof: false, godRays: 0.5, bloom: { strength: 0.42, radius: 0.45, threshold: 1.6 } });
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+const hook = exposeGame({ seed, debug: { renderer, scene, camera, THREE, sky, post }, step: (n, dt) => tick(dt), fixedStep: TICK,
+  state: () => ({ scene: over ? (won ? 'victory' : 'defeat') : ui.state, money, lives, maxLives: MAX_LIVES, wave, waves: WAVES.length, waveActive: waveOn, enemies: enemies.filter((e) => !e.dead).length, towers: towers.length, kills, leaked, speed, time, over, won,
+    pads: pads.map((p) => ({ x: p.x, z: p.z, tower: p.tower ? `${p.tower.type}${p.tower.level + 1}` : null })) }),
+  actions: { restart: newGame, start: () => ui.play(), nextWave: startWave, setSpeed: (n) => (speed = n), build: (i, type) => !!build(pads[i], type), upgrade: (i) => upgrade(pads[i]?.tower), sell: (i) => sell(pads[i]?.tower) } });
+
+// one figure of every enemy kind waits in its pool, shaders compiled off the main thread now: a new kind's first wave never stalls on a compile
+{ const warm = Object.keys(ENEMIES).filter((k) => !figPool.get(k)?.length).map((k) => [k, takeFigure(k)]); for (const [, f] of warm) f.object.position.set(0, heightAt(0, 0), 0);
+  await renderer.compileAsync(scene, camera); for (const [k, f] of warm) { f.object.visible = false; figPool.get(k).push(f); } }
+const overlay = document.getElementById('overlay'), octx = overlay.getContext('2d');
+const moneyEl = document.getElementById('money'), livesEl = document.getElementById('lives'), waveT = document.getElementById('wavet'), nextBtn = document.getElementById('nextw');
+let last = performance.now(), acc = 0; window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  quality.update();
+  const now = performance.now(), dt = Math.min((now - last) / 1000, 0.1); last = now;
+  if (ui.playing && !hook.paused) { acc += dt * speed; let n = 0; while (acc >= TICK && n++ < 12) { tick(TICK); acc -= TICK; } if (n >= 12) acc = 0; }
+  const gdt = ui.playing && !hook.paused ? dt * speed : 0;
+  updateCamera(dt);
+  for (const h of houses) h.update(dt, camera);
+  hoverPad = ui.playing ? pickPad(mouse.x, mouse.y) : null;
+  for (const p of pads) { const on = p === hoverPad || p === selected?.pad || (selected?.tower && selected.tower.pad === p); p.rune.material.opacity += ((p.tower ? 0.0 : on ? 1 : 0.28) - p.rune.material.opacity) * Math.min(1, dt * 8); p.rune.scale.setScalar(on ? 1.06 + Math.sin(now * 0.006) * 0.03 : 1); }
+  dom.style.cursor = hoverPad ? 'pointer' : rdrag ? 'grabbing' : 'default';
+  for (const e of enemies) {
+    const o = e.fig.object;
+    if (!e.dead) { const dx = e.pos.x - o.position.x, dz = e.pos.z - o.position.z; if (dx * dx + dz * dz > 1e-6) o.rotation.y = Math.atan2(dx, dz); o.position.copy(e.pos); }
+    else if (e.dead > 2.5) o.position.y -= dt * 0.5;
+    e.fig.update(gdt);
+    e.flash -= dt;
+  }
+  for (const t of towers) {
+    t.grow = Math.min(1, t.grow + dt * 3); t.obj.scale.set(1, 0.6 + 0.4 * (1 - (1 - t.grow) ** 3), 1);
+    if (t.target) { const want = Math.atan2(t.target.pos.x - t.x, t.target.pos.z - t.z); let d = Math.atan2(Math.sin(want - t.head.rotation.y), Math.cos(want - t.head.rotation.y)); t.head.rotation.y += d * Math.min(1, dt * 10); }
+    t.kick = Math.max(0, t.kick - dt * 4);
+    if (t.type === 'frost') { t.head.rotation.y += dt * 0.8; t.head.position.y = t.headY + Math.sin(now * 0.002 + t.id) * 0.18; }
+    if (t.type === 'tesla') t.head.children[1].rotation.z += dt * 2;
+    if (t.type === 'mortar' || t.type === 'bolt') t.head.position.y = t.headY - t.kick * 0.12;
+  }
+  for (const s of shots) { const k = Math.min(1, s.t), x = s.from.x + (s.to.x - s.from.x) * k, z = s.from.z + (s.to.z - s.from.z) * k, ty = s.to.y + (s.kind === 'mortar' ? 0.3 : 1.1), y = s.from.y + (ty - s.from.y) * k + Math.sin(k * Math.PI) * s.arc;
+    s.m.lookAt(x, y, z); s.m.position.set(x, y, z); }
+  for (let i = arcs.length - 1; i >= 0; i--) { const a = arcs[i]; a.t += dt; a.line.material.opacity = 1 - a.t / 0.18; if (a.t > 0.18) { a.line.removeFromParent(); a.line.geometry.dispose(); arcs.splice(i, 1); } }
+  portal.material.opacity = 0.45 + Math.sin(now * 0.003) * 0.12;
+  for (const k in fx) fx[k].update(dt, camera); for (const f of effects) f.update(dt, camera);
+  terrain.update(dt, camera); foliage.update(dt, camera); sky.update(dt, camera); kit.update(dt); audio.update(dt, camera);
+  juice.update();
+  post.render(dt);
+  drawOverlay();
+  moneyEl.textContent = money; livesEl.textContent = `${lives} / ${MAX_LIVES}`;
+  waveT.textContent = waveOn ? `${wave} / ${WAVES.length}` : wave >= WAVES.length ? 'Done' : `${wave + 1} / ${WAVES.length} in ${Math.ceil(restT)} s`;
+  nextBtn.disabled = waveOn || wave >= WAVES.length || over;
+  speedEl.querySelectorAll('button').forEach((b) => b.classList.toggle('on', +b.dataset.s === speed));
+  if (selected) { const p = selected.pad || selected.tower.pad; _v.set(p.x, p.y + (selected.tower ? selected.tower.headY + 1.5 : 0.8), p.z).project(camera);
+    const mx = (_v.x + 1) / 2 * innerWidth, my = (1 - _v.y) / 2 * innerHeight, w = menu.offsetWidth, below = my - menu.offsetHeight - 18 < 96; // flips under the pad near the top HUD
+    menu.style.left = `${Math.max(w / 2 + 8, Math.min(innerWidth - w / 2 - 8, mx))}px`; menu.style.top = `${my}px`; menu.style.transform = below ? 'translate(-50%, 18px)' : ''; }
+  window.__frames++;
+});
+function drawOverlay() {
+  const dpr = Math.min(devicePixelRatio, 2), W = innerWidth, H = innerHeight;
+  if (overlay.width !== W * dpr || overlay.height !== H * dpr) { overlay.width = W * dpr; overlay.height = H * dpr; overlay.style.width = W + 'px'; overlay.style.height = H + 'px'; }
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0); octx.clearRect(0, 0, W, H);
+  const k = 70 / cam.dist;
+  for (const e of enemies) {
+    if (e.dead || e.hp >= e.maxHp) continue;
+    _v.set(e.pos.x, e.pos.y + 2.1 * (e.E.scale || 1) * (e.kind === 'wolf' ? 0.6 : 1), e.pos.z).project(camera); if (_v.z > 1) continue;
+    const x = (_v.x + 1) / 2 * W, y = (1 - _v.y) / 2 * H, w = (e.kind === 'golem' ? 54 : 26) * k, f = e.hp / e.maxHp;
+    octx.fillStyle = 'rgba(0,0,0,0.72)'; octx.fillRect(x - w / 2 - 1, y - 1, w + 2, 5);
+    octx.fillStyle = e.slowK ? '#7fdcff' : f < 0.35 ? '#ff4a30' : f < 0.65 ? '#ffb030' : '#7ae070'; octx.fillRect(x - w / 2, y, w * f, 3);
+  }
+}
+</script>
+</body>
+</html>

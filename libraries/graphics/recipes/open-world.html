@@ -1,6 +1,6 @@
 <!doctype html>
-<!-- An open-world tropical island to walk and drive: physical sky with day, night and stars, LOD terrain with beaches and a volcano, ocean, a jungle of 20+ species with wind, birds by day and bats at dusk, rain and rainbows, post effects, a hero and a jeep, follow camera, sound, minimap.
-     Keys: WASD / arrows move (relative to the camera), Shift runs (boost in the jeep), Space jumps (handbrake), E gets in and out of the jeep, T moves time on 3 hours, R starts or stops the rain, mouse drag orbits the camera, wheel zooms.
+<!-- An open-world tropical island to walk and drive: physical sky with day, night and stars, LOD terrain with beaches and a volcano, FFT ocean with surf and wet sand, a modern villa to walk into (F opens doors), meadow grass the hero parts, herds and a pet dog, a jungle of 20+ species with wind, birds by day and bats at dusk, rain and rainbows, post effects, a hero and a jeep, follow camera, sound, minimap.
+     Keys: WASD / arrows move (relative to the camera), Shift runs (boost in the jeep), Space jumps (handbrake), E gets in and out of the jeep, F opens the door in front, T moves time on 3 hours, R starts or stops the rain, mouse drag orbits the camera, wheel zooms.
      Wiring order that matters: create sky first (it sets scene.environment and fog), the terrain next (everything else asks it heightAt), then what stands on it.
      Every frame: quality.update first, then (while playing) vehicles, then the hero, then the camera, then sky, then weather (after sky), then the rest, then post.render
      instead of renderer.render. One collision world (collide.js) is shared by the hero, the jeep and the camera; the game UI (ui.js) owns the title, loading, pause
@@ -30,7 +30,11 @@ import { createSky } from 'lens-graphics/sky.js';
 import { createTerrain } from 'lens-graphics/terrain.js';
 import { createOcean } from 'lens-graphics/ocean.js';
 import { createFoliage } from 'lens-graphics/foliage.js';
+import { createGrass } from 'lens-graphics/grass.js';
+import { createBuilding, levelTerrain } from 'lens-graphics/building.js';
+import { createWildlife, createAnimal } from 'lens-graphics/animals.js';
 import { createFlock } from 'lens-graphics/flock.js';
+import { createCave, findCaveSite } from 'lens-graphics/cave.js';
 import { createWeather } from 'lens-graphics/weather.js';
 import { createPost } from 'lens-graphics/post.js';
 import { createCharacter } from 'lens-graphics/character.js';
@@ -49,6 +53,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'h
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; // post.js takes it over; set now so parts built before it see a tone-mapped renderer
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 const quality = createQuality({ renderer, target: 60, setPixelRatio: false }); // post.js owns the pixel ratio; sky, weather and post register their knobs with it
@@ -59,26 +64,46 @@ const sky = createSky({ renderer, scene, time: Number(q.get('t') || 10), dayLeng
 // 2. the ground: one height function every other part asks
 const terrain = createTerrain({ renderer, scene, camera, preset: 'island', seed, size: 3000, water: false });
 const heightAt = (x, z) => terrain.heightAt(x, z);
-const ocean = createOcean({ renderer, scene, sky, groundAt: heightAt, size: 6000 });
+const ocean = createOcean({ renderer, scene, sky, terrain, preset: 'tropical' }); // terrain: its seabed, a shore field covering every coast, its sand wetted by the swash
 // 3. what grows and lives on it
 // terrain names its biomes for any world (grass, forest...); the foliage's tropical rules plant a jungle where they read 'jungle': a tropical island maps its lowland green to it
-const tropical = (x, z) => { const b = terrain.biomeAt(x, z); return b === 'forest' || b === 'grass' ? 'jungle' : b; };
-const foliage = createFoliage({ renderer, scene, heightAt, biomeAt: tropical, seed, waterLevel: 0 }); // its slope comes from heightAt (terrain.slopeAt counts in other units)
 // start on dry sand above the surf, facing inland (the island, not the open sea, is the first thing seen)
 const start = terrain.randomPoint({ biome: 'beach', minHeight: 1.2, maxSlope: 0.12 }) || terrain.randomPoint({ biome: 'grass', maxSlope: 0.2 }) || new THREE.Vector3(0, heightAt(0, 0), 0);
 const inland = Math.atan2(-start.x, -start.z); // heading 0 faces +Z
+// the villa: the flattest open grass 60-260 m from the start, its front (+Z) downhill to the sea; levelTerrain cuts its pad into the terrain (every part reads it)
+let site = null;
+for (let k = 0, best = Infinity; k < 80; k++) {
+  const p = terrain.randomPoint({ biome: 'grass', minHeight: 3, maxHeight: 40, maxSlope: 0.18, near: [start.x, start.z], radius: 260 }); if (!p || Math.hypot(p.x - start.x, p.z - start.z) < 60) continue;
+  let lo = Infinity, hi = -Infinity; for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) { const h = heightAt(p.x + i * 8, p.z + j * 8); lo = Math.min(lo, h); hi = Math.max(hi, h); }
+  if (hi - lo < best) { best = hi - lo; site = p; }
+}
+site = site || start.clone().add(new THREE.Vector3(Math.sin(inland) * 80, 0, Math.cos(inland) * 80));
+const e = 6, gx = heightAt(site.x + e, site.z) - heightAt(site.x - e, site.z), gz = heightAt(site.x, site.z + e) - heightAt(site.x, site.z - e);
+const villaAt = { kind: 'modern', position: [site.x, 0, site.z], rotation: Math.atan2(-gx, -gz) };
+levelTerrain(terrain, villaAt);
+const caveAt = findCaveSite(terrain, { near: [start.x, start.z], radius: 400, minHeight: 6 });   // a hillside near the beach: a walkable cave cut into it
+const cave = caveAt ? createCave({ scene, terrain, at: caveAt }) : null;
+const tropical = (x, z) => { const b = terrain.biomeAt(x, z); return b === 'forest' || b === 'grass' ? 'jungle' : b; };
+const foliage = createFoliage({ renderer, scene, heightAt, biomeAt: tropical, seed, waterLevel: 0, exclude: [{ x: site.x, z: site.z, radius: 30 }, ...(cave ? [{ x: cave.mouth.x, z: cave.mouth.z, radius: cave.depth + 6 }] : [])] }); // a lawn round the villa // its slope comes from heightAt (terrain.slopeAt counts in other units)
 const side = new THREE.Vector3(Math.cos(inland), 0, -Math.sin(inland)).multiplyScalar(3); // the jeep parked at the hero's side, within the 4 m that E reaches
 const birds = createFlock({ scene, kind: 'birds', heightAt, bounds: { center: new THREE.Vector3(start.x, 60, start.z), size: new THREE.Vector3(400, 40, 400) } });
-const cave = terrain.randomPoint({ biome: 'rock', near: [start.x, start.z], radius: 400 }) || start.clone().add(new THREE.Vector3(80, 20, 80));
-const bats = createFlock({ scene, kind: 'bats', home: cave, sky, heightAt });
+const bats = createFlock({ scene, kind: 'bats', home: cave ? cave.inside : start.clone().add(new THREE.Vector3(80, 20, 80)), sky, heightAt });
 const weather = createWeather({ scene, camera, sky, intensity: 0, heightAt });
 // trunks and rocks are solid for the hero, the jeep and the camera (asked only near whoever moves)
 const world = createCollisionWorld({ heightAt });
 world.add(foliage);
+const villa = createBuilding({ renderer, scene, sky, heightAt, world, ...villaAt }); // walls, doors and furniture are solid; lights come on at dusk
+// meadow grass (off sand, rock and cliffs by the terrain's own grass field), kept out of the villa; lens characters and vehicles part it by themselves
+const grass = createGrass({ renderer, scene, terrain, camera, kind: 'meadow', exclude: [villa, ...(cave ? [{ x: cave.inside.x, z: cave.inside.z, radius: cave.depth }] : [])] });
+// herds grazing round the villa's lawn, gulls over the beach
+const wild = createWildlife({ scene, sky, area: { center: [site.x, site.z], radius: 120 }, player: () => hero.position,
+  groups: [{ species: 'horse', count: 4 }, { species: 'cow', count: 6 }, { species: 'deer', count: 3 }, { species: 'seagull', count: 6, center: [start.x, start.z], radius: 30, altitude: 14 }] });
 // 4. the player and the jeep (the hero gets in with E; the jeep stays parked until then)
 const audio = createAudio({ wind: 0.35, jungle: 0.5, ocean: 0.4 });
-const hero = createCharacter({ scene, heightAt, position: [start.x, 0, start.z], heading: inland, waterLevel: 0, audio, world,
+const spawn = q.get('spawn') === 'villa' ? { p: villa.entrance.position, h: villa.entrance.heading } : { p: start, h: inland }; // ?spawn=villa starts at its front door
+const hero = createCharacter({ scene, heightAt, position: [spawn.p.x, 0, spawn.p.z], heading: spawn.h, waterLevel: 0, audio, world,
   body: { kind: 'human', build: 'male', seed: 7, detail: 'medium', outfit: { shirt: 'short', trousers: 'long', belt: true, boots: true, backpack: true }, colors: { shirt: '#3a6275', trousers: '#383d46', boots: '#3b291c' } } });
+const dog = createAnimal({ scene, species: 'dog', breed: 'shepherd', position: [start.x - side.x, 0, start.z - side.z], brain: 'pet', player: () => hero.position, sky });
 const jeep = createVehicle({ scene, heightAt, kind: 'jeep', position: [start.x + side.x, 0, start.z + side.z], heading: inland, waterLevel: 0, audio, world });
 const cam = createFollowCamera({ camera, target: hero, heightAt, dom: renderer.domElement, world });
 cam.update(0);
@@ -101,11 +126,12 @@ let gauge = null;
 addEventListener('keydown', (e) => {
   if (e.repeat || !ui.playing) return;
   if (e.code === 'KeyT') sky.setTime((sky.time + 3) % 24);
+  if (e.code === 'KeyF') villa.doorNear(hero.position, 2.2)?.toggle();
   if (e.code === 'KeyR') { const raining = weather.intensity > 0.2; weather.setIntensity(raining ? 0 : 0.85, raining ? 8 : 4); audio.set('rain', raining ? 0 : 0.7); }
 });
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 
-exposeGame({ seed, state: () => ({ scene: ui.state, player: hero.position, driving: Boolean(hero.vehicle), speed: jeep.speed, time: sky.time, rain: weather.intensity }) });
+exposeGame({ seed, debug: { renderer, scene, camera, sky, post, terrain, ocean, villa, grass, wild, THREE }, state: () => ({ scene: ui.state, player: hero.position, driving: Boolean(hero.vehicle), speed: jeep.speed, time: sky.time, rain: weather.intensity }) });
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
@@ -122,6 +148,9 @@ renderer.setAnimationLoop(() => {
   terrain.update(dt, camera);
   ocean.update(dt, camera);
   foliage.update(dt, camera);
+  grass.update(dt, camera);
+  villa.update(dt, camera);
+  wild.update(dt, camera); dog.update(dt, camera);
   birds.update(dt, camera); bats.update(dt, camera);
   audio.update(dt, camera);
   map.update(hero.vehicle ? jeep.position : hero.position, camera);

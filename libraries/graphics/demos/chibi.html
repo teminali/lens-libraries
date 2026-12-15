@@ -1,0 +1,136 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics chibi</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}
+#hud{position:fixed;left:12px;bottom:10px;font:12px/1.5 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000;opacity:.9;pointer-events:none;white-space:pre}
+.lab{position:fixed;font:12px/1.2 system-ui,sans-serif;color:#fff;text-shadow:0 1px 2px #000,0 0 4px #000;transform:translate(-50%,-100%);pointer-events:none;white-space:nowrap}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><div id="hud"></div><div id="labels"></div><script type="module">
+// views: ?view=world (default: sky + island terrain + grass + photoreal post + quality governor; chibis walk, run, jump, cheer, wave and swim off the shore)
+// ?view=face&seed=7&expr=joy&eyes=sparkle&hair=bowl&yaw=0.15&zoom=1 (face close-up; also &look=0 to look ahead, &mouth=0.7, &viseme=O)
+// ?view=lineup (12+ variants: every hair style, skin tone, eye type, marks and outfits) · ?view=walk (a few walking / running / jumping, camera tracks them)
+// ?view=talk (talking with expressions in turn, mid shot) · ?view=crowd&n=24&detail=low (frame time in the HUD)
+// &world=0 a plain studio instead of the island (fast) · &at=x,z the cast's spot on the island (default: the flattest beach facing +x) · &t=<seconds> simulated with a fixed step before the first frame (screenshots) · &time=<hour> · &detail=high|medium|low
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { createChibi, CHIBI_HAIR, CHIBI_EYES, CHIBI_EXPRESSIONS } from 'lens-graphics/chibi.js';
+const q = new URLSearchParams(location.search), view = q.get('view') || 'world', T0 = Number(q.get('t') || 0), world = q.get('world') !== '0';
+const detail = q.get('detail') || (view === 'crowd' ? 'low' : view === 'lineup' || view === 'world' || view === 'walk' ? 'medium' : 'high');
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.NeutralToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.info.autoReset = false; /* post renders several passes: count the whole frame */ document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(view === 'face' ? 28 : 40, innerWidth / innerHeight, 0.05, 4000);
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+let ocean = null, heightAt = (x, z) => 0.06 * Math.sin(x * 0.5) * Math.cos(z * 0.4), sea = -100, centre = new THREE.Vector3(), worldStep = null, post = null, quality = null, sun = null;
+if (world) {
+  const [{ createSky }, { createTerrain }, { createGrass }, { createPost }, { createQuality }, { createOcean }] = await Promise.all(['sky', 'terrain', 'grass', 'post', 'settings', 'ocean'].map(m => import('lens-graphics/' + m + '.js')));
+  quality = createQuality({ renderer, target: 60, setPixelRatio: false });
+  const sky = createSky({ renderer, scene, camera, time: Number(q.get('time') || 16.5), shadowSize: 18, /* a 1.1 m chibi needs ~2 cm shadow texels: the 120 m default loses its shadow */ ...(q.get('aerial') === '0' ? { aerial: false } : {}) });
+  camera.position.set(0, 60, 0);
+  const terrain = createTerrain({ renderer, scene, camera, preset: 'island', seed: 3, size: 1600, volcano: false, water: false });
+  // a gentle beach facing +x (the cast is framed looking out to sea along +x): along 41 lines z = const, walk out to the first point near sea level and keep
+  // the one whose 12 m inland patch is flattest and lowest (a cliff shore floated the cast and hid the sea)
+  const H = (x, z) => terrain.heightAt(x, z); sea = terrain.seaLevel; let best = null;
+  for (let z0 = -600; z0 <= 600; z0 += 30) for (let r = 0; r < 900; r += 2) if (H(r, z0) < sea + 0.3) { if (r < 40) break; const cx = r - 9; let rough = 0;
+    for (let i = -6; i <= 6; i += 3) for (let j = -6; j <= 6; j += 3) rough += Math.abs(H(cx + i, z0 + j) - H(cx, z0)); rough += Math.max(0, H(cx, z0) - sea - 2) * 2;
+    if (!best || rough < best.rough) best = { rough, cx, cz: z0 }; break; }
+  if (q.get('at')) { const [ax, az] = q.get('at').split(',').map(Number); best = { cx: ax, cz: az }; } // &at=x,z: put the cast there
+  best = best || { cx: 291, cz: 0 }; centre.set(best.cx, 0, best.cz);
+  const grass = createGrass({ renderer, scene, terrain, camera, kind: 'meadow' });
+  heightAt = (x, z) => terrain.heightAt(x, z);
+  ocean = createOcean({ renderer, scene, sky, preset: 'calm', level: sea, groundAt: heightAt, depthArea: { x: 0, z: 0, size: 1500 } });
+  post = createPost({ renderer, scene, camera, sky, preset: 'photoreal' });
+  sun = sky.sunLight; window.__chibiParts = { sky, terrain, grass, ocean, post };
+  worldStep = dt => { quality.update(); sky.update(dt, camera); terrain.update(dt, camera); grass.update(dt, camera); ocean.update(dt, camera); };
+} else {
+  scene.background = new THREE.Color('#b9cde0'); scene.fog = new THREE.Fog('#b9cde0', 18, 60);
+  scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.35;
+  sun = new THREE.DirectionalLight('#fff1de', 2.8); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.015;
+  Object.assign(sun.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6, near: 0.5, far: 40 }); scene.add(sun, sun.target, new THREE.HemisphereLight('#d4e4ff', '#6d5a44', 0.9));
+  const g = new THREE.PlaneGeometry(80, 80, 160, 160); g.rotateX(-Math.PI / 2); const p = g.attributes.position, col = new Float32Array(p.count * 3), c = new THREE.Color();
+  for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); p.setY(i, heightAt(x, z)); const n = Math.sin(x * 1.7) * Math.sin(z * 1.3) * 0.5 + Math.sin(x * 0.31 + z * 0.23) * 0.5; c.setHSL(0.24 + n * 0.02, 0.32, 0.36 + n * 0.04); col.set([c.r, c.g, c.b], i * 3); }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.computeVertexNormals(); const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 })); m.receiveShadow = true; scene.add(m);
+}
+const ground = (x, z) => heightAt(x, z);
+const actors = [], labels = [];
+const label = (a, text) => { const d = document.createElement('div'); d.className = 'lab'; d.textContent = text; document.getElementById('labels').appendChild(d); labels.push({ a, d }); };
+function add(o, extra = {}) { const c = createChibi({ scene, heightAt, detail, ...o }); const a = { c, ...extra }; actors.push(a); return a; }
+const loop = (cx, cz, r, speed, ph = 0, dir = 1) => t => { const a = ph + dir * t * speed / r; return { x: cx + Math.sin(a) * r, z: cz + Math.cos(a) * r, heading: a + dir * Math.PI / 2 }; };
+window.__chibiDemo = { centre, scene, renderer, camera: null }; const C = centre, seed = Number(q.get('seed') || 7);
+let follow = null, frameFn = null;
+
+if (view === 'world' || view === 'walk') {
+  add({ seed: 7, hair: 'bowl', band: '#7ec8e3', marks: { freckles: true, blush: 0.8 }, outfit: { top: 'tee', bottom: 'shorts', colors: { top: '#f3eee2' } } }, { path: loop(C.x, C.z, 2.2, 0.55, 0) });
+  add({ seed: 12, hair: 'pigtails', eyes: 'sparkle', outfit: { top: 'dress' } }, { path: loop(C.x, C.z, 3.4, 1.5, 2.2) });
+  add({ seed: 3, hair: 'spiky', outfit: { top: 'hoodie', bottom: 'pants' } }, { path: loop(C.x + 1.2, C.z - 1.5, 1.2, 0.5, 4, -1), hop: true });
+  add({ seed: 21, hair: 'bun', outfit: { top: 'overalls' } }, { pos: [C.x - 1.6, C.z + 1.4], heading: 0.6, gest: 'cheer' });
+  add({ seed: 30, hair: 'afro', glasses: true }, { pos: [C.x + 0.4, C.z + 2.6], heading: -0.4, gest: 'wave' });
+  if (sea > -50) add({ seed: 44, hair: 'long', snap: false }, { swim: [C.x + 13, C.z + 1.5] });
+  if (view === 'walk') follow = actors[0];
+  camera.position.set(C.x - 1.8, ground(C.x - 1.8, C.z + 6) + 1.05, C.z + 6); camera.lookAt(C.x + 1.5, ground(C.x, C.z) + 0.5, C.z);
+} else if (view === 'face' || view === 'talk') {
+  const o = { seed }; for (const k of ['hair', 'eyes', 'hat']) if (q.get(k)) o[k] = q.get(k);
+  if (q.has('band')) o.band = q.get('band') === '0' ? false : q.get('band'); if (q.has('glasses')) o.glasses = q.get('glasses') === '1';
+  if (q.has('marks')) o.marks = JSON.parse(q.get('marks')); if (q.has('outfit')) o.outfit = JSON.parse(q.get('outfit'));
+  const a = add(o, { pos: [C.x, C.z], heading: 0, talk: view === 'talk' || q.has('talk'), hold: q.has('mouth') ? Number(q.get('mouth')) : null });
+  if (q.get('expr')) a.c.expression(q.get('expr'));
+  if (view === 'talk') a.exprCycle = true;
+  frameFn = () => {
+    const c = a.c, hp = new THREE.Vector3(); c.head().getWorldPosition(hp); const fw = new THREE.Vector3(0, 0, 1).applyQuaternion(c.object.quaternion), side = new THREE.Vector3(fw.z, 0, -fw.x);
+    const z = Number(q.get('zoom') || 1), yaw = Number(q.get('yaw') || 0.18), d = (view === 'face' ? 1.05 : 2.1) * c.height / z;
+    const focus = hp.clone().add(new THREE.Vector3(0, c.height * (view === 'face' ? 0.245 : -0.02), 0));
+    camera.position.copy(focus).addScaledVector(fw, Math.cos(yaw) * d).addScaledVector(side, Math.sin(yaw) * d); camera.position.y += c.height * 0.04; camera.lookAt(focus);
+  };
+} else if (view === 'lineup') {
+  const list = CHIBI_HAIR.map((h, i) => ({ seed: 100 + i * 7, hair: h, skin: i % 8, eyes: CHIBI_EYES[i % CHIBI_EYES.length] }));
+  list[0].band = '#7ec8e3'; list[0].marks = { freckles: true, blush: 0.9 }; list[2].hat = 'cap'; list[5].glasses = true; list[7].marks = { eyepatch: 'left' }; list[9].hat = 'beanie';
+  list.push({ seed: 300, hair: 'bob', skin: 6, eyes: 'cat', outfit: { top: 'overalls' } }, { seed: 301, hair: 'long', skin: 1, eyes: 'lashes', outfit: { top: 'dress' }, marks: { mole: true } });
+  const n = list.length, cols = 7, gap = 1.0;
+  list.forEach((o, i) => { const col = i % cols, row = Math.floor(i / cols), x = C.x + (col - (cols - 1) / 2) * gap + (row ? gap / 2 : 0), z = C.z - row * 1.5;
+    const a = add(o, { pos: [x, z], heading: 0 }); label(a, `${o.hair} · ${o.eyes}`); });
+  camera.position.set(C.x, ground(C.x, C.z + 6.4) + 1.5, C.z + 6.4); camera.lookAt(C.x, ground(C.x, C.z) + 0.45, C.z - 0.6);
+} else if (view === 'crowd') {
+  const n = Number(q.get('n') || 24);
+  for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2; add({ seed: 500 + i }, { path: loop(C.x + Math.cos(a) * 2.5, C.z + Math.sin(a) * 2.5 - 1, 1, 0.5 + (i % 3) * 0.4, i) }); }
+  camera.position.set(C.x, ground(C.x, C.z + 7) + 3, C.z + 7); camera.lookAt(C.x, ground(C.x, C.z), C.z - 1);
+}
+if (!world) { const f = new THREE.Vector3(); camera.getWorldDirection(f); const tgt = camera.position.clone().addScaledVector(f, 4); sun.target.position.copy(tgt); sun.position.copy(tgt).add(new THREE.Vector3(3.5, 7, 6)); }
+for (const a of actors) { if (a.pos) { a.c.object.position.set(a.pos[0], 0, a.pos[1]); a.c.object.rotation.y = a.heading || 0; } if (a.swim) { a.c.object.position.set(a.swim[0], sea - a.c.height * 0.42, a.swim[1]); a.c.object.rotation.y = -1.2; } }
+
+let t = 0, frames = 0, msAvg = 0;
+const EXPR_CYCLE = ['smile', 'joy', 'surprise', 'sad', 'anger', 'fear', 'wink', 'neutral'];
+function step(dt) {
+  t += dt;
+  for (const a of actors) {
+    const c = a.c; let o = { lookAt: q.get('look') === '0' ? null : camera.position };
+    if (a.path) { const p = a.path(t); c.object.position.x = p.x; c.object.position.z = p.z; c.object.rotation.y = p.heading; }
+    if (a.hop) { // hop along: airborne for 0.5 s every 1.3 s
+      const ph = t % 1.3, gy = ground(c.object.position.x, c.object.position.z), air = ph < 0.5, h = air ? 4 * 0.32 * (ph / 0.5) * (1 - ph / 0.5) : 0;
+      c.object.position.y = gy + h; o = { ...o, grounded: !air, vy: air ? 0.32 * 4 * (1 - 2 * ph / 0.5) / 0.5 : 0 };
+    }
+    if (a.swim) { c.object.position.x = a.swim[0] + Math.sin(t * 0.3) * 1.5; o = { ...o, state: 'swim', grounded: false, speed: 0.4 }; c.object.position.y = (ocean ? ocean.heightAt(c.object.position.x, c.object.position.z) : sea) - c.height * 0.42; }
+    if (a.gest && (a.next ?? 0) <= t) a.next = t + Math.max(1.2, c.gesture(a.gest) || 2) + 0.6;
+    let mouth = 0;
+    if (a.talk) { const s = t * 7.3; mouth = Math.max(0, Math.sin(s) * 0.6 + Math.sin(s * 2.7 + 1) * 0.4) * (0.6 + 0.4 * Math.sin(t * 1.3)) * (Math.sin(t * 0.7) > -0.6 ? 1 : 0); }
+    if (a.hold !== null && a.hold !== undefined) mouth = a.hold;
+    if (a.exprCycle) c.expression(EXPR_CYCLE[Math.floor(t / 1.6) % EXPR_CYCLE.length]);
+    if (q.get('viseme')) c.viseme(q.get('viseme'));
+    c.mouth(mouth);
+    if (a.gest === 'cheer') c.expression('joy');
+    c.update(dt, o);
+  }
+}
+if (T0 > 0) for (let i = 0, n = Math.round(T0 * 60); i < n; i++) step(1 / 60);
+const clock = new THREE.Clock();
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.05), t0 = performance.now();
+  if (!q.has('t') || q.get('run') === '1') step(dt); else step(0);
+  if (follow) { const p = follow.c.object.position; camera.position.lerp(new THREE.Vector3(p.x - 2.2, p.y + 1.1, p.z + 3.2), q.has('t') ? 1 : 0.05); camera.lookAt(p.x, p.y + 0.5, p.z); }
+  if (frameFn) frameFn();
+  if (worldStep) worldStep(dt);
+  renderer.info.reset(); if (post) post.render(dt); else renderer.render(scene, camera);
+  for (const { a, d } of labels) { const p = a.c.object.position.clone(); p.y += a.c.height * 1.12; p.project(camera); d.style.left = ((p.x + 1) / 2 * innerWidth) + 'px'; d.style.top = ((1 - p.y) / 2 * innerHeight) + 'px'; }
+  const ms = performance.now() - t0; msAvg = msAvg * 0.9 + ms * 0.1; frames++; window.__frames = frames;
+  if (frames % 10 === 0) document.getElementById('hud').textContent = `${view} · ${actors.length} chibis · ${msAvg.toFixed(1)} ms cpu · ${renderer.info.render.calls} calls · ${(renderer.info.render.triangles / 1000).toFixed(0)}k tris`;
+  requestAnimationFrame(frame);
+}
+window.__chibis = actors.map(a => a.c);
+frame();
+</script></body></html>

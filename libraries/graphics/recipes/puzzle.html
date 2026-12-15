@@ -1,0 +1,410 @@
+<!doctype html>
+<!-- A polished 3D match-3 puzzle: six cut gems on a marble board in a lantern-lit temple at dusk; swap neighbours to line up three or more, four makes a line gem, an L or T a bomb, five a prism that clears a whole colour; cascades build combos; levels with goals (score, collect colours, break frost), move limits, star ratings saved between visits; juicy falls, squash, pops, particles and sound.
+     Mouse / touch: drag a gem onto a neighbour (or click one, then the other). Keys: arrows move a cursor, Space / Enter picks and swaps, H shows a hint, R restarts the level, Esc pauses. ?play=1 starts level 1 at once, ?level=N picks a level, ?t=N plays N moves on autopilot first (shots, tests).
+     How to adapt: LEVELS (goals, moves, stars, frost layout), GEMS (cut, colour), N (board size), the scene block (temple, lights), score values in clearSet.
+     Wiring order: renderer -> sky (dusk) + a studio environment for the gem glints -> temple and board -> gems; every frame: input -> board state machine (swap, clear, fall, cascade) -> gem animation -> juice -> post.render with the board in focus. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Gemfall</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #08060f; touch-action: none; }
+  canvas { display: block; }
+  .pz-panel { padding: 12px 16px; min-width: 190px; }
+  .pz-panel small { display: block; font: 700 11px var(--u-font); letter-spacing: .14em; opacity: .7; text-transform: uppercase; margin-bottom: 4px; }
+  .pz-goals { display: flex; flex-direction: column; gap: 6px; font: 700 18px var(--u-font); font-variant-numeric: tabular-nums; }
+  .pz-goals div { display: flex; align-items: center; gap: 10px; } .pz-goals i { width: 20px; height: 20px; border-radius: 5px; transform: rotate(45deg); box-shadow: inset 0 -4px 6px #0007, inset 0 3px 4px #fff8; }
+  .pz-goals .done { color: var(--u-good); }
+  .pz-moves { text-align: center; padding: 8px 26px; } .pz-moves b { display: block; font: 800 44px/1 var(--u-display); color: var(--u-title); }
+  .pz-score { text-align: right; } .pz-score b { font: 800 30px var(--u-display); font-variant-numeric: tabular-nums; }
+  .pz-bar { position: relative; height: 10px; border-radius: 6px; background: var(--u-trough); margin-top: 8px; width: 220px; }
+  .pz-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 6px; background: linear-gradient(90deg, #ffb84a, #ffe36a); }
+  .pz-bar span { position: absolute; top: -7px; font-size: 16px; transform: translateX(-50%); color: #5a5468; text-shadow: 0 1px 2px #000; } .pz-bar span.on { color: #ffd84a; }
+  .pz-levels { display: grid; grid-template-columns: repeat(6, 54px); gap: 8px; margin-top: 6px; pointer-events: auto; }
+  .pz-levels button { height: 58px; border-radius: var(--u-radius); border: 1px solid var(--u-line); background: var(--u-panel); color: var(--u-fg); font: 800 18px var(--u-font); cursor: pointer; line-height: 1.1; }
+  .pz-levels button:disabled { opacity: .35; cursor: default; } .pz-levels button small { display: block; font-size: 11px; color: #ffd84a; letter-spacing: 1px; }
+  .pz-levels button.cur { border-color: var(--u-accent); box-shadow: 0 0 0 2px var(--u-accent) inset; }
+  .pz-end { position: fixed; inset: 0; display: none; place-items: center; background: var(--u-scrim); pointer-events: auto; z-index: 60; }
+  .pz-end .lgu-panel { padding: 30px 44px; border-radius: var(--u-radius); text-align: center; min-width: 380px; }
+  .pz-end .lgu-btn { justify-content: center; margin-top: 10px; }
+  .pz-stars { display: flex; justify-content: center; gap: 10px; margin: 6px 0 4px; } .pz-stars span { font-size: 60px; color: #3a3448; transform: scale(.3); opacity: 0; transition: transform .45s cubic-bezier(.3,1.8,.5,1), opacity .3s, color .3s; }
+  .pz-stars span.show { transform: scale(1); opacity: 1; } .pz-stars span.on { color: #ffd84a; text-shadow: 0 0 22px #ffb020; }
+  .pz-combo { position: fixed; left: 50%; top: 18%; transform: translate(-50%, 0) scale(.6); font: 900 56px var(--u-display); color: #fff3b0; text-shadow: 0 0 24px #ff9a20, 0 4px 0 #8a3a00; pointer-events: none; opacity: 0; transition: transform .35s cubic-bezier(.3,1.8,.5,1), opacity .3s; z-index: 35; letter-spacing: .02em; }
+  .pz-combo.on { opacity: 1; transform: translate(-50%, 0) scale(1); }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+  "lens-graphics/": "../src/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { createSky } from 'lens-graphics/sky.js';
+import { createKit } from 'lens-graphics/kit.js';
+import { createParticles } from 'lens-graphics/particles.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createJuice } from 'lens-graphics/juice.js';
+import { createSfx } from 'lens-graphics/sfx.js';
+import { createGameUI } from 'lens-graphics/ui.js';
+import { createQuality } from 'lens-graphics/settings.js';
+import { createRng, createSave } from 'lens-graphics/game.js';
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+
+const q = new URLSearchParams(location.search), SIM = +q.get('t') || 0;
+const seed = testSeed(41);
+let rng = createRng(seed);
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; // three r186 removed PCFSoftShadowMap (it falls back with a warning)
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(36, innerWidth / innerHeight, 0.1, 6000);
+const quality = createQuality({ renderer, target: 60, setPixelRatio: false });
+
+// ---------------------------------------------------------------------------------------------------- 1. the temple at dusk
+const sky = createSky({ renderer, scene, time: 19.3, clouds: 0.35, fogDensity: 0.002, shadowSize: 30 });
+const pmrem = new THREE.PMREMGenerator(renderer), studio = pmrem.fromScene(new RoomEnvironment(), 0.03).texture; // crisp glints for the cut gems
+const kit = createKit({ renderer, scene, sky });
+const mats = kit.materials;
+const marble = mats.get('marble', { mapping: 'world', color: 0x2a2433, color2: 0x8a7e96, scale: 0.6 });
+const marbleLight = mats.get('marble', { mapping: 'world', color: 0xb4aa9c, color2: 0x6e6252, scale: 0.8 });
+const gold = new THREE.MeshStandardMaterial({ color: 0xffc35a, metalness: 1, roughness: 0.28, envMap: studio, envMapIntensity: 0.55 });
+const floorMat = mats.get('marble', { mapping: 'world', color: 0x1c1820, color2: 0x4a4050, scale: 1.4 }); // dark polished temple floor: the lanterns glint in it
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(120, 120).rotateX(-Math.PI / 2), floorMat); floor.position.y = -7.2; floor.receiveShadow = true; scene.add(floor);
+const colGeo = kit.lathe([[0, 0], [1.1, 0], [1.1, 0.5], [0.9, 0.7], [0.82, 1], [0.75, 11], [0.95, 11.3], [1.15, 11.6], [1.15, 12], [0, 12]], { segments: 28 });
+for (let i = 0; i < 10; i++) { const side = i < 5 ? -1 : 1, k = i % 5; const c = new THREE.Mesh(colGeo, marbleLight); c.position.set(side * (9 + k * 0.4), -7.2, -4 - k * 6); c.castShadow = c.receiveShadow = true; scene.add(c); }
+const lintel = new THREE.Mesh(kit.box(26, 1.6, 2.4), marbleLight); lintel.position.set(0, 5.6, -28); lintel.castShadow = true; scene.add(lintel);
+const steps = new THREE.Group(); for (let i = 0; i < 4; i++) { const s = new THREE.Mesh(kit.box(16 - i * 1.2, 0.5, 6 - i), marbleLight); s.position.set(0, -7 + i * 0.5, -1 - i * 0.3); s.castShadow = s.receiveShadow = true; steps.add(s); } scene.add(steps);
+const effects = [];
+function lantern(x, y, z, big = 1) {
+  const bowl = new THREE.Mesh(kit.lathe([[0, 0], [0.12, 0], [0.1, 1.6], [0.5, 1.75], [0.45, 2.0], [0, 1.95]], { segments: 20 }), gold); bowl.position.set(x, y, z); bowl.scale.setScalar(big); bowl.castShadow = true; scene.add(bowl);
+  effects.push(createParticles({ scene, preset: 'fire', position: [x, y + 2.05 * big, z], scale: 0.45 * big }));
+  const l = new THREE.PointLight(0xff9a48, 12 * big, 18, 2); l.position.set(x, y + 2.6 * big, z); scene.add(l);
+}
+lantern(-7.2, -7.2, 1.5, 2.2); lantern(7.2, -7.2, 1.5, 2.2); lantern(-10, -7.2, -14, 2.4); lantern(10, -7.2, -14, 2.4); lantern(-12, -7.2, -26, 2.6); lantern(12, -7.2, -26, 2.6);
+effects.push(createParticles({ scene, preset: 'embers', position: [0, -5, -6], scale: 2.2, rate: 0.5 }));
+const key = new THREE.SpotLight(0xfff0dc, 140, 40, 0.5, 0.6, 1.6); key.position.set(3, 9, 14); key.target.position.set(0, 0, 0); key.castShadow = true; key.shadow.mapSize.set(1024, 1024); scene.add(key, key.target);
+const rim = new THREE.PointLight(0x8a70ff, 16, 30, 2); rim.position.set(0, 6, -6); scene.add(rim);
+
+// ---------------------------------------------------------------------------------------------------- 2. the board
+const N = 8, S = 1.12, HALFB = (N - 1) / 2 * S;
+const cellPos = (c, r) => [(c - (N - 1) / 2) * S, (r - (N - 1) / 2) * S];
+const board = new THREE.Group(); board.rotation.x = -0.12; scene.add(board);
+const slab = new THREE.Mesh(kit.roundedBox(N * S + 1.1, N * S + 1.1, 0.7, 0.18), marble); slab.position.z = -0.45; slab.castShadow = slab.receiveShadow = true; board.add(slab);
+const frame = new THREE.Mesh(kit.roundedBox(N * S + 1.45, N * S + 1.45, 0.5, 0.22), gold); frame.position.z = -0.62; board.add(frame);
+const tileGeo = kit.roundedBox(S * 0.94, S * 0.94, 0.12, 0.05), tileA = mats.get('marble', { color: 0x1c1826, color2: 0x4a4258, scale: 0.4 }), tileB = mats.get('marble', { color: 0x262033, color2: 0x5a5068, scale: 0.4 });
+const tiles = [];
+for (let c = 0; c < N; c++) for (let r = 0; r < N; r++) { const [x, y] = cellPos(c, r); const t = new THREE.Mesh(tileGeo, (c + r) % 2 ? tileA : tileB); t.position.set(x, y, -0.08); t.receiveShadow = true; board.add(t); tiles.push(t); }
+const pedestal = new THREE.Mesh(kit.lathe([[0, 0], [3.2, 0], [3.2, 0.5], [2.4, 0.9], [1.6, 1.2], [1.4, 6.0], [2.2, 6.4], [2.2, 6.8], [0, 6.8]], { segments: 36 }), marbleLight); pedestal.position.set(0, -12.4, -1.2); pedestal.castShadow = pedestal.receiveShadow = true; scene.add(pedestal);
+const iceGeo = kit.roundedBox(S * 0.98, S * 0.98, 0.5, 0.08), iceMat = new THREE.MeshPhysicalMaterial({ color: 0xa8d8f8, roughness: 0.18, transparent: true, opacity: 0.4, clearcoat: 0.6, emissive: 0x1a5a8a, emissiveIntensity: 0.35, envMap: studio, envMapIntensity: 0.2, depthWrite: false }); // a low env: the bright studio map on the flat front made frost an opaque white block
+const cursorMesh = new THREE.Mesh(new THREE.RingGeometry(0.5, 0.56, 4, 1, Math.PI / 4).scale(1.1, 1.1, 1), new THREE.MeshBasicMaterial({ color: new THREE.Color(2, 1.8, 1.2), transparent: true })); cursorMesh.position.z = 0.02; board.add(cursorMesh);
+
+// ---------------------------------------------------------------------------------------------------- 3. gems: six cuts, each its own colour
+const lathe = (pts, seg, rot = 0) => { const g = kit.lathe(pts, { segments: seg }); g.rotateX(Math.PI / 2); g.rotateZ(rot); g.computeVertexNormals(); return g.toNonIndexed(); };
+const GEMS = [
+  { name: 'Ruby', css: '#ff3048', color: 0xff1a38, emissive: 0x500010, geo: lathe([[0, -0.44], [0.44, -0.06], [0.47, 0.04], [0.32, 0.22], [0, 0.24]], 8, Math.PI / 8) },
+  { name: 'Sapphire', css: '#3a7bff', color: 0x1e5cff, emissive: 0x081a50, geo: new THREE.IcosahedronGeometry(0.44, 0) },
+  { name: 'Emerald', css: '#2fe07a', color: 0x10c060, emissive: 0x003a18, geo: (() => { const g = new THREE.CylinderGeometry(0.34, 0.42, 0.42, 8, 1).rotateX(Math.PI / 2).rotateZ(Math.PI / 8); g.scale(1, 1.18, 1); return g.toNonIndexed(); })() },
+  { name: 'Topaz', css: '#ffb21e', color: 0xffa000, emissive: 0x4a2400, geo: lathe([[0, -0.46], [0.26, -0.3], [0.4, 0.02], [0.3, 0.3], [0, 0.42]], 10).rotateX(-Math.PI / 2).rotateX(0) },
+  { name: 'Amethyst', css: '#b24aff', color: 0x9a30ff, emissive: 0x2a0850, geo: lathe([[0, -0.48], [0.33, -0.28], [0.33, 0.22], [0, 0.48]], 6).rotateX(-Math.PI / 2) },
+  { name: 'Diamond', css: '#d8f6ff', color: 0xe8fbff, emissive: 0x1a3a4a, geo: new THREE.DodecahedronGeometry(0.42, 0) },
+];
+// gems that drop in from above appear out of the board's top edge: one clipping plane in the board's frame, moved with it every frame
+renderer.localClippingEnabled = true; const clipTop = new THREE.Plane();
+const gemMat = GEMS.map((g) => new THREE.MeshPhysicalMaterial({ color: g.color, emissive: g.emissive, emissiveIntensity: 0.5, metalness: 0, roughness: 0.06, clearcoat: 1, clearcoatRoughness: 0.03,
+  ior: 2.2, specularIntensity: 1, iridescence: 0.25, envMap: studio, envMapIntensity: 0.8, flatShading: true, clippingPlanes: [clipTop] }));
+const stripeGeo = new THREE.TorusGeometry(0.44, 0.045, 6, 32), auraGeo = new THREE.SphereGeometry(0.62, 24, 16), prismGeo = new THREE.OctahedronGeometry(0.46, 1);
+const stripeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 2.8, 2.2), clippingPlanes: [clipTop] }), auraMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.2, 0.4), transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending, clippingPlanes: [clipTop] });
+const prismMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 0.2, roughness: 0.02, iridescence: 1, iridescenceIOR: 1.8, emissive: 0x6050a0, emissiveIntensity: 1.2, envMap: studio, envMapIntensity: 1.4, flatShading: true, clippingPlanes: [clipTop] });
+function makeGemMesh(kind, special) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(special === 'prism' ? prismGeo : GEMS[kind].geo, special === 'prism' ? prismMat : gemMat[kind]); body.castShadow = true; g.add(body);
+  if (special === 'row' || special === 'col') for (const k of [-1, 1]) { const s = new THREE.Mesh(stripeGeo, stripeMat); s.rotation.set(special === 'row' ? 0 : Math.PI / 2, special === 'row' ? Math.PI / 2 : 0, 0); s.position[special === 'row' ? 'x' : 'y'] = k * 0.16; s.scale.setScalar(0.85); g.add(s); }
+  if (special === 'bomb') g.add(new THREE.Mesh(auraGeo, auraMat));
+  return g;
+}
+
+// ---------------------------------------------------------------------------------------------------- 4. levels
+const LEVELS = [
+  { moves: 20, goal: { score: 2500 }, stars: [2500, 4500, 7000], kinds: 5, text: 'Score 2,500 points' },
+  { moves: 22, goal: { collect: { 0: 18, 1: 18 } }, stars: [3000, 5500, 8000], kinds: 6, text: 'Collect rubies and sapphires' },
+  { moves: 22, goal: { ice: true }, ice: ['........', '........', '..####..', '.#....#.', '.#....#.', '..####..', '........', '........'], stars: [2500, 5000, 8000], kinds: 5, text: 'Break all the frost' },
+  { moves: 18, goal: { score: 6000 }, stars: [6000, 8500, 11000], kinds: 6, text: 'Score 6,000 points' },
+  { moves: 25, goal: { collect: { 2: 25 }, ice: true }, ice: ['#......#', '.#....#.', '........', '...##...', '...##...', '........', '.#....#.', '#......#'], stars: [4000, 7000, 10000], kinds: 6, text: 'Emeralds and frost' },
+  { moves: 28, goal: { ice: true }, ice: ['########', '#......#', '#.####.#', '#.#..#.#', '#.#..#.#', '#.####.#', '#......#', '########'], stars: [6000, 9500, 13000], kinds: 6, text: 'The frozen vault' },
+];
+const save = createSave('lens-gemfall', { defaults: { unlocked: 1, stars: {} } });
+
+// ---------------------------------------------------------------------------------------------------- 5. state and the board rules
+let grid, ice, level, L, score, moves, collected, state, cascade, selected, cursor = { c: 3, r: 3 }, idleT = 0, hintMove = null, over = false, won = false, busyT = 0;
+const live = [], _clipN = new THREE.Vector3(); // every gem object on the board or falling
+const inB = (c, r) => c >= 0 && r >= 0 && c < N && r < N;
+function newGem(c, r, kind, special = null, fromY) {
+  const [x, y] = cellPos(c, r);
+  const g = { kind, special, c, r, x, y: fromY ?? y, vy: 0, mesh: makeGemMesh(kind, special), spin: rng.next() * 6, pop: 0, sel: 0, sq: 0, sqv: 0, hint: 0, born: 0 };
+  g.mesh.position.set(x, g.y, 0.28); board.add(g.mesh); live.push(g); return g;
+}
+function removeGem(g) { g.mesh.removeFromParent(); live.splice(live.indexOf(g), 1); }
+function startLevel(n) {
+  for (const g of [...live]) removeGem(g);
+  ice?.flat().forEach((m) => m?.removeFromParent());
+  level = Math.max(1, Math.min(LEVELS.length, n)); L = LEVELS[level - 1]; rng = createRng(seed + level * 101);
+  score = 0; moves = L.moves; collected = {}; state = 'idle'; cascade = 0; selected = null; over = false; won = false; hintMove = null; idleT = 0;
+  grid = Array.from({ length: N }, () => Array(N).fill(null));
+  ice = Array.from({ length: N }, () => Array(N).fill(null));
+  if (L.ice) for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if (L.ice[N - 1 - r][c] === '#') { const [x, y] = cellPos(c, r); const m = new THREE.Mesh(iceGeo, iceMat); m.position.set(x, y, 0.2); board.add(m); ice[c][r] = m; }
+  // fill with no ready-made matches and at least one move
+  do { for (const g of [...live]) removeGem(g);
+    for (let c = 0; c < N; c++) for (let r = 0; r < N; r++) { let k; do k = rng.int(0, L.kinds - 1); while ((c > 1 && grid[c - 1][r]?.kind === k && grid[c - 2][r]?.kind === k) || (r > 1 && grid[c][r - 1]?.kind === k && grid[c][r - 2]?.kind === k)); grid[c][r] = newGem(c, r, k, null, cellPos(c, r)[1] + 9 + r * 0.6 + c * 0.15); }
+  } while (!findMove());
+  state = 'fall'; endEl.style.display = 'none'; refreshHud(true);
+}
+// runs of 3+ in rows and columns -> cells to clear, and the special gem each run leaves behind
+function findMatches(prefer = []) {
+  const runs = [];
+  for (let r = 0; r < N; r++) for (let c = 0; c < N;) { const k = grid[c][r]?.kind; let e = c + 1; if (k != null && grid[c][r].special !== 'prism') while (e < N && grid[e][r]?.kind === k && grid[e][r].special !== 'prism') e++; if (k != null && e - c >= 3) runs.push({ dir: 'h', cells: Array.from({ length: e - c }, (_, i) => [c + i, r]), kind: k }); c = e; }
+  for (let c = 0; c < N; c++) for (let r = 0; r < N;) { const k = grid[c][r]?.kind; let e = r + 1; if (k != null && grid[c][r].special !== 'prism') while (e < N && grid[c][e]?.kind === k && grid[c][e].special !== 'prism') e++; if (k != null && e - r >= 3) runs.push({ dir: 'v', cells: Array.from({ length: e - r }, (_, i) => [c, r + i]), kind: k }); r = e; }
+  const clear = new Set(), make = [], key = (c, r) => c * N + r;
+  for (const run of runs) run.cells.forEach(([c, r]) => clear.add(key(c, r)));
+  const used = new Set();
+  for (const a of runs) { // L and T shapes: a row and a column of one colour that cross -> bomb
+    for (const b of runs) if (a.dir === 'h' && b.dir === 'v' && a.kind === b.kind) { const x = a.cells.find(([c, r]) => b.cells.some(([c2, r2]) => c === c2 && r === r2)); if (x && !used.has(a) && !used.has(b)) { used.add(a); used.add(b); make.push({ c: x[0], r: x[1], kind: a.kind, special: a.cells.length >= 5 || b.cells.length >= 5 ? 'prism' : 'bomb' }); } }
+  }
+  for (const run of runs) if (!used.has(run) && run.cells.length >= 4) {
+    const at = run.cells.find(([c, r]) => prefer.some(([pc, pr]) => pc === c && pr === r)) || run.cells[Math.floor(run.cells.length / 2)];
+    make.push({ c: at[0], r: at[1], kind: run.kind, special: run.cells.length >= 5 ? 'prism' : run.dir === 'h' ? 'row' : 'col' });
+  }
+  return { clear, make, runs };
+}
+function findMove() { // any swap that makes a match (or moves a prism)
+  for (let c = 0; c < N; c++) for (let r = 0; r < N; r++) for (const [dc, dr] of [[1, 0], [0, 1]]) { const c2 = c + dc, r2 = r + dr; if (!inB(c2, r2)) continue;
+    if (grid[c][r]?.special === 'prism' || grid[c2][r2]?.special === 'prism') return [c, r, c2, r2];
+    swapCells(c, r, c2, r2); const ok = findMatches().clear.size > 0; swapCells(c, r, c2, r2); if (ok) return [c, r, c2, r2]; }
+  return null;
+}
+function swapCells(c, r, c2, r2) { const a = grid[c][r], b = grid[c2][r2]; grid[c][r] = b; grid[c2][r2] = a; if (a) { a.c = c2; a.r = r2; } if (b) { b.c = c; b.r = r; } }
+let swapping = null; // { a, b, t, back }
+function trySwap(c, r, c2, r2) {
+  if (state !== 'idle' || over || !inB(c2, r2) || Math.abs(c - c2) + Math.abs(r - r2) !== 1) return false;
+  const a = grid[c][r], b = grid[c2][r2]; if (!a || !b) return false;
+  swapCells(c, r, c2, r2); swapping = { a, b, t: 0, back: false, cells: [[c, r], [c2, r2]] }; state = 'swap'; selected = null; hintMove = null; idleT = 0;
+  sfx.play('swoosh', { volume: 0.3, pitch: 1.3 }); return true;
+}
+// clear a set of cells: specials inside it fire and add their own cells (row, column, 3x3, a whole colour)
+function clearSet(clear, make, extra = 0) {
+  const key = (c, r) => c * N + r, queue = [...clear]; const done = new Set();
+  while (queue.length) {
+    const k = queue.pop(); if (done.has(k)) continue; done.add(k); const c = Math.floor(k / N), r = k % N, g = grid[c][r]; if (!g) continue;
+    if (g.special === 'row' || g.special === 'col') { for (let i = 0; i < N; i++) queue.push(g.special === 'row' ? key(i, r) : key(c, i)); beam(c, r, g.special); }
+    if (g.special === 'bomb') { for (let dc = -1; dc <= 1; dc++) for (let dr = -1; dr <= 1; dr++) if (inB(c + dc, r + dr)) queue.push(key(c + dc, r + dr)); blast(c, r); }
+    if (g.special === 'prism' && g.target != null) { for (let cc = 0; cc < N; cc++) for (let rr = 0; rr < N; rr++) if (grid[cc][rr]?.kind === g.target) queue.push(key(cc, rr)); prismFx(c, r); }
+  }
+  const madeAt = new Set(make.map((m) => key(m.c, m.r)));
+  let n = 0;
+  for (const k of done) {
+    const c = Math.floor(k / N), r = k % N, g = grid[c][r]; if (!g) continue;
+    if (ice[c][r]) { const [x, y] = cellPos(c, r); ice[c][r].removeFromParent(); ice[c][r] = null; burstAt('ice', x, y, 22); sfx.play('glass-break', { volume: 0.25 }); }
+    collected[g.kind] = (collected[g.kind] || 0) + 1; n++;
+    if (madeAt.has(k)) { const m = make.find((mm) => key(mm.c, mm.r) === k); removeGem(g); grid[c][r] = newGem(c, r, m.kind, m.special); grid[c][r].born = 1; sfx.play('magic-cast', { volume: 0.35 }); continue; }
+    grid[c][r] = null; g.pop = 0.0001; g.dying = true; const [x, y] = cellPos(c, r); burstAt(g.kind, x, y, 10);
+  }
+  const pts = Math.round((n * 60 + extra) * (1 + cascade * 0.5)); score += pts;
+  if (pts) { const cx = [...done].reduce((s, k) => s + Math.floor(k / N), 0) / done.size, cr = [...done].reduce((s, k) => s + k % N, 0) / done.size, [x, y] = cellPos(cx, cr); _w.set(x, y, 0.8); board.localToWorld(_w); juice.numbers.spawn(`+${pts}`, { x: _w.x, y: _w.y, z: _w.z }, { size: 22 + Math.min(18, cascade * 5), color: cascade > 1 ? '#ffe36a' : '#ffffff', crit: cascade > 2 }); }
+  sfx.play('gem', { volume: 0.45, pitch: 1 + cascade * 0.12 });
+  if (cascade >= 1) comboText(['', 'Sweet!', 'Brilliant!', 'Dazzling!', 'Radiant!', 'Legendary!'][Math.min(5, cascade)]);
+  return n;
+}
+function gravity() {
+  for (let c = 0; c < N; c++) {
+    let w = 0;
+    for (let r = 0; r < N; r++) if (grid[c][r]) { if (w !== r) { grid[c][w] = grid[c][r]; grid[c][r] = null; grid[c][w].r = w; } w++; }
+    for (let r = w, k = 0; r < N; r++, k++) grid[c][r] = newGem(c, r, rng.int(0, L.kinds - 1), null, HALFB + S * (1.5 + k));
+  }
+}
+function settled() { return live.every((g) => !g.dying && Math.abs(g.y - cellPos(g.c, g.r)[1]) < 1e-3 && Math.abs(g.vy) < 1e-3); }
+function goalsMet() { const g = L.goal; if (g.score && score < g.score) return false; if (g.collect) for (const [k, v] of Object.entries(g.collect)) if ((collected[k] || 0) < v) return false; if (g.ice && ice.flat().some(Boolean)) return false; return true; }
+const starsFor = () => L.stars.filter((s) => score >= s).length;
+
+function stepBoard(dt) {
+  if (state === 'swap') {
+    const s = swapping; s.t += dt / 0.17;
+    if (s.t >= 1) {
+      s.t = 1;
+      if (s.back) { state = 'idle'; swapping = null; }
+      else {
+        const pa = s.a.special === 'prism', pb = s.b.special === 'prism';
+        if (pa || pb) { const p = pa ? s.a : s.b, o = pa ? s.b : s.a; p.target = o.special === 'prism' ? rng.int(0, L.kinds - 1) : o.kind; moves--; cascade = 0; clearSet(new Set([p.c * N + p.r]), [], 200); swapping = null; state = 'clear'; busyT = 0.25; }
+        else { const m = findMatches(s.cells);
+          if (m.clear.size) { moves--; cascade = 0; clearSet(m.clear, m.make); swapping = null; state = 'clear'; busyT = 0.22; }
+          else { swapCells(s.a.c, s.a.r, s.b.c, s.b.r); s.back = true; s.t = 0; sfx.play('ui-error', { volume: 0.25 }); juice.shake.add(0.08); } }
+      }
+    }
+  } else if (state === 'clear') { busyT -= dt; if (busyT <= 0) { gravity(); state = 'fall'; } }
+  else if (state === 'fall') {
+    if (settled()) { const m = findMatches(); if (m.clear.size) { cascade++; clearSet(m.clear, m.make); state = 'clear'; busyT = 0.22; } else { cascade = 0; state = 'idle'; afterTurn(); } }
+  }
+}
+function afterTurn() {
+  refreshHud();
+  if (goalsMet() && !over) { // spare moves become bonus points, then the stars
+    score += moves * 150; finish(true); return; }
+  if (moves <= 0) { finish(false); return; }
+  if (!findMove()) { comboText('Shuffle!'); for (let c = 0; c < N; c++) for (let r = 0; r < N; r++) { const k = rng.int(0, L.kinds - 1); grid[c][r].kind = k; if (!grid[c][r].special) { const m = makeGemMesh(k); grid[c][r].mesh.removeFromParent(); grid[c][r].mesh = m; board.add(m); } } state = 'fall'; }
+}
+
+// ---------------------------------------------------------------------------------------------------- 6. feedback: particles, sound, combo text
+const juice = createJuice({ camera, numbers: 'dom' });
+const sfx = createSfx();
+const sparks = GEMS.map((g) => createParticles({ scene, preset: 'magic', emitting: false, scale: 0.42, color: new THREE.Color(g.color).toArray().map((v) => v * 1.6 + 0.2) }));
+sparks.ice = createParticles({ scene, preset: 'magic', emitting: false, scale: 0.5, color: [0.7, 1.4, 2.0] });
+sparks.boom = createParticles({ scene, preset: 'explosion', emitting: false, scale: 0.5 });
+sparks.spark = createParticles({ scene, preset: 'sparks', emitting: false, scale: 0.4, color: [1.6, 1.4, 1.0] });
+const _w = new THREE.Vector3();
+function burstAt(kind, x, y, n) { _w.set(x, y, 0.5); board.localToWorld(_w); sparks[kind].moveTo(_w); sparks[kind].burst(n); }
+const beams = [];
+function beam(c, r, dir) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(dir === 'row' ? N * S + 1 : 0.5, dir === 'row' ? 0.5 : N * S + 1), new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 2.6, 1.6), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+  const [x, y] = cellPos(c, r); m.position.set(dir === 'row' ? 0 : x, dir === 'row' ? y : 0, 0.7); board.add(m); beams.push({ m, t: 0 });
+  for (let i = 0; i < N; i++) { const [bx, by] = dir === 'row' ? cellPos(i, r) : cellPos(c, i); burstAt('spark', bx, by, 4); }
+  sfx.play('zap', { volume: 0.4 }); juice.shake.add(0.15);
+}
+function blast(c, r) { const [x, y] = cellPos(c, r); burstAt('boom', x, y); sfx.play('explosion-small', { volume: 0.5 }); juice.shake.add(0.3); juice.screen.flash('#ffd08a', 0.12, 0.25); }
+function prismFx(c, r) { const [x, y] = cellPos(c, r); for (const k of [0, 1, 2, 3, 4, 5]) burstAt(k, x, y, 8); sfx.play('powerup', { volume: 0.5 }); juice.screen.flash('#ffffff', 0.2, 0.35); juice.shake.add(0.25); }
+const comboEl = document.createElement('div'); comboEl.className = 'pz-combo'; document.body.appendChild(comboEl);
+function comboText(t) { if (!t) return; comboEl.textContent = t; comboEl.classList.remove('on'); void comboEl.offsetWidth; comboEl.classList.add('on'); clearTimeout(comboText.h); comboText.h = setTimeout(() => comboEl.classList.remove('on'), 900); }
+
+// ---------------------------------------------------------------------------------------------------- 7. UI
+const levelPick = document.createElement('div'); levelPick.className = 'pz-levels';
+const ui = createGameUI({ theme: 'fantasy', title: 'GEMFALL', subtitle: 'Line up the temple’s cut gems. Four make a line gem, an L a bomb, five a prism that takes a whole colour.',
+  camera, sfx, quality, start: q.has('play') || q.has('level') || SIM ? 'play' : 'title', extra: levelPick, playLabel: 'Play', hintTime: 14,
+  controls: [{ action: 'swap', label: 'Swap (drag a gem)', keys: 'Mouse0', touch: 'drag' }, { action: 'hint', label: 'Hint', keys: 'H' }, { action: 'restart', label: 'Restart level', keys: 'R' }] });
+function drawLevelPick() {
+  const st = save.get('stars') || {}, un = save.get('unlocked') || 1;
+  levelPick.innerHTML = LEVELS.map((_, i) => `<button data-l="${i + 1}" ${i + 1 > un ? 'disabled' : ''} class="${i + 1 === level ? 'cur' : ''}">${i + 1}<small>${'★'.repeat(st[i + 1] || 0)}${'·'.repeat(3 - (st[i + 1] || 0))}</small></button>`).join('');
+  levelPick.querySelectorAll('button').forEach((b) => (b.onclick = () => { startLevel(+b.dataset.l); ui.play(); }));
+}
+const el = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.firstElementChild; };
+const goalEl = ui.hud.add('top-left', el(`<div class="pz-panel lgu-card"><small id="lvl"></small><div class="pz-goals"></div></div>`));
+const movesEl = ui.hud.add('top-center', el(`<div class="pz-moves lgu-card"><small>Moves</small><b></b></div>`));
+const scoreEl = ui.hud.add('top-right', el(`<div class="pz-panel pz-score lgu-card"><small>Score</small><b></b><div class="pz-bar"><i></i><span>★</span><span>★</span><span>★</span></div></div>`));
+const endEl = el(`<div class="pz-end"><div class="lgu-panel"><h1 class="lgu-h1" style="font-size:52px"></h1><div class="pz-stars"><span>★</span><span>★</span><span>★</span></div><p class="lgu-sub" style="margin:8px auto 16px"></p><button class="lgu-btn pri"></button><button class="lgu-btn">Retry</button><button class="lgu-btn">Levels</button></div></div>`);
+ui.root.appendChild(endEl);
+const [bNext, bRetry, bLevels] = endEl.querySelectorAll('button');
+bNext.onclick = () => { startLevel(won ? (level < LEVELS.length ? level + 1 : 1) : level); ui.sound('confirm'); };   // after the last level: Play again from level 1
+bRetry.onclick = () => { startLevel(level); ui.sound('confirm'); };
+bLevels.onclick = () => { endEl.style.display = 'none'; drawLevelPick(); ui.quit(); };
+let shownScore = 0, hudKey = '';
+function refreshHud(force) {
+  const k = [level, score, moves, JSON.stringify(collected), ice.flat().filter(Boolean).length].join('|'); if (k === hudKey && !force) return; hudKey = k;
+  const g = L.goal, rows = [];
+  if (g.score) rows.push(`<div class="${score >= g.score ? 'done' : ''}">★ ${Math.min(score, g.score).toLocaleString()} / ${g.score.toLocaleString()}</div>`);
+  if (g.collect) for (const [k, v] of Object.entries(g.collect)) rows.push(`<div class="${(collected[k] || 0) >= v ? 'done' : ''}"><i style="background:${GEMS[k].css}"></i>${Math.min(v, collected[k] || 0)} / ${v}</div>`);
+  if (g.ice) { const left = ice.flat().filter(Boolean).length; rows.push(`<div class="${left ? '' : 'done'}"><i style="background:#bfe8ff"></i>${left ? `${left} frost left` : 'All frost broken'}</div>`); }
+  goalEl.querySelector('#lvl').textContent = `Level ${level} · ${L.text}`; goalEl.querySelector('.pz-goals').innerHTML = rows.join('');
+  movesEl.querySelector('b').textContent = moves; movesEl.querySelector('b').style.color = moves <= 5 ? 'var(--u-bad)' : '';
+}
+function finish(win) {
+  over = true; won = win; const stars = win ? Math.max(1, starsFor()) : 0;
+  if (win) { const st = save.get('stars') || {}; st[level] = Math.max(st[level] || 0, stars); save.set('stars', st); save.set('unlocked', Math.max(save.get('unlocked') || 1, level + 1)); }
+  endEl.querySelector('h1').textContent = win ? (level === LEVELS.length ? 'Temple restored!' : 'Level complete!') : 'Out of moves';
+  endEl.querySelector('p').textContent = win ? `Score ${score.toLocaleString()}${moves ? ` · ${moves} spare move${moves > 1 ? 's' : ''} turned into bonus points` : ''}.` : `Score ${score.toLocaleString()}. So close: try a different opening.`;
+  bNext.textContent = win ? (level < LEVELS.length ? 'Next level' : 'Play again') : 'Try again'; bRetry.style.display = win ? '' : 'none';   // on a loss the primary button is the retry
+  const ss = endEl.querySelectorAll('.pz-stars span'); ss.forEach((s) => s.className = '');
+  setTimeout(() => { endEl.style.display = 'grid'; ss.forEach((s, i) => setTimeout(() => { s.classList.add('show'); if (i < stars) { s.classList.add('on'); sfx.play('coin', { volume: 0.5, pitch: 1 + i * 0.15 }); } }, 350 + i * 380)); sfx.play(win ? 'powerup' : 'ui-back', { volume: 0.5 }); }, SIM ? 0 : 700);
+}
+
+// ---------------------------------------------------------------------------------------------------- 8. input: drag or click to swap, arrows + Space for keys
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), plane = new THREE.Plane(), hit = new THREE.Vector3();
+function cellAt(sx, sy) {
+  ndc.set(sx / innerWidth * 2 - 1, -sy / innerHeight * 2 + 1); ray.setFromCamera(ndc, camera);
+  board.updateMatrixWorld(); plane.setFromNormalAndCoplanarPoint(_w.set(0, 0, 1).transformDirection(board.matrixWorld), board.localToWorld(new THREE.Vector3(0, 0, 0.28)));
+  if (!ray.ray.intersectPlane(plane, hit)) return null; board.worldToLocal(hit);
+  const c = Math.round(hit.x / S + (N - 1) / 2), r = Math.round(hit.y / S + (N - 1) / 2); return inB(c, r) ? { c, r, x: hit.x, y: hit.y } : null;
+}
+let press = null;
+const dom = renderer.domElement;
+dom.addEventListener('pointerdown', (e) => {
+  if (!ui.playing || state !== 'idle' || over) return; const p = cellAt(e.clientX, e.clientY); if (!p) { selected = null; return; }
+  if (selected && Math.abs(selected.c - p.c) + Math.abs(selected.r - p.r) === 1) { trySwap(selected.c, selected.r, p.c, p.r); return; }
+  selected = { c: p.c, r: p.r }; cursor = { c: p.c, r: p.r }; press = { ...p }; sfx.play('ui-hover', { volume: 0.25 });
+});
+dom.addEventListener('pointermove', (e) => {
+  if (!press || state !== 'idle') return; const p = cellAt(e.clientX, e.clientY); if (!p) return;
+  const dx = p.x - press.x, dy = p.y - press.y;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) > S * 0.45) { const [dc, dr] = Math.abs(dx) > Math.abs(dy) ? [Math.sign(dx), 0] : [0, Math.sign(dy)]; trySwap(press.c, press.r, press.c + dc, press.r + dr); press = null; }
+});
+addEventListener('pointerup', () => (press = null));
+addEventListener('keydown', (e) => {
+  if (!ui.playing) return;
+  const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.code];
+  if (d) { e.preventDefault(); if (selected) { trySwap(selected.c, selected.r, selected.c + d[0], selected.r + d[1]); } else { cursor.c = Math.max(0, Math.min(N - 1, cursor.c + d[0])); cursor.r = Math.max(0, Math.min(N - 1, cursor.r + d[1])); } }
+  if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); selected = selected ? null : { ...cursor }; }
+  if (e.code === 'KeyH') { hintMove = findMove(); idleT = 0; }
+  if (e.code === 'KeyR') startLevel(level);
+});
+
+// ---------------------------------------------------------------------------------------------------- 9. start, autopilot (?t=N moves), the frame
+const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic', autoExposure: false, focus: 15.2, dof: { focus: 15.2, range: 2.2, maxblur: 0.009, near: 0 }, godRays: 0, bloom: { strength: 0.4, radius: 0.45, threshold: 1.4 }, vignette: 0.4 });   // fixed exposure: auto exposure lifted the dark temple until the lit gems washed out to pastel
+let camD = 15.2, camT = 0;   // camT eases to 1 on a wide title screen: the view steps back and aims left so the board sits right of the menu
+const placeCamera = () => { const x = -4.4 * camT; camera.position.set(x, 1.1, camD + 3 * camT); camera.lookAt(x, -0.25, 0); };
+function frameCamera() { const a = innerWidth / innerHeight; camD = a < 1.1 ? 15.2 / Math.min(1, a / 1.05) : 15.2; placeCamera(); camera.aspect = a; camera.updateProjectionMatrix(); }
+frameCamera(); addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); frameCamera(); });
+startLevel(+q.get('level') || 1); drawLevelPick();
+function simulate(dt) { stepBoard(dt); animateGems(dt); }
+function autoMove() { const m = findMove(); if (m) trySwap(...m); }
+if (SIM) { for (let i = 0; i < SIM && !over; i++) { let guard = 0; while (state !== 'idle' && guard++ < 2000) simulate(1 / 60); if (over) break; autoMove(); } let guard = 0; while (state !== 'idle' && guard++ < 2000) simulate(1 / 60); simulate(1 / 60); }
+
+const hook = exposeGame({ seed, debug: { renderer, scene, camera, sky, post }, step: (n, dt) => simulate(dt),
+  state: () => ({ scene: over ? (won ? 'complete' : 'failed') : ui.state, level, score, moves, stars: starsFor(), cascade, busy: state !== 'idle', collected, frost: ice.flat().filter(Boolean).length, over, won,
+    board: Array.from({ length: N }, (_, r) => Array.from({ length: N }, (_, c) => { const g = grid[c][N - 1 - r]; return g ? (g.special ? 'RCBP'['row col bomb prism'.split(' ').indexOf(g.special)] : String(g.kind)) : '.'; }).join('')) }),
+  actions: { restart: () => startLevel(level), level: (n) => startLevel(n), swap: (c, r, c2, r2) => trySwap(c, r, c2, r2), hint: () => findMove(), autoMove, start: () => ui.play() } });
+
+function animateGems(dt) {
+  for (const g of [...live]) {
+    if (g.dying) { g.pop += dt / 0.22; g.mesh.scale.setScalar(g.pop < 0.35 ? 1 + g.pop * 1.2 : Math.max(0, 1.42 * (1 - (g.pop - 0.35) / 0.65))); g.mesh.rotation.z += dt * 12; if (g.pop >= 1) removeGem(g); continue; }
+    const [tx, ty] = cellPos(g.c, g.r);
+    if (swapping && (g === swapping.a || g === swapping.b)) { const o = g === swapping.a ? swapping.b : swapping.a, k = swapping.t * swapping.t * (3 - 2 * swapping.t); const [ox, oy] = cellPos(o.c, o.r); g.x = ox + (tx - ox) * k; g.y = oy + (ty - oy) * k; g.mesh.position.z = 0.28 + Math.sin(k * Math.PI) * (g === swapping.a ? 0.45 : -0.1); }
+    else { g.x = tx;
+      if (g.y > ty || g.vy !== 0) { g.vy -= 46 * dt; g.y += g.vy * dt; if (g.y <= ty) { g.y = ty; if (g.vy < -6) { g.sqv -= g.vy * 0.06; if (g.vy < -9 && Math.random() < 0.15) sfx.play('click', { volume: 0.08, pitch: 1.5 }); } g.vy = g.vy < -6 ? -g.vy * 0.18 : 0; if (g.vy < 0.8) g.vy = 0; } }
+      else g.y = ty; g.mesh.position.z = 0.28; }
+    g.sqv += (-g.sq * 320 - g.sqv * 16) * dt; g.sq += g.sqv * dt; // squash spring on landing
+    const isSel = selected && selected.c === g.c && selected.r === g.r && state === 'idle'; g.sel += ((isSel ? 1 : 0) - g.sel) * Math.min(1, dt * 12);
+    const isHint = hintMove && ((hintMove[0] === g.c && hintMove[1] === g.r) || (hintMove[2] === g.c && hintMove[3] === g.r));
+    g.spin += dt * (0.4 + g.sel * 5); g.born = Math.max(0, g.born - dt * 2.5);
+    const s = (1 + g.sel * 0.14 + g.born * 0.5) * (isHint ? 1 + Math.abs(Math.sin(performance.now() * 0.008)) * 0.12 : 1);
+    g.mesh.position.x = g.x; g.mesh.position.y = g.y + g.sel * 0.06;
+    g.mesh.scale.set(s * (1 + g.sq * 0.5), s * (1 - g.sq), s * (1 + g.sq * 0.5));
+    g.mesh.rotation.set(Math.sin(g.spin * 0.7) * 0.25, Math.sin(g.spin) * 0.45 + (g.special === 'prism' ? g.spin * 2 : 0), 0);
+  }
+}
+let last = performance.now(); window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  quality.update();
+  const now = performance.now(), dt = Math.min((now - last) / 1000, 0.05); last = now;
+  if (ui.playing && !hook.paused) { stepBoard(dt); if (state === 'idle' && !over) { idleT += dt; if (idleT > 7 && !hintMove) hintMove = findMove(); } }
+  const wantT = ui.state === 'title' && camera.aspect > 1.1 ? 1 : 0; if (Math.abs(wantT - camT) > 1e-3) { camT += (wantT - camT) * Math.min(1, dt * 3); placeCamera(); post.setFocus(camD + 3 * camT); }
+  animateGems(dt);
+  for (let i = beams.length - 1; i >= 0; i--) { const b = beams[i]; b.t += dt; b.m.material.opacity = 1 - b.t / 0.35; b.m.scale.set(b.m.geometry.parameters.width > 1 ? 1 : 1 + b.t * 3, b.m.geometry.parameters.width > 1 ? 1 + b.t * 3 : 1, 1); if (b.t > 0.35) { b.m.removeFromParent(); beams.splice(i, 1); } }
+  const [cx, cy] = cellPos(cursor.c, cursor.r); cursorMesh.position.x = cx; cursorMesh.position.y = cy; cursorMesh.visible = ui.playing && !over && ui.device !== 'touch'; cursorMesh.material.opacity = 0.5 + Math.sin(now * 0.006) * 0.3;
+  board.position.y = Math.sin(now * 0.0007) * 0.04; board.updateMatrixWorld(); clipTop.set(_clipN.set(0, -1, 0), HALFB + S * 0.62).applyMatrix4(board.matrixWorld);
+  for (const k in sparks) sparks[k].update(dt, camera); for (const f of effects) f.update(dt, camera);
+  sky.update(dt, camera); kit.update(dt);
+  juice.update();
+  post.render(dt);
+  // HUD: score counts up, the star bar fills
+  shownScore += (score - shownScore) * Math.min(1, dt * 8); if (Math.abs(score - shownScore) < 1) shownScore = score;
+  scoreEl.querySelector('b').textContent = Math.round(shownScore).toLocaleString();
+  const top = L.stars[2] * 1.05; scoreEl.querySelector('.pz-bar i').style.width = `${Math.min(100, shownScore / top * 100)}%`;
+  scoreEl.querySelectorAll('.pz-bar span').forEach((s, i) => { s.style.left = `${L.stars[i] / top * 100}%`; s.classList.toggle('on', shownScore >= L.stars[i]); });
+  if (state === 'idle') refreshHud();
+  window.__frames++;
+});
+</script>
+</body>
+</html>

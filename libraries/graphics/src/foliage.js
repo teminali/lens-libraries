@@ -18,15 +18,20 @@
  *
  * createFoliage options (heightAt is the only one you need): renderer (bakes the far pictures; without it far trees stay light meshes), scene, heightAt(x, z) (ground
  * height), slopeAt(x, z) (rise over run: 0 flat, 1 = 45 degrees; default from heightAt. NOT terrain.js slopeAt, whose 0.5 is 45 degrees: leave it out with lens terrain), biomeAt(x, z) (any name: 'beach', 'jungle', 'forest', 'meadow', 'rock',
- * 'snow'... the default rules read it when given), area (unbounded: plants grow wherever the camera goes, cell by cell; a number = square side centred on 0, or { minX, maxX, minZ, maxZ }), rules (defaultRules(opts)), seed (1),
- * density (1: multiplies every rule), variants (2: shapes of each tree and rock), viewDistance (650 m: trees fade out there), lodScale (1: multiplies the near/mid distances), cellSize (32 m),
+ * 'snow'... the default rules read it when given), area (unbounded: plants grow wherever the camera goes, cell by cell; a number = square side centred on 0, or { minX, maxX, minZ, maxZ }), exclude ([]: nothing grows in these: { x, z, radius }, { minX, maxX, minZ, maxZ }, a Box3, a building.js result; excludeMargin 1.5 m round boxes), rules (defaultRules(opts)), seed (1),
+ * density (1: multiplies every rule), variants (2: shapes of each tree and rock), viewDistance (360 m: trees fade out there), lodScale (1: multiplies the near/mid distances), cellSize (32 m),
  * waterLevel (0), beachHeight (2.6 m above water), highland (45 m: jungle turns to pine and oak above this), shadows (true), wind ({ x: 1, z: 0.35, strength: 1 }),
  * translucency (1: how much backlit leaves glow), buildBudgetMs (2.5: CPU per frame for planting new cells; walking never hitches, the nearest cells come
  * first and the first view is planted at once), nearFade (1.5 m: leaf cards closer than this to the camera dissolve, so a camera inside a bush is not a
  * wall of leaves; 0 = off). Quality: registers the knob 'foliage' (order 20, levels 1, 0.8, 0.65, 0.5) with settings.js createQuality: it scales the
  * density of the small plants (trunks and rocks stay: their colliders never change), the draw and LOD distances, and from the second step only the nearest
  * band casts shadows.
- * A rule: { species (a name below or a createSpecies() object), density (per 100 m2 where `where` is true), where (x, z, h, slope, biome) => bool,
+ * rules (the plantings: default defaultRules(o) (beach palms, jungle, forest, rocks); on a lens terrain with preset 'alpine' (scene.userData.lensTerrain) alpineRules({ treeline:
+ *   terrain snowLine + 40, ...o }): snow-dusted spruce and pine, boulders, rocks; shell.js with a course puts treeline above the course's highest ground), treeline (alpine: metres above
+ *   which no tree grows; alpineRules' own default 220), clearCenter (alpine: half-width in metres of a STRAIGHT clear band along x = 0; 0. With a course.js
+ *   course leave it out: the shell keeps the bending piste clear itself, course.exclude(3), and this band would only cut a treeless stripe), exclude (above).
+ *   Exported: defaultRules(opts), alpineRules({ waterLevel, treeline, clearCenter }), createSpecies, SPECIES.
+ * A rule: { species (a name below or a createSpecies() object), density (per 100 m2 where `where` is true), where (x, z, h, slope, biome) => bool (left out: wherever it can stand, plants off slopes steeper than 0.72 and rocks anywhere; it used to plant nothing),
  * scale ([min, max], species default), clump (0..1: patches instead of an even spread, 0.4), faceDownhill (palms lean toward the sea), tint ([r, g, b]) }.
  * Returned: { group, species (name -> species), update(dt, camera), setWind(x, z, strength), collidersNear(x, z, r) (a leaning trunk (palms, pandanus) also has
  * start and end ({ x, y, z }: its lower half as a capsule, which collide.js uses instead of the upright cylinder)), refresh(camera?) (camera: rebuild now,
@@ -36,6 +41,12 @@
  * beachGrass, pandanus, bamboo, banyan, kapok, rainforestTree, oak, pine, spruce, shrub, fern, grass, flowers, rock, boulder, log, and the Hawaiian-style koa (broad
  * grey-green crown), ohia (gnarled, red lehua pom-poms), ti (strap-leaf tufts on canes; variant 1 red), hibiscus (variant 1 yellow flowers), birdOfParadise,
  * ginger (red torch ginger; variant 1 shampoo ginger), taro (huge heart leaves, wet ground). SPECIES lists them. The default rules plant both forms of each.
+ *
+ * API: createFoliage({ renderer, scene, heightAt (the one you need), seed, area (a number: square side around 0 | { minX, maxX, minZ, maxZ }), viewDistance: 210,
+ *   exclude: [{ x, z, radius } | { minX, maxX, minZ, maxZ } | a building] (course.exclude(margin) gives these), rules, clearCenter }) ->
+ *   { group, species, update(dt, camera) (every frame), setWind(x, z, strength), collidersNear(x, z, r) (world.add(foliage): trunks and rocks), stats(), dispose() }
+ *   alpineRules({ treeline: 220 (m), waterLevel: 0, clearCenter: 0 }) -> rules (firs, pines, rocks, snow grass); defaultRules({ waterLevel, beachHeight, highland }) -> rules
+ *   (beach palms, jungle, forest, rocks); a rule: { species, density, where: (x, z, h, slope, biome) => bool }; createSpecies(name, { seed, tint, variant }) -> { name, height, radius, lods }
  */
 import * as THREE from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -739,7 +750,7 @@ export function defaultRules(opts = {}) {
   ];
 }
 
-/** Rules for a snowy alpine / mountain conifer landscape (snow-dusted spruce, pine, boulders & rocks). opts { waterLevel (0), treeline (180), clearCenter (0: optional ski-run corridor half-width) }. */
+/** Rules for a snowy alpine / mountain conifer landscape (snow-dusted spruce, pine, boulders & rocks). opts { waterLevel (0), treeline (220: no tree above it), clearCenter (0: optional ski-run corridor half-width) }. */
 export function alpineRules(opts = {}) {
   const W = opts.waterLevel ?? 0, treeMax = opts.treeline ?? 220, corridor = opts.clearCenter ?? 0;
   const okRun = (x, z) => (corridor <= 0 ? true : Math.abs(x) > corridor);
@@ -757,57 +768,57 @@ export function alpineRules(opts = {}) {
 // ---------------------------------------------------------------- shaders: wind, distance fade, leaf translucency, snow dusting, two-tone leaves, alpha that holds up at distance
 const VERT_HEAD = /* glsl */`
 attribute vec3 aWind;
-uniform float uTime; uniform vec2 uWindDir; uniform float uWind; uniform vec3 uEye; uniform vec2 uFade;
-varying vec3 vLensW; varying float vLensUp;
-float lensHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float lensNoise(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(lensHash(i), lensHash(i + vec2(1.0, 0.0)), f.x), mix(lensHash(i + vec2(0.0, 1.0)), lensHash(i + vec2(1.0, 1.0)), f.x), f.y); }`;
+uniform float uLfolTime; uniform vec2 uLfolWindDir; uniform float uLfolWind; uniform vec3 uLfolEye; uniform vec2 uLfolFade;
+varying vec3 vLfolW; varying float vLfolUp;
+float lfolHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float lfolNoise(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(lfolHash(i), lfolHash(i + vec2(1.0, 0.0)), f.x), mix(lfolHash(i + vec2(0.0, 1.0)), lfolHash(i + vec2(1.0, 1.0)), f.x), f.y); }`;
 const VERT_WIND = /* glsl */`
 #ifdef USE_INSTANCING
-  mat4 lensM = modelMatrix * instanceMatrix;
+  mat4 lfolM = modelMatrix * instanceMatrix;
 #else
-  mat4 lensM = modelMatrix;
+  mat4 lfolM = modelMatrix;
 #endif
-vec3 lensP = lensM[3].xyz;
-float lensPh = lensHash(lensP.xz * 0.37);
-vec2 lensFlow = lensP.xz * 0.022 - uWindDir * uTime * 0.32;                       // the gust field rides on the wind: waves run across the forest
-float lensG = smoothstep(0.25, 0.85, lensNoise(lensFlow) * 0.65 + lensNoise(lensFlow * 2.3 + 7.0) * 0.35);
-float lensS = sin(uTime * (1.1 + lensPh * 0.5) + lensPh * 6.2831 + dot(lensP.xz, uWindDir) * 0.07);
-float lensA = uWind * (0.3 + lensG * 1.2 + lensS * (0.22 + 0.35 * lensG));
-vec3 lensWL = normalize(transpose(mat3(lensM)) * vec3(uWindDir.x, 0.0, uWindDir.y) + vec3(1e-5));
-transformed += lensWL * aWind.x * lensA;
-transformed.y -= aWind.x * aWind.x * lensA * lensA * 0.06;
-float lensF = sin(uTime * (6.5 + lensPh * 4.0) + aWind.z * 6.2831 + lensP.x * 0.3) * (0.45 + lensG) + sin(uTime * 13.0 + aWind.z * 19.0) * 0.25;
-transformed += normal * aWind.y * lensF * uWind;
-transformed *= 1.0 - smoothstep(uFade.x, uFade.y, distance(lensP, uEye));
-vLensW = (lensM * vec4(transformed, 1.0)).xyz;
-vLensUp = normalize(mat3(lensM) * normal).y;`;
+vec3 lfolP = lfolM[3].xyz;
+float lfolPh = lfolHash(lfolP.xz * 0.37);
+vec2 lfolFlow = lfolP.xz * 0.022 - uLfolWindDir * uLfolTime * 0.32;                       // the gust field rides on the wind: waves run across the forest
+float lfolG = smoothstep(0.25, 0.85, lfolNoise(lfolFlow) * 0.65 + lfolNoise(lfolFlow * 2.3 + 7.0) * 0.35);
+float lfolS = sin(uLfolTime * (1.1 + lfolPh * 0.5) + lfolPh * 6.2831 + dot(lfolP.xz, uLfolWindDir) * 0.07);
+float lfolA = uLfolWind * (0.3 + lfolG * 1.2 + lfolS * (0.22 + 0.35 * lfolG));
+vec3 lfolWL = normalize(transpose(mat3(lfolM)) * vec3(uLfolWindDir.x, 0.0, uLfolWindDir.y) + vec3(1e-5));
+transformed += lfolWL * aWind.x * lfolA;
+transformed.y -= aWind.x * aWind.x * lfolA * lfolA * 0.06;
+float lfolF = sin(uLfolTime * (6.5 + lfolPh * 4.0) + aWind.z * 6.2831 + lfolP.x * 0.3) * (0.45 + lfolG) + sin(uLfolTime * 13.0 + aWind.z * 19.0) * 0.25;
+transformed += normal * aWind.y * lfolF * uLfolWind;
+transformed *= 1.0 - smoothstep(uLfolFade.x, uLfolFade.y, distance(lfolP, uLfolEye));
+vLfolW = (lfolM * vec4(transformed, 1.0)).xyz;
+vLfolUp = normalize(mat3(lfolM) * normal).y;`;
 const BARK_COLOR = /* glsl */`
 #if defined(LENS_BARK) && defined(USE_INSTANCING_COLOR) && defined(USE_COLOR)
   vColor.xyz = color.xyz * mix(vec3(dot(instanceColor, vec3(0.3333))), instanceColor, 0.3);
 #endif`;
 const FRAG_HEAD = /* glsl */`
-uniform vec3 uBounce; uniform float uSnow;
-varying vec3 vLensW; varying float vLensUp;
+uniform vec3 uLfolBounce; uniform float uLfolSnow;
+varying vec3 vLfolW; varying float vLfolUp;
 #ifdef LENS_NEAR
-uniform vec3 uEye; uniform float uNear;
+uniform vec3 uLfolEye; uniform float uLfolNear;
 #endif
 #ifdef LENS_LEAF
-uniform vec3 uTrans;
-vec3 lensTrans(IncidentLight L, vec3 n, vec3 v) {
+uniform vec3 uLfolTrans;
+vec3 lfolTrans(IncidentLight L, vec3 n, vec3 v) {
   float back = pow(saturate(dot(v, -L.direction)), 4.0);
   float thru = saturate(dot(-n, L.direction));
-  return L.color * uTrans * (back * 1.6 + thru * 0.55) * RECIPROCAL_PI;
+  return L.color * uLfolTrans * (back * 1.6 + thru * 0.55) * RECIPROCAL_PI;
 }
 #endif`;
 const ALPHA_MIP = /* glsl */`
 #ifdef LENS_NEAR
   // leaf cards right at the camera dissolve (dithered: no sorting), so a camera inside a bush sees through it
-  if (smoothstep(uNear * 0.35, uNear, distance(vLensW, uEye)) < fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;
+  if (smoothstep(uLfolNear * 0.35, uLfolNear, distance(vLfolW, uLfolEye)) < fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))))) discard;
 #endif
 #if defined(LENS_LEAF) && defined(USE_MAP)
-  { vec2 lensTs = vec2(textureSize(map, 0)); vec2 lensDx = dFdx(vMapUv * lensTs), lensDy = dFdy(vMapUv * lensTs);
-    diffuseColor.a *= 1.0 + max(0.0, 0.5 * log2(max(dot(lensDx, lensDx), dot(lensDy, lensDy)))) * 0.3; }
+  { vec2 lfolTs = vec2(textureSize(map, 0)); vec2 lfolDx = dFdx(vMapUv * lfolTs), lfolDy = dFdy(vMapUv * lfolTs);
+    diffuseColor.a *= 1.0 + max(0.0, 0.5 * log2(max(dot(lfolDx, lfolDx), dot(lfolDy, lfolDy)))) * 0.3; }
 #endif
 #include <alphatest_fragment>`;
 let CHUNKS = null;
@@ -815,7 +826,7 @@ function chunks() {
   if (CHUNKS) return CHUNKS;
   const call = 'RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );';
   CHUNKS = {
-    lights: THREE.ShaderChunk.lights_fragment_begin.split(call).join(call + '\n#ifdef LENS_LEAF\nreflectedLight.directDiffuse += lensTrans( directLight, geometryNormal, geometryViewDir ) * material.diffuseColor;\n#endif\n'),
+    lights: THREE.ShaderChunk.lights_fragment_begin.split(call).join(call + '\n#ifdef LENS_LEAF\nreflectedLight.directDiffuse += lfolTrans( directLight, geometryNormal, geometryViewDir ) * material.diffuseColor;\n#endif\n'),
     normal: THREE.ShaderChunk.normal_fragment_begin.replace('normal *= faceDirection;', '#ifndef LENS_LEAF\nnormal *= faceDirection;\n#endif'),
   };
   return CHUNKS;
@@ -824,18 +835,18 @@ function patchShader(shader) {  // shared by every foliage material (one program
   Object.assign(shader.uniforms, this.userData.u); const C = chunks();
   shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\n' + VERT_HEAD).replace('#include <begin_vertex>', '#include <begin_vertex>\n' + VERT_WIND).replace('#include <color_vertex>', '#include <color_vertex>\n' + BARK_COLOR);
   shader.fragmentShader = shader.fragmentShader.replace('#include <lights_pars_begin>', '#include <lights_pars_begin>\n' + FRAG_HEAD).replace('#include <lights_fragment_begin>', C.lights)
-    .replace('#include <normal_fragment_begin>', C.normal).replace('#include <aomap_fragment>', 'reflectedLight.indirectDiffuse *= uBounce;\n#include <aomap_fragment>').replace('#include <alphatest_fragment>', ALPHA_MIP)
-    .replace('#include <color_fragment>', '#include <color_fragment>\n#ifdef LENS_LEAF\n if (!gl_FrontFacing) diffuseColor.rgb *= vec3(1.1, 1.12, 0.78);\n#endif\nif (uSnow > 0.001) { float snN = fract(sin(dot(floor(vLensW.xz * 2.5 + vLensW.y * 1.3), vec2(12.9898, 78.233))) * 43758.5453); float snM = smoothstep(0.18, 0.68, vLensUp + (snN - 0.5) * 0.35 + (uSnow - 0.5) * 0.8) * uSnow; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.88, 0.92, 0.97), snM * 0.92); }');
+    .replace('#include <normal_fragment_begin>', C.normal).replace('#include <aomap_fragment>', 'reflectedLight.indirectDiffuse *= uLfolBounce;\n#include <aomap_fragment>').replace('#include <alphatest_fragment>', ALPHA_MIP)
+    .replace('#include <color_fragment>', '#include <color_fragment>\n#ifdef LENS_LEAF\n if (!gl_FrontFacing) diffuseColor.rgb *= vec3(1.1, 1.12, 0.78);\n#endif\nif (uLfolSnow > 0.001) { float snN = fract(sin(dot(floor(vLfolW.xz * 2.5 + vLfolW.y * 1.3), vec2(12.9898, 78.233))) * 43758.5453); float snM = smoothstep(0.18, 0.68, vLfolUp + (snN - 0.5) * 0.35 + (uLfolSnow - 0.5) * 0.8) * uLfolSnow; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.88, 0.92, 0.97), snM * 0.92); }');
 }
 function makeMaterial(kind, tex, shared, fade, map) {
-  const u = { ...shared, uFade: { value: new THREE.Vector2(fade[0], fade[1]) } };
+  const u = { ...shared, uLfolFade: { value: new THREE.Vector2(fade[0], fade[1]) } };
   const leafy = kind === 'leaf' || kind === 'billboard';
   const m = leafy ? new THREE.MeshStandardMaterial({ map: map || tex.leaf, alphaTest: 0.5, side: THREE.DoubleSide, vertexColors: true, roughness: 0.75, metalness: 0, envMapIntensity: 0.45 })
     : new THREE.MeshStandardMaterial({ map: kind === 'rock' ? tex.rock : tex.bark, normalMap: kind === 'rock' ? tex.rockN : tex.barkN, normalScale: new THREE.Vector2(1, 1), vertexColors: true, roughness: 0.92, metalness: 0 });
   m.defines = leafy ? { LENS_LEAF: '' } : { LENS_BARK: '' }; m.userData.u = u; m.onBeforeCompile = patchShader;
   const dm = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: leafy ? m.map : null, alphaTest: leafy ? 0.5 : 0, side: leafy ? THREE.DoubleSide : THREE.FrontSide });
   dm.defines = { ...m.defines }; dm.userData.u = u; dm.onBeforeCompile = patchShader;
-  if (kind === 'leaf' && shared.uNear.value > 0) m.defines.LENS_NEAR = '';   // the colour pass only: leaves near the camera still cast their shadow
+  if (kind === 'leaf' && shared.uLfolNear.value > 0) m.defines.LENS_NEAR = '';   // the colour pass only: leaves near the camera still cast their shadow
   return { m, dm, u };
 }
 
@@ -876,11 +887,17 @@ export function createFoliage(opts = {}) {
   const slopeOf = o.slopeAt || ((x, z) => Math.hypot(heightAt(x + 0.75, z) - heightAt(x - 0.75, z), heightAt(x, z + 0.75) - heightAt(x, z - 0.75)) / 1.5);
   const terrain = scene.userData?.lensTerrain;
   const biomeOf = o.biomeAt || (terrain && terrain.biomeAt ? terrain.biomeAt : null);
+  // exclude: places nothing grows (a house plot, a road): { x, z, radius } | { minX, maxX, minZ, maxZ } | a Box3 | anything with .bounds (a building.js result)
+  const exTests = (o.exclude || []).map((e) => { const b = e.isBox3 ? e : e.bounds && e.bounds.isBox3 ? e.bounds : null; const m = o.excludeMargin ?? 1.5;
+    if (b) return (x, z) => x > b.min.x - m && x < b.max.x + m && z > b.min.z - m && z < b.max.z + m;
+    if (e.radius !== undefined) return (x, z) => Math.hypot(x - (e.x ?? 0), z - (e.z ?? 0)) < e.radius;
+    return (x, z) => x > (e.minX ?? -Infinity) && x < (e.maxX ?? Infinity) && z > (e.minZ ?? -Infinity) && z < (e.maxZ ?? Infinity); });
+  const excluded = (x, z) => exTests.some((f) => f(x, z));
   const isAlpine = !o.rules && terrain && terrain.preset === 'alpine';
   const rules = o.rules || (isAlpine ? alpineRules({ treeline: (terrain.snowLine ?? 180) + 40, ...o }) : defaultRules(o));
   const tex = textures();
   const group = new THREE.Group(); group.name = 'lens-foliage'; scene.add(group);
-  const wind = o.wind || {}; const shared = { uTime: { value: 0 }, uWindDir: { value: new THREE.Vector2(wind.x ?? 1, wind.z ?? 0.35).normalize() }, uWind: { value: wind.strength ?? 1 }, uEye: { value: new THREE.Vector3() }, uTrans: { value: new THREE.Vector3(0.9, 1.0, 0.35).multiplyScalar(o.translucency) }, uBounce: { value: new THREE.Vector3(1.0, 1.0, 0.7) }, uNear: { value: o.nearFade || 0 }, uSnow: { value: o.snow ?? (isAlpine ? 0.55 : 0) } };
+  const wind = o.wind || {}; const shared = { uLfolTime: { value: 0 }, uLfolWindDir: { value: new THREE.Vector2(wind.x ?? 1, wind.z ?? 0.35).normalize() }, uLfolWind: { value: wind.strength ?? 1 }, uLfolEye: { value: new THREE.Vector3() }, uLfolTrans: { value: new THREE.Vector3(0.9, 1.0, 0.35).multiplyScalar(o.translucency) }, uLfolBounce: { value: new THREE.Vector3(1.0, 1.0, 0.7) }, uLfolNear: { value: o.nearFade || 0 }, uLfolSnow: { value: o.snow ?? (isAlpine ? 0.55 : 0) } };
 
   // species used by the rules, built once each
   const byName = new Map(); const spList = [];
@@ -891,7 +908,7 @@ export function createFoliage(opts = {}) {
       const key = typeof r.species === 'string' ? r.species + (v ? '#' + v : '') : r.species.name;
       let e = spList.find((x) => x.key === key);
       if (!e) { const s = typeof r.species === 'string' ? createSpecies(r.species, { seed: o.seed + v * 101, variant: v }) : r.species; byName.set(key, s); e = { key, s, rules: [] }; spList.push(e); }
-      e.rules.push({ ...r, density: r.density / nv, index: ri * 16 + v, cseed: ri });
+      e.rules.push({ ...r, where: r.where || (mt && (mt.cls === 'rock' || mt.cls === 'boulder') ? () => true : (x, z, h, sl) => sl < 0.72), density: r.density / nv, index: ri * 16 + v, cseed: ri });
     }
   });
   const imp = bakeImpostors(renderer, spList.map((e) => e.s), tex);
@@ -910,7 +927,7 @@ export function createFoliage(opts = {}) {
     densK = v; maxFar = 0;
     for (const e of spList) {
       [e.near, e.mid, e.far] = e.base.map((d) => d * v); maxFar = Math.max(maxFar, e.far);
-      e.lods.forEach((l, li) => { for (const { mesh, mat } of l.meshes) { mat.u.uFade.value.set(e.far * l.fadeK, e.far); mesh.castShadow = mesh.userData.shadow && (i === 0 || li === 0); } });
+      e.lods.forEach((l, li) => { for (const { mesh, mat } of l.meshes) { mat.u.uLfolFade.value.set(e.far * l.fadeK, e.far); mesh.castShadow = mesh.userData.shadow && (i === 0 || li === 0); } });
     }
     rebuild = true;                                                     // the lists are rebuilt on the next update
   } });
@@ -927,6 +944,7 @@ export function createFoliage(opts = {}) {
       for (let k = 0; k < n; k++) {
         const x = c.x0 + R() * cs, z = c.z0 + R() * cs, rs = R(), rr = R(), rt = R(), rc = R(), rk = R(), rd = R();
         if (x < area.minX || x > area.maxX || z < area.minZ || z > area.maxZ) continue;
+        if (excluded(x, z)) continue;
         if (clumpK > 0) { const cn = vnoise(x / (e.s.radius * 6 + 8), z / (e.s.radius * 6 + 8), r.cseed + 101) * 0.7 + vnoise(x / 9, z / 9, r.cseed + 202) * 0.3; if (rk > (1 - clumpK) + clumpK * sstep(0.35, 0.62, cn) * 1.6) continue; }
         const h = heightAt(x, z); const slope = slopeOf(x, z); const biome = biomeOf ? biomeOf(x, z) : undefined;
         if (!r.where || !r.where(x, z, h, slope, biome)) continue;
@@ -981,11 +999,11 @@ export function createFoliage(opts = {}) {
     group, species: Object.fromEntries(byName),
     /** Every frame: wind time, and the instance lists when the camera has moved or turned enough. */
     update(dt, camera) {
-      shared.uTime.value += dt; if (!camera) return; shared.uEye.value.copy(camera.position);
+      shared.uLfolTime.value += dt; if (!camera) return; shared.uLfolEye.value.copy(camera.position);
       camera.getWorldDirection(dir); if (more || rebuild || camera.position.distanceToSquared(lastPos) > 4 || dir.dot(lastDir) < 0.9985) refresh(camera, false, frame === 0 ? Math.max(o.buildBudgetMs, 10) : o.buildBudgetMs);
     },
-    setWind(x, z, strength = shared.uWind.value) { shared.uWindDir.value.set(x, z).normalize(); shared.uWind.value = strength; },
-    setSnow(amount) { shared.uSnow.value = clamp(amount, 0, 1); },
+    setWind(x, z, strength = shared.uLfolWind.value) { shared.uLfolWindDir.value.set(x, z).normalize(); shared.uLfolWind.value = strength; },
+    setSnow(amount) { shared.uLfolSnow.value = clamp(amount, 0, 1); },
     /** Trunks and rocks around (x, z) within r: [{ x, z, radius, species }]. */
     collidersNear(x, z, r) {
       const out = []; for (let ix = Math.floor((x - r - 4) / cs); ix <= Math.floor((x + r + 4) / cs); ix++) for (let iz = Math.floor((z - r - 4) / cs); iz <= Math.floor((z + r + 4) / cs); iz++) {

@@ -1,0 +1,36 @@
+<!doctype html><html><head><meta charset="utf-8"><title>lens-graphics cave</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+</head><body><script type="module">
+// A cave in the mountain of a small island: ?cam=out (the mouth from the slope below), ?cam=in (from the chamber looking out), ?t=<hour>
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+import { createCave, findCaveSite } from 'lens-graphics/cave.js';
+const q = new URLSearchParams(location.search);
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.2, 9000);
+const sky = createSky({ renderer, scene, time: Number(q.get('t') || 9), shadowSize: 120 });
+const terrain = createTerrain({ renderer, scene, camera, sky, preset: 'temperate', size: 900, seed: Number(q.get('seed') || 4), erosion: { resolution: 512 } });
+const site = q.get('at') ? q.get('at').split(',').map(Number) : findCaveSite(terrain, { near: [0, 0] });   // ?at=x,z puts it there
+{ const h = terrain.heightAt(site[0], site[1]); window.siteInfo = { site, h, ring: [0, 1, 2, 3, 4, 5, 6, 7].map((k) => +(terrain.heightAt(site[0] + Math.cos(k * 0.785) * 8, site[1] + Math.sin(k * 0.785) * 8) - h).toFixed(1)) }; }
+// the ground around the site read before the cave cuts its floor: the cut may lower it (the floor inside the hill), never raise it (no fill wedge before the mouth)
+const before = []; for (let r = 2; r <= 30; r += 2) for (let k = 0; k < 16; k++) { const x = site[0] + Math.cos(k * 0.3927) * r, z = site[1] + Math.sin(k * 0.3927) * r; before.push([x, z, terrain.heightAt(x, z)]); }
+const cave = createCave({ scene, terrain, at: site });
+const raised = before.reduce((m, [x, z, h]) => Math.max(m, terrain.heightAt(x, z) - h), 0);
+window.cave = { raised: +raised.toFixed(3), floorY: cave.floorY, mouth: cave.mouth.toArray(), inside: cave.inside.toArray(), tris: cave.object.geometry.index.count / 3 };
+const out = cave.mouth.clone().addScaledVector(cave.facing, 16).add(new THREE.Vector3(-cave.facing.z * 5, 0, cave.facing.x * 5));
+out.y = Math.max(terrain.heightAt(out.x, out.z), cave.floorY - 6) + 3.5;
+const view = q.get('cam') === 'in'
+  ? [cave.inside.clone().addScaledVector(cave.facing, -2).setY(cave.floorY + 1.7), cave.mouth.clone().addScaledVector(cave.facing, 20).setY(cave.floorY + 1)]
+  : [out, cave.mouth.clone().addScaledVector(cave.facing, -2).setY(cave.floorY + 2)];
+camera.position.copy(view[0]); camera.lookAt(view[1]);
+let last = performance.now(); window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(); const dt = window.__frames === 0 ? 3 : Math.min(0.05, (now - last) / 1000); last = now;
+  sky.update(dt, camera); terrain.update(dt, camera);
+  renderer.render(scene, camera); window.__frames++;
+});
+</script></body></html>

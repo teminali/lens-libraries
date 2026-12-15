@@ -24,7 +24,7 @@ function heightAt(x, z) {
 }
 
 const sky = createSky({ renderer, scene, time: Number(q.get('t') || 10), clouds: 0.4 });
-scene.fog.density = 0.0017;
+scene.fog.density = 0.0017; if (q.get('nofog') === '1') scene.fog = null;   // ?nofog=1: the foliage must not depend on fog (or on the sky's patch)
 renderer.toneMappingExposure = 0.6 + 0.4 * (1 - THREE.MathUtils.smoothstep(sky.sunDirection.y, 0.05, 0.5));   // a camera opens up as the sun gets low
 
 // ground: sand to jungle floor by height, a fine noise texture for grain

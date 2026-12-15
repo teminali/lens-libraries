@@ -47,7 +47,7 @@
  * createCheckpoints({ points: [{ x, y, z: 0, r: 2 }], start: { x, y, z } }) -> { last (index, -1 = start), update(pos) -> index reached | -1, respawn() -> { x, y, z } }. Events: reach.
  * createScore({ window: 2.5 (s a combo lives without a hit), tiers: [0, 5, 15, 30, 60] (combo for each multiplier), multipliers: [1, 2, 3, 4, 5], decay: 'reset' | 'step'
  *   (a drained meter drops the whole combo or one tier) }) -> { score, combo, multiplier, meter (0..1: draw it as the combo bar), best, maxCombo,
- *   add(points, { hit: true }) -> awarded, hit(), break(), update(dt), reset() (new run; best kept) }. Events: score (awarded), multiplier (m), break (combo), best (once a run, when the saved best is beaten).
+ *   add(points, { hit: true, hold: seconds this hit keeps the combo alive, default `window`, Infinity = until the next break }) -> awarded, hit(), break(), update(dt), reset() (new run; best kept) }. Events: score (awarded), multiplier (m), break (combo), best (once a run, when the saved best is beaten).
  * createAchievements({ list: { id: { name, desc, stat: 'kills', goal: 1, test: (stats) => bool, hidden: false } } }) -> { stats, stat(key, n = 1), set(key, v), max(key, v),
  *   unlock(id) -> bool (true only the first time), unlocked(id), progress(id) 0..1, all() -> [{ id, name, desc, unlocked, progress, hidden }] }. Events: unlock (a).
  * persist(save (game.js createSave), { key: system }, { autosave: false }) -> { save(), load() }: each system's toJSON() under its key in save.data.
@@ -361,9 +361,11 @@ export function createScore({ window: win = 2.5, tiers = [0, 5, 15, 30, 60], mul
     let t = 0; for (let i = 0; i < tiers.length; i++) if (sc.combo >= tiers[i]) t = i;
     if (t !== tier) { tier = t; sc.multiplier = multipliers[Math.min(t, multipliers.length - 1)]; sc.emit('multiplier', sc.multiplier); }
   };
-  sc.hit = () => { sc.combo++; sc.maxCombo = Math.max(sc.maxCombo, sc.combo); timer = win; sc.meter = 1; setTier(); };
+  // `hold` is how long this hit keeps the combo alive (default `window`; Infinity = until the next break). A later hit never shortens what an earlier one held.
+  const bump = (hold) => { sc.combo++; sc.maxCombo = Math.max(sc.maxCombo, sc.combo); timer = Math.max(timer, typeof hold === 'number' && hold > win ? hold : win); sc.meter = 1; setTier(); };
+  sc.hit = () => bump();
   sc.add = (points, o = {}) => {
-    if (o.hit !== false) sc.hit();
+    if (o.hit !== false) bump(o.hold);
     const got = Math.round(points * sc.multiplier); sc.score += got; sc.emit('score', got, sc.score);
     if (sc.score > sc.best) { if (!beaten && sc.best > 0) sc.emit('best', sc.score); beaten = true; sc.best = sc.score; }
     sc.emit('change'); return got;
@@ -371,6 +373,7 @@ export function createScore({ window: win = 2.5, tiers = [0, 5, 15, 30, 60], mul
   sc.break = () => { if (!sc.combo) return; const c = sc.combo; sc.combo = 0; timer = 0; sc.meter = 0; setTier(); sc.emit('break', c); sc.emit('change'); };
   sc.update = (dt) => {
     if (!sc.combo) return;
+    if (timer === Infinity) { sc.meter = 1; return; }
     timer -= dt; sc.meter = Math.max(0, timer / win);
     if (timer > 0) return;
     if (decay === 'step' && tier > 0) { sc.combo = tiers[tier - 1]; timer = win; sc.meter = 1; setTier(); sc.emit('change'); } else sc.break();

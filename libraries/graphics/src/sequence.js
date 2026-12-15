@@ -19,7 +19,8 @@
  * Options: duration (s; default the end of the last shot / phase / cue), loop (false), speed (1), autoplay (true), shots ([]), cues ([{ at, do(seq), name? }]),
  * phases ({ name: [from, to] } or [{ name, from, to, ease }]), fades ([{ at, duration, to: 0..1 black }]), fadeIn / fadeOut (s from / to black at the ends),
  * overlay (true: a black DOM layer shows the fade; or a parent element; false: none, read seq.fade for a post uniform), letterbox (0, or an aspect like 2.39),
- * onEnd (fn).
+ * onEnd (fn), blocked ((point: Vector3) => true where it is solid, e.g. under the ground or in rock: every shot's camera comes in along its line to the
+ *   subject until the line is clear).
  * Shot: at (start s, default the previous shot's end), duration, type ('static' | 'rail' | 'dolly' | 'track' | 'orbit'), position, target (Vector3 | [x,y,z] |
  *   Object3D | (t) => Vector3: a function of time keeps lag exact under seek), targetOffset, fov (deg) or focal (mm on 35mm film), ease ('inOut' | 'in' | 'out' |
  *   'linear' | fn), to ({ position, target, fov, focal }: static push-in), points + closed + lookAhead (rail), offset (track chase, world space), lag (s, 0.35),
@@ -115,10 +116,27 @@ export function createSequence(opts = {}) {
       }
     }
     P.fov = fov;
+    if (o.blocked) arm(P, s.target ? subjOf(s, t, SUBJ) : P.look);
     m4.lookAt(P.pos, P.look, up); P.quat.setFromRotationMatrix(m4);
     if (s.roll) P.quat.multiply(tmpQ.setFromAxisAngle(Z, THREE.MathUtils.degToRad(s.roll)));
     return P;
   }
+  // the spring arm: when something solid stands between the subject and the camera (o.blocked(point) says what is solid: ground, rock, walls), the
+  // camera comes in along its line to the last clear point, never nearer than 0.8 m; the line is to the subject itself (not a lagged aim point), tested every
+  // 0.25 m (past the subject's own half metre) and again after each move, so no shot of any kind looks through rock
+  const armP = new THREE.Vector3();
+  function arm(P, subj) {
+    for (let pass = 0; pass < 4; pass++) {
+      const d = P.pos.distanceTo(subj); if (d < 0.9) return;
+      const n = Math.max(8, Math.min(240, Math.ceil(d / 0.25)));
+      let clear = d;
+      for (let i = n; i >= 1 && (d * i) / n > 0.5; i--) { armP.lerpVectors(subj, P.pos, i / n); if (o.blocked(armP)) clear = (d * (i - 1)) / n; }   // the subject's own half metre (feet on the ground) is not in the way
+      if (clear >= d) return;
+      P.pos.lerpVectors(subj, P.pos, Math.max(0.8, clear - 0.3) / d);
+    }
+  }
+  const subjOf = (s, t, out) => (s.target ? aimAt(s.target, t, 0, s.targetOffset, out) : out.copy(PA.look));
+  const SUBJ = new THREE.Vector3();
   const Z = new THREE.Vector3(0, 0, 1), tmpQ = new THREE.Quaternion(), tmpE = new THREE.Euler();
   const PA = { pos: new THREE.Vector3(), look: new THREE.Vector3(), quat: new THREE.Quaternion(), fov: 45 };
   const PB = { pos: new THREE.Vector3(), look: new THREE.Vector3(), quat: new THREE.Quaternion(), fov: 45 };
@@ -183,6 +201,7 @@ export function createSequence(opts = {}) {
       if (s.blend > 0 && i > 0 && t - s.at < s.blend) {
         const Q = pose(shots[i - 1], t, PB), k = EASE.inOut((t - s.at) / s.blend);
         P.pos.lerpVectors(Q.pos, P.pos, k); P.quat.slerpQuaternions(Q.quat, P.quat, k); P.fov = THREE.MathUtils.lerp(Q.fov, P.fov, k);
+        if (o.blocked) { P.look.lerpVectors(Q.look, P.look, k); const was = armP.copy(P.pos).clone(); arm(P, s.target ? subjOf(s, t, SUBJ) : P.look); if (was.distanceToSquared(P.pos) > 1e-8) { m4.lookAt(P.pos, P.look, up); P.quat.setFromRotationMatrix(m4); } }   // the way between two clear places can cross rock too
       }
       shake(s, t, P);
       camera.position.copy(P.pos); camera.quaternion.copy(P.quat);

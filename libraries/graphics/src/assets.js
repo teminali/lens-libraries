@@ -1,6 +1,6 @@
 /**
  * lens-graphics/assets.js: hybrid CC0 real-world asset loader (Poly Haven HDRIs, photoscanned PBR materials, and 522+ Megascans-grade 3D props;
- * AmbientCG textures; bundled UE5-grade rigged .glb mannequins + 46-clip CC0 mocap library + studio glTF characters) with automatic offline fallback
+ * AmbientCG textures; bundled rigged .glb mannequins (ours) + 46-clip CC0 mocap library + studio glTF characters) with automatic offline fallback
  * to lens-graphics procedural parts, for three.js r160 and later.
  *
  * Gives games real Unreal / Blender-level lighting (16-bit CC0 HDRIs), real photoscanned PBR textures & 3D environment props (boulders, cliffs,
@@ -11,7 +11,7 @@
  *   const env = await loadHDRI('alpine_snow', { renderer, scene, sky });                 // real 2K CC0 Poly Haven HDRI; keeps sky.js PMREM if offline
  *   const rockMat = await loadPBR('granite_rock', { renderer, materials, repeat: 4 });   // real photoscanned PBR; falls back to materials.get('stone')
  *   const boulder = await loadProp('boulder', { scene, position: [4, 0, -6], sky });     // real CC0 Poly Haven 3D photoscan; procedural fallback offline
- *   const manny = await loadCharacter('ue5_manny', { scene, height: 1.82, heightAt });   // bundled UE5 mannequin + 46-clip CC0 mocap automatically attached
+ *   const mech = await loadCharacter('mech', { scene, height: 1.82, heightAt });   // a bundled armoured mannequin (ours) + 46-clip CC0 mocap attached
  *
  * Exports:
  *   HDRI_PRESETS, PBR_PRESETS, PROP_PRESETS, CHARACTER_PRESETS, MOCAP_URL
@@ -24,22 +24,32 @@
  *   loadMocap(body, url?: MOCAP_URL, opts?) -> Promise<string[]>
  *   searchPolyHaven(type?: 'textures'|'hdris'|'models', query?: '', limit?: 12) -> Promise<Array<{ id, name, categories, tags }>>
  *   searchAmbientCG(query?: '', limit?: 12) -> Promise<Array<{ id, name, tags, preview }>>
+ *
+ * API: loadHDRI(preset | url, { renderer, scene, sky, resolution: '1k' | '2k' | '4k', background: false }) -> Promise<{ texture, envMap, fallback, dispose }>
+ *   (presets: golden_hour, alpine_snow, mountain_sun, tropical_beach, overcast_forest, sunset_coast, studio_soft, night_clear)
+ *   streamPBR(preset, { renderer, materials, sky, resolution, repeat, color }) -> MeshStandardMaterial at once (2K maps stream in after: no await)
+ *   loadPBR(preset, { renderer, materials, resolution, repeat, fallback }) -> Promise<MeshStandardMaterial>
+ *   (PBR presets: cedar_planks, wood_planks, stone_tiles, granite_tile, granite_rock, cobblestone, castle_wall, concrete_wall, brick_wall, snow_pack ...)
+ *   loadProp(preset, { scene, position, rotation, scale, heightAt, shadows }) -> Promise<{ object, meshes, fallback, dispose }>
+ *   scatterProps(preset, [{ x, z, y?, scale?, rotY? }], { scene, heightAt, sky, shadows }) -> Promise<{ group, items, fallback, dispose }>
+ *   (prop presets: boulder, boulder_2, barrel, wooden_crate, lantern, concrete_barrier, fern, statue ...)
+ *   loadCharacter(preset | url, { scene, height, heightAt, mocap: true }) -> Promise<Body> (the figure.js body interface); loadMocap(body, url, opts) -> Promise<string[]> (clip names)
+ *   searchPolyHaven(type: 'textures' | 'hdris' | 'models', query, limit) -> Promise<[{ id, name, categories, tags }]>; searchAmbientCG(query, limit) -> Promise<[{ id, name, tags, preview }]>
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { loadModel } from './model.js';
+import { loadModel, preloadModel } from './model.js';
 import { createFigure } from './figure.js';
 import { createMaterials } from './materials.js';
 
 let _HDRLoader = null;
+// three renamed RGBELoader to HDRLoader (about r180). Asking for the one a version does not have is a 404 in the console (alpine leg 5, three@0.160: HDRLoader.js) or a deprecation warning,
+// so the revision picks the first try and the other one is the fallback.
 async function getHDRLoader() {
   if (_HDRLoader) return _HDRLoader;
-  try {
-    const mod = await import('three/addons/loaders/HDRLoader.js');
-    _HDRLoader = mod.HDRLoader;
-  } catch (_) {
-    const mod = await import('three/addons/loaders/RGBELoader.js');
-    _HDRLoader = mod.RGBELoader;
+  const first = Number(THREE.REVISION) >= 180 ? ['HDRLoader', 'RGBELoader'] : ['RGBELoader', 'HDRLoader'];
+  for (const name of first) {
+    try { const mod = await import(`three/addons/loaders/${name}.js`); _HDRLoader = mod[name]; if (_HDRLoader) return _HDRLoader; } catch (_) { /* the other name */ }
   }
   return _HDRLoader;
 }
@@ -94,7 +104,8 @@ export const PROP_PRESETS = {
   cliff: { id: 'coastal_cliff_01', fallback: 'rock', maxDim: 11.0 },
   cliff_tall: { id: 'coastal_cliff_02', fallback: 'rock', maxDim: 13.0 },
   coast_rock: { id: 'coast_rocks_01', fallback: 'rock', maxDim: 2.0 },
-  barrel: { id: 'Barrel_01', fallback: 'barrel', maxDim: 0.94 },
+  barrel: { id: 'wine_barrel_01', fallback: 'barrel', maxDim: 0.96 }, // a plain barrel is weathered wood; the red drum is asked for by name
+  explosive_barrel: { id: 'Barrel_01', fallback: 'barrel', maxDim: 0.94 },
   metal_barrel: { id: 'Barrel_02', fallback: 'barrel', maxDim: 0.94 },
   wine_barrel: { id: 'wine_barrel_01', fallback: 'barrel', maxDim: 0.96 },
   wooden_crate: { id: 'wooden_crate_01', fallback: 'crate', maxDim: 0.78 },
@@ -123,9 +134,9 @@ export const CHARACTER_PRESETS = {
   human_explorer: { url: localAsset('../assets/models/human_explorer.glb'), mocap: true, fallback: { kind: 'human', build: 'male', seed: 1, outfit: { jacket: true, trousers: 'long', boots: true } } },
   human_runner: { url: localAsset('../assets/models/human_runner.glb'), mocap: true, fallback: { kind: 'human', build: 'female', seed: 2, hair: 'ponytail', outfit: { jacket: true, trousers: 'long', boots: true } } },
   human_guardian: { url: localAsset('../assets/models/human_guardian.glb'), mocap: true, fallback: { kind: 'human', build: 'male', seed: 8, outfit: { jacket: true, trousers: 'long', boots: true } } },
-  ue5_manny: { url: localAsset('../assets/models/ue5_manny.glb'), mocap: true, fallback: { kind: 'human', build: 'male', seed: 1, outfit: { jacket: true, trousers: 'long', boots: true } } },
-  ue5_quinn: { url: localAsset('../assets/models/ue5_quinn.glb'), mocap: true, fallback: { kind: 'human', build: 'female', seed: 2, outfit: { jacket: true, trousers: 'long', boots: true } } },
-  ue5_training: { url: localAsset('../assets/models/ue5_training.glb'), mocap: true, fallback: { kind: 'human', build: 'male', seed: 3 } },
+  mech: { url: localAsset('../assets/models/mech.glb'), mocap: true, fallback: { kind: 'human', build: 'male', seed: 1, outfit: { jacket: true, trousers: 'long', boots: true } } },
+  mech_slim: { url: localAsset('../assets/models/mech_slim.glb'), mocap: true, fallback: { kind: 'human', build: 'female', seed: 2, outfit: { jacket: true, trousers: 'long', boots: true } } },
+  training_dummy: { url: localAsset('../assets/models/training_dummy.glb'), mocap: true, fallback: { kind: 'human', build: 'male', seed: 3 } },
   hyperrig_guardian: { url: localAsset('../assets/models/hyperrig_guardian.glb'), mocap: true, fallback: { kind: 'human', build: 'male', seed: 12, outfit: { jacket: true, trousers: 'long', boots: true } } },
   universal_mannequin: { url: MOCAP_URL, mocap: false, fallback: { kind: 'human', build: 'male', seed: 4 } },
   soldier: { url: 'https://threejs.org/examples/models/gltf/Soldier.glb', mocap: false, fallback: { kind: 'human', build: 'male', seed: 9, outfit: { jacket: true, trousers: 'long', boots: true, belt: true } } },
@@ -401,7 +412,7 @@ function placeProp(obj, opts) {
     else if (typeof opts.rotation === 'number') obj.rotation.y = opts.rotation;
   }
   if (opts.position) {
-    if (Array.isArray(opts.position)) obj.position.set(opts.position[0], opts.position[1], opts.position[2]);
+    if (Array.isArray(opts.position)) { const p = opts.position, xz = p.length === 2; obj.position.set(p[0], xz ? 0 : p[1], xz ? p[1] : p[2]); } // [x, z]: on the ground there
     else obj.position.copy(opts.position);
   }
   if (opts.heightAt) obj.position.y = opts.heightAt(obj.position.x, obj.position.z) + (opts.yOffset || 0);
@@ -441,6 +452,9 @@ export async function loadProp(presetOrId, opts = {}) {
       if (!isUrl) {
         const files = await fetchJson(`https://api.polyhaven.com/files/${encodeURIComponent(spec.id)}`, timeout);
         const block = files?.gltf?.[resolution]?.gltf || files?.gltf?.['1k']?.gltf;
+        // without Poly Haven's file list (offline, slow or refused) the model's textures have no address: they are not beside its .gltf (Models/jpg, not
+        // Models/gltf), so loading it anyway gives an untextured model and a console error per texture. The drawn fallback stands in instead.
+        if (!block?.url) throw new Error(`Poly Haven did not list the files of ${spec.id}`);
         if (block?.url) {
           entryUrl = block.url;
           for (const [rel, info] of Object.entries(block.include || {})) {
@@ -522,19 +536,19 @@ export async function loadMocap(body, url = MOCAP_URL, opts = {}) {
 }
 
 /**
- * Loads a studio-rigged .glb character (bundled UE5 mannequin, curated preset, or custom URL) via model.js,
+ * Loads a studio-rigged .glb character (a bundled mannequin, curated preset, or custom URL) via model.js,
  * automatically attaching the 46-clip CC0 mocap library when configured (`mocap !== false`).
- * Falls back cleanly to a sculpted HD figure.js character when offline or when a remote URL cannot be reached.
+ * Falls back cleanly to createFigure (a people.js person for adult humans in a browser, else a sculpted figure.js character) when offline or when a remote URL cannot be reached.
  */
 export async function loadCharacter(presetOrUrl, opts = {}) {
   const preset = CHARACTER_PRESETS[presetOrUrl];
   const url = preset ? preset.url : presetOrUrl;
   const timeout = opts.timeout ?? 20000;
   try {
+    const mocap = (preset?.mocap && opts.mocap !== false) || opts.mocap === true ? (typeof opts.mocap === 'string' ? opts.mocap : MOCAP_URL) : null;
+    if (mocap) preloadModel(mocap, opts); // the mocap downloads beside the body, not after it
     const body = await withTimeout(loadModel(url, opts), timeout);
-    if ((preset?.mocap && opts.mocap !== false) || opts.mocap === true) {
-      await loadMocap(body, typeof opts.mocap === 'string' ? opts.mocap : MOCAP_URL, opts);
-    }
+    if (mocap) await loadMocap(body, mocap, opts);
     if (opts.sky && typeof opts.sky.setupMaterial === 'function') {
       for (const m of body.meshes || []) {
         const ms = Array.isArray(m.material) ? m.material : [m.material];
@@ -549,6 +563,7 @@ export async function loadCharacter(presetOrUrl, opts = {}) {
       scene: opts.scene, position: opts.position, heading: opts.heading, height: opts.height,
       heightAt: opts.heightAt, snap: opts.snap, shadows: opts.shadows, gait: opts.gait, ...fbOpts,
     });
+    if (body.ready) await body.ready;   // a people.js body (adult humans in a browser): its bones arrive with its parts
     body.source = { provider: 'figure-fallback', url, fallback: true, error: err?.message };
     return body;
   }

@@ -19,6 +19,10 @@
  * depthTexture (post.depthTexture: soft edges against the scene), emitting (true; one-shot presets burst once on creation instead), light (smoke brightness on top of the
  * scene's own light, which is read from its ambient, hemisphere and sun lights, 1).
  * Returned: { object (Group in the scene), update(dt, camera), burst(n?), moveTo(v), setEmitting(on), setWind(v), dispose() }.
+ *
+ * API: createParticles({ scene (required), preset: 'fire' | 'smoke' | 'sparks' | 'dust' | 'spray' | 'mist' | 'embers' | 'explosion' | 'magic', position: [x, y, z],
+ *   direction: [0, 1, 0], scale: 1, rate: 1, color: [r, g, b], wind: [x, y, z], depthTexture, emitting: true }) ->
+ *   { object (Group), update(dt, camera) (every frame), burst(n?), moveTo(v), setEmitting(on), setWind(v), dispose() }
  */
 import * as THREE from 'three';
 
@@ -231,7 +235,7 @@ export function createParticles(opts = {}) {
   if (!scene) throw new Error('createParticles needs { scene }');
   const layersDef = PRESETS[o.preset];
   if (!layersDef) throw new Error(`createParticles: unknown preset "${o.preset}" (${Object.keys(PRESETS).join(', ')})`);
-  const pos = v3(o.position, [0, 0, 0]);
+  const pos = v3(Array.isArray(o.position) && o.position.length === 2 ? [o.position[0], 0, o.position[1]] : o.position, [0, 0, 0]); // [x, z]: at y 0
   const axis = v3(o.direction, [0, 1, 0]).normalize();
   const wind = v3(o.wind, [0, 0, 0]);
   const tint = new THREE.Color(...(Array.isArray(o.color) ? o.color : o.color ? [o.color.r, o.color.g, o.color.b] : [1, 1, 1]));

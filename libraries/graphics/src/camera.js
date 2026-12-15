@@ -32,6 +32,10 @@
  * an Object3D).
  * Returned: { camera, target, recenter, yaw, pitch, distance (zoom factor 1 = default), focus (Vector3 looked at), focusDistance (m, camera to focus),
  * blocked (true while a wall, trunk or the ground holds it closer than it wants), update(dt), shake(amount), dispose() }.
+ *
+ * API: createFollowCamera({ camera, target (required: anything with a position; its heading, speed are used), heightAt, dom: renderer.domElement, world (stays out of its walls),
+ *   distance, height, recenter }) -> cam (shell.follow(target, opts) makes one: shell.cam)
+ *   cam: { camera, target, yaw, pitch, distance, focus (Vector3), focusDistance, blocked, update(dt) (every frame), shake(amount), dispose() }
  */
 import * as THREE from 'three';
 

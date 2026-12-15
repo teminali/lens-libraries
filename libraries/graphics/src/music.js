@@ -16,7 +16,7 @@
  *   const { wav, rmsDb, peakDb } = await music.render(30);          // offline: wav() -> ArrayBuffer of a 16-bit WAV
  *   music.analyser.getByteFrequencyData(bins);                     // for a visualiser
  *
- * Options (all optional): style ('synthwave'; MUSIC_STYLES: tropical, orchestral-tension, synthwave, chiptune, ambient-space, horror, action-rock), seed (1),
+ * Options (all optional): style ('synthwave'; MUSIC_STYLES: tropical, orchestral-tension, synthwave, chiptune, ambient-space, eastern (pentatonic: plucked zither, bamboo flute, strings, taiko; calm films and legends), horror, action-rock), seed (1),
  * mixer (a createMixer; default: a new one), context (AudioContext for that new mixer), bus ('music'), volume (0.85), state ('explore'), intensity (the state's:
  * explore 0.38, combat 0.78, boss 1, victory 0.3, defeat 0.12 (muffled), calm 0.15), tempo (the style's, from the seed), autoPlay (true), autoStart (true: resume audio on the first gesture).
  * Returned: { mixer, context, style, seed, key ('D minor'), tempo, chords (['Dm', 'Bb', ...]), intensity (get/set), state, play(), stop(fade = 1),
@@ -253,6 +253,13 @@ const STYLES = {
     lead: { inst: 'flute', oct: 5, cells: ['x---', 'x-..', '....', 'x-x-', '..x-'], range: [0, 9], maxLen: 16 },
     kit: 'soft', drums: { light: { shaker: '..x...x...x...x.' }, full: { kick: 'x.........x.....', shaker: 'x.x.x.x.x.x.x.x.', rim: '....x.......x...' } }, fill: 'none',
     danger: { type: 'space', inst: 'drone' }, reverb: 'cave', wet: 0.6, delayBeats: 1.5 },
+  'eastern': { mix: [4, -2, 0, 9, 8, -4], gain: 0, tempo: [62, 74], swing: 0, scales: ['major'], avoid: [3, 6], roots: [0, 2, 5, 7], bpc: 2, sevenths: false,
+    progs: [[0, 5, 3, 0], [0, 3, 0, 4], [5, 3, 0, 0], [0, 1, 5, 4], [3, 0, 5, 0]],
+    pad: { inst: 'strings', mode: 'sustain', lo: 50 }, bass: { inst: 'subBass', oct: 2, gate: 1, pats: ['R-------R-------', 'R-------5-------'] },
+    arp: { inst: 'pluck', oct: 4, rate: 2, modes: ['updown', 'broken', 'random'], span: 2, sparse: 0.35 },
+    lead: { inst: 'flute', oct: 5, cells: ['x---', 'x-x-', 'x...', '..x-', 'x-..', '....'], range: [0, 9], maxLen: 12 },
+    kit: 'orchestral', drums: { light: { boom: 'x...............' }, full: { boom: 'x.......x.......', tomLow: '......x.......x.', tomMid: '..........x.....' } }, fill: 'toms',
+    danger: { type: 'toms', inst: 'spiccato' }, reverb: 'hall', wet: 0.45, delayBeats: 1 },
   'horror': { mix: [-1, -4, -1, 12, 7, 1], gain: 0, allowDim: true, tempo: [60, 72], swing: 0, scales: ['phrygian', 'locrian', 'harmonicMinor'], roots: [1, 3, 4, 6, 8], bpc: 2, sevenths: false,
     progs: [[0, 1, 0, 1], [0, 0, 6, 1], [0, 5, 1, 0], [0, 3, 1, 0]],
     pad: { inst: 'drone', mode: 'sustain', lo: 43 }, bass: { inst: 'subBass', oct: 1, gate: 1, pats: ['R-------R-------', 'R---------------'] },
@@ -287,7 +294,9 @@ function compose(style, seed) {
     for (let b = 0; b < 8; b++) for (let k = 0; k < 4; k++) {
       if (cells[b][k] !== 'x') continue;
       if (notes.length) deg += pick(r, [-2, -1, -1, -1, 0, 1, 1, 1, 2, 2, -3, 3, 4]);
-      deg = Math.max(L.range[0], Math.min(L.range[1], deg)); notes.push({ step: b * 4 + k, deg });
+      deg = Math.max(L.range[0], Math.min(L.range[1], deg));
+      if (S.avoid) for (let n = 0; n < 3 && S.avoid.includes(mod(deg, 7)); n++) deg += deg < L.range[1] ? 1 : -1;   // a pentatonic tune steps over the degrees its style leaves out
+      notes.push({ step: b * 4 + k, deg });
     }
     for (let i = 0; i < notes.length; i++) { let end = i + 1 < notes.length ? notes[i + 1].step : 32; const s = notes[i].step; let held = 1; const c = cells[s >> 2]; for (let k = (s & 3) + 1; k < 4 && c[k] === '-'; k++) held++; notes[i].len = Math.min(end - s, Math.max(held, L.maxLen >= 8 ? end - s : held + 1), L.maxLen); }
     return notes;
@@ -394,7 +403,7 @@ function buildEngine(ctx, dest, cfg) {
     if (live('lead', t)) {
       const ph = st.inSec, m = (ph >> 1) === 2 ? st.sec.m2 : st.sec.m1, local = (ph & 1) * 16 + s16;
       for (const nt of m) if (nt.step === local) {
-        let dg = nt.deg + ((ph >> 1) === 1 && nt.step >= 24 ? 1 : 0);
+        let dg = nt.deg + ((ph >> 1) === 1 && nt.step >= 24 && !S.avoid ? 1 : 0);
         const last = ph >= 6 && nt === m[m.length - 1];
         if (last) dg = snap(Math.round(dg / 7) * 7, c);
         else if (s16 % 8 === 0) dg = snap(dg, c);

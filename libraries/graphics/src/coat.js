@@ -59,9 +59,14 @@ function build(m, entries, opts, long, palette, src = null) {
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vCoatP;\n${palette ? 'varying float vCoatPal;' : ''}
 uniform float uCoatK;\nuniform vec3 uCoatUp;\nuniform vec3 uCoatPatch;\nuniform float uCoatPatchF, uCoatPatchT;\nuniform vec3 uCoatPalC[ ${N} ];\nuniform vec3 uCoatPalR[ ${N} ];\n${NOISE}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
+#ifdef FLAT_SHADED
+	vec3 coatN = normalize( cross( dFdx( vViewPosition ), dFdy( vViewPosition ) ) );   // a mesh with no normals: three declares no vNormal
+#else
+	vec3 coatN = normalize( vNormal );
+#endif
 	int coatI = ${palette ? `clamp( int( vCoatPal + 0.5 ), 0, ${N - 1} )` : '0'}; vec3 coatE = uCoatPalR[ coatI ]; float coatKind = coatE.y, coatOn = coatKind > 0.5 ? 1.0 : 0.0;
 	diffuseColor.rgb *= uCoatPalC[ coatI ];
-	{ float mott = coatFbm( vCoatP * 2.2 ) - 0.5, fine = coatFbm( vCoatP * 38.0 ) - 0.5, top = dot( normalize( vNormal ), vec3( 0.0, 1.0, 0.0 ) );
+	{ float mott = coatFbm( vCoatP * 2.2 ) - 0.5, fine = coatFbm( vCoatP * 38.0 ) - 0.5, top = dot( coatN, vec3( 0.0, 1.0, 0.0 ) );
 	  ${pt ? 'if ( coatE.z > 0.5 ) { float pn = coatFbm( vCoatP * uCoatPatchF + vec3( 7.1, 3.3, 1.7 ) ) + 0.04 * fine; diffuseColor.rgb = mix( diffuseColor.rgb, uCoatPatch, smoothstep( uCoatPatchT - 0.015, uCoatPatchT + 0.015, pn ) ); }' : ''}
 	  diffuseColor.rgb *= 1.0 + coatOn * uCoatK * ( 0.16 * mott + 0.08 * fine - 0.07 * smoothstep( 0.4, 0.95, top ) ); }`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor *= uCoatPalR[ coatI ].x;')

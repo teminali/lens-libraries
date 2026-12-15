@@ -1,0 +1,449 @@
+<!doctype html>
+<!-- A grid city builder on a green coast: lay roads (they join into straights, corners, junctions with kerbs, markings and street lamps), zone residential / commercial / industrial land that grows houses, shops and smoking factories when it touches a road and there is demand, plant parks, bulldoze; cars drive the roads and citizens walk the pavements; the sun crosses the sky and windows and lamps light up at night; money, population, jobs, happiness and RCI demand in the HUD; autosave to localStorage with Continue on the title.
+     Mouse: pick a tool, then left-drag on the ground (roads follow the drag in an L, zones and bulldozing fill the rectangle, parks one cell); right-drag or WASD pans, wheel zooms, Q / E turn the view. Keys 1-6 pick tools, Space pauses time, F cycles the speed, Ctrl+S saves, Esc pauses.
+     The title shows a grown demo town turning slowly; Play clears it for a new city, Continue loads the autosave. ?play=1 starts a new city at once; ?t=240 lays out a demo town and grows it for 240 s first (shots, tests); ?hour=21 sets the clock.
+     How to adapt: TOOLS (costs), ZONES (what grows: building.js kinds, real sizes and storeys, palette, people and jobs per building; BS shrinks real metres to the miniature town), the sim block (demand, taxes, upkeep, happiness), G / CELL (map size), heightAt (the land and the sea).
+     Wiring: sky (its clock drives night: building.js windows glow through the prototypes' update()) -> terrain (water: the sea) -> foliage (forests on the hills, trees and grass that follow the city map: refresh() after edits) -> instanced pools (one InstancedMesh per building variant part: hundreds of buildings in a few dozen draw calls) -> sim every game second -> cars / people on the road graph -> post. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harbourview</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0a0d12; }
+  canvas { display: block; }
+  .cb-top { display: flex; gap: 8px; pointer-events: auto; }
+  .cb-top > div { display: flex; flex-direction: column; justify-content: center; padding: 6px 14px; font: 700 17px var(--u-font); font-variant-numeric: tabular-nums; min-width: 70px; }
+  .cb-top small { font: 600 10px var(--u-font); letter-spacing: .12em; text-transform: uppercase; opacity: .7; }
+  .cb-rci { display: flex; gap: 5px; align-items: flex-end; height: 40px; padding: 6px 12px !important; flex-direction: row !important; }
+  .cb-rci div { width: 10px; position: relative; height: 34px; } .cb-rci i { position: absolute; left: 0; right: 0; bottom: 17px; border-radius: 2px; } .cb-rci b { position: absolute; bottom: -2px; left: 0; right: 0; text-align: center; font: 700 9px var(--u-font); }
+  .cb-rci div::after { content: ''; position: absolute; left: -2px; right: -2px; top: 17px; height: 1px; background: var(--u-line); }
+  .cb-time { display: flex; gap: 4px; align-items: center; padding: 5px 8px !important; flex-direction: row !important; }
+  .cb-time button { font: 700 12px var(--u-font); padding: 6px 9px; border-radius: 6px; border: 1px solid var(--u-line); background: transparent; color: var(--u-fg); cursor: pointer; }
+  .cb-time button.on { background: var(--u-accent); color: var(--u-on-accent); }
+  .cb-tools { display: flex; gap: 6px; padding: 8px; pointer-events: auto; }
+  .cb-tools button { width: 74px; height: 70px; border-radius: var(--u-radius); border: 1px solid var(--u-line); background: rgba(255,255,255,.04); color: var(--u-fg); font: 700 12px var(--u-font); cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; position: relative; }
+  .cb-tools button:hover { background: rgba(255,255,255,.1); } .cb-tools button.on { border-color: var(--u-accent); box-shadow: 0 0 0 2px var(--u-accent) inset; background: rgba(255,255,255,.12); }
+  .cb-tools button small { font: 600 10px var(--u-font); color: var(--u-muted); } .cb-tools kbd { position: absolute; top: 3px; left: 6px; font: 700 10px var(--u-font); opacity: .6; }
+  .cb-tools i { width: 22px; height: 22px; border-radius: 5px; display: block; }
+  .cb-tip { position: fixed; z-index: 40; pointer-events: none; padding: 5px 10px; font: 700 13px var(--u-font); transform: translate(14px, 14px); display: none; border-radius: 6px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+  "lens-graphics/": "../src/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+import { createFoliage } from 'lens-graphics/foliage.js';
+import { createKit } from 'lens-graphics/kit.js';
+import { createBuilding } from 'lens-graphics/building.js';
+import { createFigure } from 'lens-graphics/figure.js';
+import { createParticles } from 'lens-graphics/particles.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createSfx } from 'lens-graphics/sfx.js';
+import { createAudio } from 'lens-graphics/audio.js';
+import { createGameUI } from 'lens-graphics/ui.js';
+import { createQuality } from 'lens-graphics/settings.js';
+import { createRng, createSave } from 'lens-graphics/game.js';
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+
+const q = new URLSearchParams(location.search), SIM = +q.get('t') || 0;
+const seed = testSeed(51); let rng = createRng(seed);
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; // three r186 removed PCFSoftShadowMap (it falls back with a warning)
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 1, 6000);
+const quality = createQuality({ renderer, target: 60, setPixelRatio: false });
+await new Promise((r) => setTimeout(r, 0)); // let the page finish loading before the heavy build
+
+// ---------------------------------------------------------------------------------------------------- 1. land, sea and sky
+const G = 26, CELL = 4, H0 = 4, ORG = -G * CELL / 2;           // city grid: G x G cells of CELL metres, flat at H0
+const cellCenter = (cx, cz) => [ORG + (cx + 0.5) * CELL, ORG + (cz + 0.5) * CELL];
+const cellOf = (x, z) => [Math.floor((x - ORG) / CELL), Math.floor((z - ORG) / CELL)];
+const inG = (cx, cz) => cx >= 0 && cz >= 0 && cx < G && cz < G;
+function heightAt(x, z) {
+  const d = Math.max(Math.abs(x), Math.abs(z)) - (G * CELL / 2 + 4);
+  // hills ring the plain and level off near 60 m: a rise that kept growing (d * d) made kilometre-high walls past the view that shaded the whole town from early afternoon
+  let h = H0 + (d > 0 ? 58 * (1 - Math.exp(-((d / 62) ** 2))) * (0.75 + 0.45 * Math.sin(x * 0.03 + 1) * Math.cos(z * 0.027)) + Math.min(d, 200) * 0.06 : 0);
+  if (x > G * CELL / 2 + 2) h = Math.min(h, H0 - (x - G * CELL / 2 - 2) * 0.32 + 0.4 * Math.sin(z * 0.08));   // the coast: east slopes into the sea
+  if (x < 0) { const k = Math.max(0, Math.min(1, (Math.abs(z + 2) - 5) / 8)); h = h * k + (H0 + Math.max(0, -x - 56) * 0.04) * (1 - k); } // a level corridor for the highway in the west
+  return h;
+}
+const shadowAt = new THREE.Object3D();   // the sun's shadow box follows the point the camera looks at (updateCamera), not the camera 60-90 m up and back
+const sky = createSky({ renderer, scene, time: +q.get('hour') || 10.5, clouds: 0.38, shadowSize: 140, shadowTarget: shadowAt, fogDensity: 0.0014 });
+const terrain = createTerrain({ renderer, scene, camera, height: heightAt, size: 600, water: true, seaLevel: 0, seed, minChunkSize: 16,
+  colors: { grass: 0x5b8030, forest: 0x4a6b2c, dryGrass: 0x6d7c38 } }); // close greens: the biome edges on the flat city plain stay soft
+const kit = createKit({ renderer, scene, sky, seed });
+const mats = kit.materials;
+
+// ---------------------------------------------------------------------------------------------------- 2. the city map
+const T = { EMPTY: 0, ROAD: 1, R: 2, C: 3, I: 4, PARK: 5 };
+let map, bld; // map[i] = tile type; bld[i] = building record or null
+const idx = (cx, cz) => cz * G + cx;
+const isRoad = (cx, cz) => inG(cx, cz) && map[idx(cx, cz)] === T.ROAD;
+const roadNear = (cx, cz, r = 1) => { for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) if ((dx || dz) && Math.abs(dx) + Math.abs(dz) <= r && isRoad(cx + dx, cz + dz)) return true; return false; };
+const ENTRY = { cx: 0, cz: 12 };                               // the highway enters from the west edge here
+
+// ---------------------------------------------------------------------------------------------------- 3. instanced pools: one InstancedMesh per part of each building variant
+function createPool(object, cap = 256, shadows = true) {
+  object.updateMatrixWorld(true); const parts = [], tmp = new THREE.Matrix4();
+  object.traverseVisible((m) => { if (!m.isMesh) return;
+    if (m.isInstancedMesh) for (let i = 0; i < m.count; i++) { m.getMatrixAt(i, tmp); parts.push({ geo: m.geometry, mat: m.material, local: m.matrixWorld.clone().multiply(tmp) }); }
+    else parts.push({ geo: m.geometry, mat: m.material, local: m.matrixWorld.clone() }); });
+  // group parts that share geometry + material into one InstancedMesh
+  const groups = new Map(); for (const p of parts) { const k = p.geo.uuid + p.mat.uuid; if (!groups.has(k)) groups.set(k, { geo: p.geo, mat: p.mat, locals: [] }); groups.get(k).locals.push(p.local); }
+  const ims = [...groups.values()].map((g) => { const im = new THREE.InstancedMesh(g.geo, g.mat, cap * g.locals.length); im.count = 0; im.castShadow = shadows; im.receiveShadow = true; im.frustumCulled = false; scene.add(im); return { im, locals: g.locals }; });
+  const items = [], M = new THREE.Matrix4();
+  const write = (i) => { const it = items[i]; for (const { im, locals } of ims) for (let k = 0; k < locals.length; k++) im.setMatrixAt(i * locals.length + k, M.multiplyMatrices(it.matrix, locals[k])); };
+  const flush = () => { for (const { im, locals } of ims) { im.count = items.length * locals.length; im.visible = im.count > 0; im.instanceMatrix.needsUpdate = true; } };
+  return {
+    get count() { return items.length; },
+    add(matrix) { if (items.length >= cap) return null; const h = { matrix: matrix.clone(), i: items.length }; items.push(h); write(h.i); flush(); return h; },
+    set(h, matrix) { h.matrix.copy(matrix); write(h.i); for (const { im } of ims) im.instanceMatrix.needsUpdate = true; },
+    remove(h) { const last = items.pop(); if (last !== h) { items[h.i] = last; last.i = h.i; write(h.i); } flush(); },
+    clear() { items.length = 0; flush(); },
+  };
+}
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _p = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+const place = (x, y, z, rot = 0, sy = 1, sx = 1, sz = 1) => _m.compose(_p.set(x, y, z), _q.setFromAxisAngle(UP, rot), _s.set(sx, sy, sz));
+
+// ---------------------------------------------------------------------------------------------------- 4. what grows: building variants per zone, parks, roads, lamps
+// Every building is a createBuilding (building.js) house, built once per variant at real size, shrunk by BS (the town is a miniature: one CELL is
+// CELL / BS metres of real town) and drawn as an instanced pool, so a city of 300 houses costs one draw per material. kind: any building.js kind;
+// w / d / floors: its size in real metres and storeys; palette: building.js palette; chimney / tank: industrial extras. floors also sets people / jobs.
+const BS = 0.4, protos = [];
+const ZONES = {
+  [T.R]: { name: 'Residential', color: '#5ad66a', people: [5, 8, 12], jobs: 0, variants: [
+    { kind: 'cottage', floors: 1, w: 7.6, d: 7 }, { kind: 'cottage', floors: 2, w: 7.4, d: 7.4 }, { kind: 'medieval', floors: 2, w: 7.8, d: 7.2 },
+    { kind: 'mediterranean', floors: 2, w: 8, d: 7.6 }, { kind: 'apartment', floors: 3, w: 8.4, d: 8.2 }] },
+  [T.C]: { name: 'Commercial', color: '#4aa8ff', people: [0, 0, 0], jobs: 8, variants: [
+    { kind: 'shop', floors: 2, w: 8.2, d: 8 }, { kind: 'shop', floors: 3, w: 8, d: 8.2 }, { kind: 'apartment', floors: 4, w: 8.4, d: 8.4 }, { kind: 'tower', floors: 7, w: 8.4, d: 8.4 }] },
+  [T.I]: { name: 'Industrial', color: '#f2c13a', people: [0, 0, 0], jobs: 12, variants: [
+    { kind: 'barn', floors: 1, w: 8.6, d: 7.6, chimney: true, palette: { wall: 'brick', soffit: 'brick' } }, { kind: 'barn', floors: 1, w: 8.4, d: 8, palette: { wall: 'corrugated', soffit: 'corrugated' } },
+    { kind: 'barn', floors: 1, w: 7.4, d: 8.4, tank: true }] },
+};
+// building.js houses come with their garden (stepping-stone path, path lights, gravel / paving apron) reaching up to 12 m out, so their bounds would
+// shrink the house to a third of BS: crop each house to its lot (footprint + LOT metres: eaves, steps) and size it by what is left.
+const LOT = 1.2;
+function cropToLot(b) {
+  const xs = b.footprint.map((p) => p[0]), zs = b.footprint.map((p) => p[1]), x0 = Math.min(...xs) - LOT, x1 = Math.max(...xs) + LOT, z0 = Math.min(...zs) - LOT, z1 = Math.max(...zs) + LOT;
+  const inLot = (v) => v.x >= x0 && v.x <= x1 && v.z >= z0 && v.z <= z1, v = new THREE.Vector3(), c = new THREE.Vector3(), M = new THREE.Matrix4(), box = new THREE.Box3(), gb = new THREE.Box3();
+  b.object.updateMatrixWorld(true);
+  b.object.traverse((m) => { if (!m.isMesh) return; const g = m.geometry;
+    if (m.isInstancedMesh) { let n = 0; for (let i = 0; i < m.count; i++) { m.getMatrixAt(i, M); if (inLot(v.setFromMatrixPosition(M).applyMatrix4(m.matrixWorld))) { m.setMatrixAt(n++, M); g.computeBoundingBox(); box.union(gb.copy(g.boundingBox).applyMatrix4(M).applyMatrix4(m.matrixWorld)); } } m.count = n; m.boundingBox = m.boundingSphere = null; return; }
+    if (g.groups.length > 1) { box.expandByObject(m); return; }   // multi-material geometry: keep whole
+    const pos = g.attributes.position, idx = g.index ? g.index.array : Array.from({ length: pos.count }, (_, i) => i), keep = [];
+    for (let i = 0; i < idx.length; i += 3) { c.set(0, 0, 0); for (let k = 0; k < 3; k++) c.add(v.fromBufferAttribute(pos, idx[i + k]).applyMatrix4(m.matrixWorld)); if (inLot(c.divideScalar(3))) keep.push(idx[i], idx[i + 1], idx[i + 2]); }
+    for (const i of keep) box.expandByPoint(v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld));   // the box of what is kept (geometry bounds count dropped vertices too)
+    if (keep.length < idx.length) g.setIndex(keep); });
+  return box;
+}
+for (const [z, Z] of Object.entries(ZONES)) Z.pools = Z.variants.map((v, k) => {
+  const b = createBuilding({ renderer, scene, sky, materials: mats, heightAt: () => 0, kind: v.kind, seed: 7 + k * 13 + +z * 5, width: v.w, depth: v.d, storeys: v.floors,
+    palette: v.palette, interior: false, furnish: false, maxLights: 0, lod: false, textures: 'now' });
+  scene.remove(b.object); protos.push(b);   // the original stays out of the scene; its update() still drives the window glow the pool shares at dusk
+  const box = cropToLot(b), size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3()), s = Math.min(BS, (CELL - 0.5) / Math.max(size.x, size.z));
+  const g = new THREE.Group(), inner = new THREE.Group(); b.object.position.set(-c.x, 0, -c.z); inner.add(b.object); inner.scale.setScalar(s); inner.position.y = 0.16; g.add(inner);
+  const pad = new THREE.Mesh(kit.box(CELL - 0.2, 0.16, CELL - 0.2), kit.material('concrete')); pad.position.y = 0.08; g.add(pad);
+  const hx = size.x * s / 2, hz = size.z * s / 2;
+  if (v.chimney) { const c = new THREE.Mesh(kit.lathe([[0, 0], [0.3, 0], [0.2, 4.4], [0.26, 4.55], [0.26, 4.8], [0, 4.8]], { segments: 14 }), kit.material('brick')); c.position.set(Math.min(hx + 0.25, CELL / 2 - 0.35), 0.16, -Math.min(hz, CELL / 2 - 0.4) + 0.3); g.add(c); v.smokeAt = [c.position.x, 5, c.position.z]; }
+  if (v.tank) { const t = kit.tank({ radius: 0.9, height: 2.6 }); t.object.scale.setScalar(0.5); t.object.position.set(-CELL / 2 + 0.55, 0.16, CELL / 2 - 0.55); g.add(t.object); }
+  return createPool(g, 220);
+});
+const parkProto = (() => { const g = new THREE.Group();
+  const lawn = new THREE.Mesh(kit.box(CELL - 0.2, 0.12, CELL - 0.2), new THREE.MeshStandardMaterial({ color: 0x3f6a2a, roughness: 0.95 })); lawn.position.y = 0.06; g.add(lawn);
+  for (const [w, d, x, z] of [[CELL - 0.3, 0.3, 0, -1.8], [CELL - 0.3, 0.3, 0, 1.8], [0.3, 1.2, -1.8, -1.05], [0.3, 1.2, -1.8, 1.05], [0.3, 1.2, 1.8, -1.05], [0.3, 1.2, 1.8, 1.05]]) { const h = new THREE.Mesh(kit.roundedBox(w, 0.5, d, 0.1), new THREE.MeshStandardMaterial({ color: 0x2c4d1e, roughness: 1 })); h.position.set(x, 0.3, z); g.add(h); }
+  const path = new THREE.Mesh(kit.box(CELL - 0.4, 0.13, 0.7), mats.get('cobble', { mapping: 'world', scale: 0.5 })); path.position.y = 0.07; g.add(path);
+  const fountain = new THREE.Mesh(kit.lathe([[0, 0], [0.75, 0], [0.75, 0.35], [0.62, 0.35], [0.6, 0.12], [0.14, 0.12], [0.12, 0.8], [0.3, 0.85], [0.28, 0.95], [0, 0.95]], { segments: 24 }), kit.material('stone')); fountain.position.y = 0.12; g.add(fountain);
+  const water = new THREE.Mesh(new THREE.CircleGeometry(0.6, 24).rotateX(-Math.PI / 2), new THREE.MeshPhysicalMaterial({ color: 0x2a6a8a, roughness: 0.05, metalness: 0.1, clearcoat: 1 })); water.position.y = 0.4; g.add(water);
+  return createPool(g, 200); })();
+const unit = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+const asphalt = new THREE.InstancedMesh(unit, mats.get('asphalt', { mapping: 'world', dirt: 0.3 }), G * G * 5); asphalt.receiveShadow = true; asphalt.frustumCulled = false; scene.add(asphalt);
+const kerbs = new THREE.InstancedMesh(unit, mats.get('concrete', { mapping: 'world', color: 0xb8b2a6 }), G * G * 8); kerbs.receiveShadow = kerbs.castShadow = true; kerbs.frustumCulled = false; scene.add(kerbs);
+const marks = new THREE.InstancedMesh(unit, new THREE.MeshStandardMaterial({ color: 0xe8e2c8, roughness: 0.6 }), G * G * 8); marks.frustumCulled = false; scene.add(marks);
+const lampPool = createPool((() => { const g = new THREE.Group(), l = kit.props('lamp', [{ position: [0, 0, 0] }]).object; l.scale.setScalar(0.55); g.add(l); return g; })(), 400);
+const zoneTint = Object.fromEntries([T.R, T.C, T.I].map((z) => { const im = new THREE.InstancedMesh(new THREE.PlaneGeometry(CELL - 0.5, CELL - 0.5).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: ZONES[z].color, transparent: true, opacity: 0.32, depthWrite: false }), G * G); im.count = 0; im.frustumCulled = false; im.renderOrder = 2; scene.add(im); return [z, im]; }));
+const ghost = new THREE.InstancedMesh(new THREE.PlaneGeometry(CELL - 0.2, CELL - 0.2).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45, depthWrite: false }), G * G); ghost.count = 0; ghost.frustumCulled = false; ghost.renderOrder = 3; scene.add(ghost);
+// roads: each cell is cut into a 3 x 3 grid (pavement corners, asphalt centre, an arm or a kerb on each side), markings along the arms, a lamp on every other cell
+function rebuildRoads() {
+  let a = 0, k = 0, mk = 0; lampPool.clear();
+  const ROAD = 2.8, SIDE = (CELL - ROAD) / 2, y = H0;
+  for (let cz = 0; cz < G; cz++) for (let cx = 0; cx < G; cx++) {
+    if (!isRoad(cx, cz)) continue; const [x, z] = cellCenter(cx, cz);
+    const n = [isRoad(cx, cz - 1) || (cz === 0 && false), isRoad(cx + 1, cz), isRoad(cx, cz + 1), isRoad(cx - 1, cz) || (cx === ENTRY.cx && cz === ENTRY.cz)];
+    asphalt.setMatrixAt(a++, place(x, y - 0.4, z, 0, 0.45, ROAD, ROAD));
+    const arms = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+    arms.forEach(([dx, dz], s) => { const ox = dx * (ROAD / 2 + SIDE / 2), oz = dz * (ROAD / 2 + SIDE / 2), sx = dx ? SIDE : ROAD, sz = dz ? SIDE : ROAD;
+      if (n[s]) { asphalt.setMatrixAt(a++, place(x + ox, y - 0.4, z + oz, 0, 0.45, sx, sz)); if (n.filter(Boolean).length <= 2) for (const t of [0.2, 0.75]) { const len = 0.55; marks.setMatrixAt(mk++, place(x + dx * (ROAD / 2 + SIDE) * t + dx * 0.1, y + 0.051, z + dz * (ROAD / 2 + SIDE) * t + dz * 0.1, 0, 0.01, dx ? len : 0.12, dz ? len : 0.12)); } }
+      else kerbs.setMatrixAt(k++, place(x + ox, y - 0.4, z + oz, 0, 0.58, sx, sz)); });
+    for (const [dx, dz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) kerbs.setMatrixAt(k++, place(x + dx * (ROAD / 2 + SIDE / 2), y - 0.4, z + dz * (ROAD / 2 + SIDE / 2), 0, 0.58, SIDE, SIDE));
+    if ((cx + cz) % 2 === 0) { const side = !n[2] ? [0, 1] : !n[0] ? [0, -1] : !n[1] ? [1, 0] : [-1, 0]; lampPool.add(place(x + side[0] * (CELL / 2 - 0.3), y + 0.18, z + side[1] * (CELL / 2 - 0.3), Math.atan2(-side[0], -side[1]))); }
+  }
+  // the highway west of the map edge
+  for (let i = 1; i <= 14; i++) { const [x, z] = cellCenter(ENTRY.cx - i, ENTRY.cz); asphalt.setMatrixAt(a++, place(x, heightAt(x, z) - 0.4, z, 0, 0.45, CELL, ROAD)); for (const s of [-1, 1]) kerbs.setMatrixAt(k++, place(x, heightAt(x, z) - 0.4, z + s * (ROAD / 2 + SIDE / 2), 0, 0.58, CELL, SIDE)); marks.setMatrixAt(mk++, place(x, heightAt(x, z) + 0.051, z, 0, 0.01, 1.4, 0.12)); }
+  asphalt.count = a; kerbs.count = k; marks.count = mk; asphalt.instanceMatrix.needsUpdate = kerbs.instanceMatrix.needsUpdate = marks.instanceMatrix.needsUpdate = true;
+}
+function rebuildZoneTint() {
+  for (const z of [T.R, T.C, T.I]) zoneTint[z].count = 0;
+  for (let cz = 0; cz < G; cz++) for (let cx = 0; cx < G; cx++) { const t = map[idx(cx, cz)]; if (zoneTint[t] && !bld[idx(cx, cz)]) { const [x, z] = cellCenter(cx, cz); zoneTint[t].setMatrixAt(zoneTint[t].count++, place(x, H0 + 0.06, z)); } }
+  for (const z of [T.R, T.C, T.I]) zoneTint[z].instanceMatrix.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------------------------------------------- 5. forests, park trees and grass that follow the map
+const cityAt = (x, z) => { const [cx, cz] = cellOf(x, z); return inG(cx, cz) ? map[idx(cx, cz)] : -1; };
+const parkAt = (x, z) => { const [cx, cz] = cellOf(x, z); if (cityAt(x, z) !== T.PARK) return false; const [px, pz] = cellCenter(cx, cz); return Math.abs(x - px) < 1.4 && Math.abs(z - pz) > 0.7 && Math.abs(z - pz) < 1.4; };
+// the hills: planted once (the cells outside the city grid never change)
+const foliage = createFoliage({ renderer, scene, heightAt, seed, area: 420, viewDistance: 360, rules: [
+  { species: 'pine', density: 3.2, scale: [0.7, 1.1], where: (x, z, h) => cityAt(x, z) < 0 && h > H0 + 1.5 && x < G * CELL / 2 + 4 },
+  { species: 'oak', density: 0.9, scale: [0.6, 0.95], where: (x, z, h) => cityAt(x, z) < 0 && h > H0 + 0.6 && h < H0 + 14 },
+  { species: 'grass', density: 22, clump: 0.5, where: (x, z, h) => cityAt(x, z) < 0 && h > 1.5 && !(Math.abs(z + 2) < 3 && x < ORG + 2) },
+  { species: 'flowers', density: 2, clump: 0.8, where: (x, z, h) => cityAt(x, z) < 0 && h > 2 },
+  { species: 'rock', density: 0.2, where: (x, z, h) => cityAt(x, z) < 0 && h > H0 + 3 },
+] });
+// the city's own greenery (park trees, grass on empty lots) follows the map: a foliage system over the grid, made again after edits (planted cells are cached)
+let cityFoliage = null;
+function replantCity() {
+  cityFoliage?.dispose();
+  cityFoliage = createFoliage({ scene, heightAt, seed: seed + 1, area: { minX: ORG, maxX: -ORG, minZ: ORG, maxZ: -ORG }, cellSize: 16, viewDistance: 260, rules: [
+    { species: 'oak', density: 6, scale: [0.35, 0.5], clump: 0, where: parkAt },
+    { species: 'flowers', density: 18, clump: 0.3, where: (x, z) => cityAt(x, z) === T.PARK && !parkAt(x, z) && Math.abs(z - cellCenter(...cellOf(x, z))[1]) > 0.5 },
+    { species: 'grass', density: 26, clump: 0.5, where: (x, z) => cityAt(x, z) === T.EMPTY },
+  ] });
+}
+let foliageDirty = 0;
+
+// ---------------------------------------------------------------------------------------------------- 6. tools and editing
+const TOOLS = [
+  { id: 'road', name: 'Road', key: '1', cost: 10, color: '#9aa0a8' }, { id: 'R', name: 'Homes', key: '2', cost: 4, color: ZONES[T.R].color, zone: T.R },
+  { id: 'C', name: 'Shops', key: '3', cost: 6, color: ZONES[T.C].color, zone: T.C }, { id: 'I', name: 'Industry', key: '4', cost: 6, color: ZONES[T.I].color, zone: T.I },
+  { id: 'park', name: 'Park', key: '5', cost: 60, color: '#2f9a4a' }, { id: 'doze', name: 'Bulldoze', key: '6', cost: 2, color: '#ff6a50' },
+];
+let tool = TOOLS[0];
+function cellsFor(t, a, b) { // the cells a drag covers: roads go along x then z (an L), everything else fills the rectangle
+  const out = [];
+  if (t.id === 'road') { const sx = Math.sign(b[0] - a[0]), sz = Math.sign(b[1] - a[1]); for (let x = a[0]; x !== b[0] + sx || (sx === 0 && x === a[0]); x += sx || 1) { out.push([x, a[1]]); if (!sx) break; } for (let z = a[1] + sz; sz && z !== b[1] + sz; z += sz) out.push([b[0], z]); }
+  else if (t.id === 'park') out.push(b);
+  else for (let z = Math.min(a[1], b[1]); z <= Math.max(a[1], b[1]); z++) for (let x = Math.min(a[0], b[0]); x <= Math.max(a[0], b[0]); x++) out.push([x, z]);
+  return out.filter(([x, z]) => inG(x, z));
+}
+function applies(t, cx, cz) { const m = map[idx(cx, cz)]; if (t.id === 'doze') return m !== T.EMPTY; if (t.id === 'road') return m !== T.ROAD; if (t.zone) return m === T.EMPTY || (m >= T.R && m <= T.I && m !== t.zone && !bld[idx(cx, cz)]); return m === T.EMPTY; }
+function apply(t, cells, quiet = false) {
+  const list = cells.filter(([x, z]) => applies(t, x, z)); const cost = list.length * t.cost;
+  if (!list.length) return 0;
+  if (cost > money) { if (!quiet) { ui.toast('Not enough money', { kind: 'bad', time: 1.4 }); sfx.play('ui-error', { volume: 0.4 }); } return 0; }
+  money -= cost;
+  for (const [cx, cz] of list) { const i = idx(cx, cz);
+    if (bld[i]) demolish(i);
+    map[i] = t.id === 'road' ? T.ROAD : t.id === 'park' ? T.PARK : t.id === 'doze' ? T.EMPTY : t.zone;
+    if (t.id === 'park') { const [x, z] = cellCenter(cx, cz); bld[i] = { kind: 'park', h: parkProto.add(place(x, H0, z)) }; } }
+  rebuildRoads(); rebuildZoneTint(); foliageDirty = 0.4;
+  if (!quiet) { sfx.play(t.id === 'doze' ? 'impact-wood' : t.id === 'road' ? 'step-gravel' : 'ui-confirm', { volume: 0.5 }); for (const [cx, cz] of list.slice(0, 12)) { const [x, z] = cellCenter(cx, cz); dust.moveTo(_p.set(x, H0 + 0.3, z)); dust.burst(3); } }
+  return list.length;
+}
+function demolish(i) { const b = bld[i]; if (!b) return; (b.kind === 'park' ? parkProto : ZONES[b.zone].pools[b.variant]).remove(b.h); if (b.smoke) { b.smoke.dispose(); smokes--; } bld[i] = null; }
+function grow(cx, cz, zone, variant = rng.int(0, ZONES[zone].variants.length - 1), built = 0) {
+  const i = idx(cx, cz), [x, z] = cellCenter(cx, cz), v = ZONES[zone].variants[variant];
+  const face = isRoad(cx, cz + 1) ? 0 : isRoad(cx + 1, cz) ? Math.PI / 2 : isRoad(cx, cz - 1) ? Math.PI : -Math.PI / 2;   // fronts face the road
+  const b = { kind: 'bld', zone, variant, x, z, rot: face, built, people: ZONES[zone].people[Math.min(2, v.floors - 1)] || 0, jobs: ZONES[zone].jobs * (zone === T.C ? Math.max(1, v.floors - 1) : 1) };
+  b.h = ZONES[zone].pools[variant].add(place(x, H0, z, face, Math.max(0.02, built)));
+  if (v.chimney && smokes < 14) { smokes++; const c = new THREE.Vector3(...v.smokeAt).applyAxisAngle(UP, face); b.smoke = createParticles({ scene, preset: 'smoke', position: [x + c.x, H0 + c.y, z + c.z], scale: 0.55, rate: 0.6 }); }
+  bld[i] = b; if (!fast && !built) { dust.moveTo(_p.set(x, H0 + 0.4, z)); dust.burst(10); }
+  return b;
+}
+let smokes = 0;
+
+// ---------------------------------------------------------------------------------------------------- 7. the simulation (every game second)
+let money, day, pop, jobs, happy, demand = { R: 0, C: 0, I: 0 }, simT = 0, speed = 1, fast = false, stats = { roads: 0, parks: 0 };
+function simulate() {
+  let people = 0, cj = 0, ij = 0, roads = 0, parks = 0, growing = [];
+  for (let i = 0; i < G * G; i++) { const b = bld[i], m = map[i]; if (m === T.ROAD) roads++; if (m === T.PARK) parks++;
+    if (b?.kind === 'bld' && b.built >= 1) { people += b.people; if (b.zone === T.C) cj += b.jobs; if (b.zone === T.I) ij += b.jobs; } }
+  pop = people; jobs = cj + ij; stats = { roads, parks };
+  demand.R = Math.max(-1, Math.min(1, (jobs * 1.15 + 30 - pop) / 60));
+  demand.C = Math.max(-1, Math.min(1, (pop * 0.3 - cj + 8) / 30));
+  demand.I = Math.max(-1, Math.min(1, (pop * 0.45 - ij + 12) / 36));
+  // happiness: parks near homes, factories near homes, work for everyone
+  let hs = 0, hn = 0;
+  for (let cz = 0; cz < G; cz++) for (let cx = 0; cx < G; cx++) { const b = bld[idx(cx, cz)]; if (b?.kind !== 'bld' || b.zone !== T.R || b.built < 1) continue;
+    let h = 62; for (let dz = -3; dz <= 3; dz++) for (let dx = -3; dx <= 3; dx++) { if (!inG(cx + dx, cz + dz)) continue; const m = map[idx(cx + dx, cz + dz)], d = Math.abs(dx) + Math.abs(dz); if (m === T.PARK && d <= 3) h += 9 / (1 + d * 0.5); if (m === T.I && d <= 3) h -= 7 / (1 + d * 0.5); }
+    hs += Math.max(0, Math.min(100, h)); hn++; }
+  const unemployed = Math.max(0, pop * 0.6 - jobs) / Math.max(1, pop);
+  happy = hn ? Math.round(Math.max(0, Math.min(100, hs / hn - unemployed * 40))) : 70;
+  money += pop * 0.06 * (0.6 + happy / 250) + jobs * 0.03 - roads * 0.015 - parks * 0.06;
+  // growth: empty zoned cells by a road, where there is demand
+  for (let cz = 0; cz < G; cz++) for (let cx = 0; cx < G; cx++) { const i = idx(cx, cz), m = map[i]; if (m < T.R || m > T.I || bld[i] || !roadNear(cx, cz) || !connected(cx, cz)) continue;
+    const d = demand[{ [T.R]: 'R', [T.C]: 'C', [T.I]: 'I' }[m]]; if (d > 0 && rng.chance(0.06 + d * 0.22)) growing.push([cx, cz, m]); }
+  for (const [cx, cz, m] of growing.slice(0, 4)) grow(cx, cz, m);
+  if (growing.length) rebuildZoneTint();
+}
+// a zone cell only grows when its road reaches the highway (flood fill from the entry, cached until roads change)
+let reach = null;
+function connected(cx, cz) {
+  if (!reach) { reach = new Uint8Array(G * G); const st = isRoad(ENTRY.cx, ENTRY.cz) ? [[ENTRY.cx, ENTRY.cz]] : []; while (st.length) { const [x, z] = st.pop(); if (!isRoad(x, z) || reach[idx(x, z)]) continue; reach[idx(x, z)] = 1; st.push([x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]); } }
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (inG(cx + dx, cz + dz) && reach[idx(cx + dx, cz + dz)]) return true; return false;
+}
+
+// ---------------------------------------------------------------------------------------------------- 8. traffic: cars and walkers on the road graph
+const carProtos = [0xc8382a, 0x2a5ac8, 0xe8e4dc, 0x1c1e22, 0x3a7a4a, 0xd8a020].map((color) => kit.props('car', [{ position: [0, 0, 0], color }]).object);
+const cars = [], walkers = [], WALK_FIG = [{ kind: 'human', build: 'male', seed: 11, outfit: { jacket: true, trousers: 'long', boots: true }, colors: { jacket: '#3a4a6a' } }, { kind: 'human', build: 'female', seed: 12, outfit: { coat: true, trousers: 'long' }, colors: { coat: '#8a3a3a' } }, { kind: 'elder', seed: 13 }];
+const neigh = (cx, cz) => [[0, -1], [1, 0], [0, 1], [-1, 0]].filter(([dx, dz]) => isRoad(cx + dx, cz + dz)).map(([dx, dz]) => [cx + dx, cz + dz]);
+function spawnMover(list, make, side, speed0) {
+  const roads = []; for (let i = 0; i < G * G; i++) if (map[i] === T.ROAD && reach?.[i]) roads.push([i % G, Math.floor(i / G)]); if (roads.length < 2) return;
+  const a = rng.pick(roads), n = neigh(...a); if (!n.length) return;
+  list.push({ obj: make(), from: a, to: rng.pick(n), t: rng.next(), side, speed: speed0 * rng.float(0.85, 1.15), rot: 0 });
+}
+function stepMover(m, dt) {
+  if (!isRoad(...m.from) || !isRoad(...m.to)) { m.dead = true; return; }
+  m.t += m.speed * dt / CELL;
+  if (m.t >= 1) { m.t -= 1; const n = neigh(...m.to).filter(([x, z]) => x !== m.from[0] || z !== m.from[1]); m.from = m.to; m.to = n.length ? rng.pick(n) : neigh(...m.from)[0] || m.from; }
+  const [x0, z0] = cellCenter(...m.from), [x1, z1] = cellCenter(...m.to), dx = x1 - x0, dz = z1 - z0, l = Math.hypot(dx, dz) || 1;
+  const x = x0 + dx * m.t + (-dz / l) * -m.side, z = z0 + dz * m.t + (dx / l) * -m.side, want = Math.atan2(dx, dz);
+  let d = Math.atan2(Math.sin(want - m.rot), Math.cos(want - m.rot)); m.rot += d * Math.min(1, dt * 6);
+  m.obj.object ? (m.obj.object.position.set(x, H0 + 0.17, z), m.obj.object.rotation.y = m.rot) : (m.obj.position.set(x, H0 + 0.05, z), m.obj.rotation.y = m.rot);
+}
+
+// ---------------------------------------------------------------------------------------------------- 9. UI
+const sfx = createSfx();
+const audio = createAudio({ wind: 0.2, coast: 0.35, forest: 0.25, time: sky.time });
+const dust = createParticles({ scene, preset: 'dust', emitting: false, scale: 0.8 });
+const save = createSave('lens-harbourview', { version: 1, defaults: { city: null } });
+const ui = createGameUI({ theme: 'glass', title: 'HARBOURVIEW', subtitle: 'Lay roads from the highway, zone homes, shops and industry, plant parks and grow a happy harbour town.',
+  camera, sfx, quality, audio, continue: !!save.get('city'), start: q.has('play') || SIM ? 'play' : 'title', hintTime: 30,
+  controls: [{ action: 'build', label: 'Build (drag)', keys: 'Mouse0' }, { action: 'pan', label: 'Pan', keys: 'WASD' }, { action: 'turn', label: 'Turn view', keys: ['KeyQ', 'KeyE'] }, { action: 'zoom', label: 'Zoom', keys: 'Mouse' }] });
+const el = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.firstElementChild; };
+const topEl = ui.hud.add('top-left', el(`<div class="cb-top"><div class="lgu-card"><small>Funds</small><span id="money"></span></div><div class="lgu-card"><small>Population</small><span id="pop"></span></div><div class="lgu-card"><small>Jobs</small><span id="jobs"></span></div><div class="lgu-card"><small>Happiness</small><span id="happy"></span></div>
+  <div class="lgu-card cb-rci"><div><i id="dR" style="background:${ZONES[T.R].color}"></i><b>R</b></div><div><i id="dC" style="background:${ZONES[T.C].color}"></i><b>C</b></div><div><i id="dI" style="background:${ZONES[T.I].color}"></i><b>I</b></div></div></div>`));
+const timeEl = ui.hud.add('top-right', el(`<div class="cb-top"><div class="lgu-card"><small id="day"></small><span id="clock"></span></div><div class="lgu-card cb-time"><button data-s="0">❚❚</button><button data-s="1">▶</button><button data-s="3">▶▶</button><button data-s="8">▶▶▶</button></div></div>`));
+timeEl.querySelectorAll('button').forEach((b) => (b.onclick = () => { speed = +b.dataset.s; ui.sound('click'); }));
+const toolsEl = ui.hud.add('bottom-center', el(`<div class="cb-tools lgu-panel">${TOOLS.map((t) => `<button data-t="${t.id}"><kbd>${t.key}</kbd><i style="background:${t.color}"></i>${t.name}<small>$${t.cost}${t.id === 'road' || t.zone || t.id === 'doze' ? ' / cell' : ''}</small></button>`).join('')}</div>`));
+toolsEl.querySelectorAll('button').forEach((b) => (b.onclick = () => { tool = TOOLS.find((t) => t.id === b.dataset.t); ui.sound('click'); }));
+const tip = el(`<div class="cb-tip lgu-card"></div>`); ui.root.appendChild(tip);
+
+// ---------------------------------------------------------------------------------------------------- 10. save / load / new city
+function serialize() { return { v: 1, map: Array.from(map), b: bld.map((b) => b?.kind === 'bld' ? [b.zone, b.variant] : null), money: Math.round(money), day, hour: sky.time, seed }; }
+function saveCity(toast = true) { save.set('city', serialize()); if (toast && !fast) ui.toast('City saved', { kind: 'good', time: 1.4 }); }
+function clearCity() { if (bld) for (let i = 0; i < G * G; i++) demolish(i); for (const c of cars) c.obj.removeFromParent(); for (const w of walkers) w.obj.object.visible = false; walkerPool.push(...walkers.map((w) => w.obj)); cars.length = walkers.length = 0; smokes = 0; }
+const walkerPool = [];
+function newCity(data) {
+  clearCity(); map = new Uint8Array(G * G); bld = Array(G * G).fill(null); money = 12000; day = 1; reach = null;
+  if (data) { map.set(data.map); money = data.money; day = data.day; sky.setTime(data.hour); data.b.forEach((b, i) => { if (b) grow(i % G, Math.floor(i / G), b[0], b[1], 1); else if (map[i] === T.PARK) { const [x, z] = cellCenter(i % G, Math.floor(i / G)); bld[i] = { kind: 'park', h: parkProto.add(place(x, H0, z)) }; } }); }
+  else for (let x = 0; x <= 4; x++) map[idx(x, ENTRY.cz)] = T.ROAD; // a stub of road from the highway
+  rebuildRoads(); rebuildZoneTint(); reach = null; simulate(); foliageDirty = 0.01;
+}
+let titleDemo = false; // the title shows a grown demo town; Play clears it for a new city
+ui.on('play', (e) => { audio.start(); if (e?.continued && save.get('city')) newCity(save.get('city')); else if (titleDemo) { newCity(null); Object.assign(cam, CAM0); } titleDemo = false; });
+
+// ---------------------------------------------------------------------------------------------------- 11. camera, mouse, keys
+const CAM0 = { x: -18, z: 8, dist: 92, tdist: 92, yaw: -0.5, tyaw: -0.5 }, cam = { ...CAM0, pitch: 0.82 };
+const keys = new Set(); let mouse = { x: 0, y: 0 }, drag = null, pan = null;
+function updateCamera(dt) {
+  let mx = 0, mz = 0; const sp = cam.dist * 0.7 * dt;
+  if (keys.has('KeyW') || keys.has('ArrowUp')) mz -= 1; if (keys.has('KeyS') || keys.has('ArrowDown')) mz += 1; if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1; if (keys.has('KeyD') || keys.has('ArrowRight')) mx += 1;
+  const c = Math.cos(cam.yaw), s = Math.sin(cam.yaw);
+  cam.x = Math.max(-70, Math.min(70, cam.x + (mx * c + mz * s) * sp)); cam.z = Math.max(-70, Math.min(70, cam.z + (-mx * s + mz * c) * sp));
+  if (ui.state === 'title') cam.tyaw += dt * 0.05; // the title turns slowly round the town
+  cam.dist += (cam.tdist - cam.dist) * Math.min(1, dt * 8); cam.yaw += (cam.tyaw - cam.yaw) * Math.min(1, dt * 6);
+  cam.off = (cam.off || 0) + ((ui.state === 'title' ? 24 : 0) - (cam.off || 0)) * Math.min(1, dt * 3);   // on the title the view aims left of the town so it sits right of the title text
+  const p = cam.pitch + (cam.dist - 92) * 0.0025, lx = cam.x - Math.cos(cam.yaw) * cam.off, lz = cam.z + Math.sin(cam.yaw) * cam.off;
+  camera.position.set(lx + Math.sin(cam.yaw) * Math.cos(p) * cam.dist, H0 + Math.sin(p) * cam.dist, lz + Math.cos(cam.yaw) * Math.cos(p) * cam.dist); camera.lookAt(lx, H0, lz); shadowAt.position.set(lx, H0, lz);
+}
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -H0), hitP = new THREE.Vector3();
+function cellUnder(sx, sy) { ndc.set(sx / innerWidth * 2 - 1, -sy / innerHeight * 2 + 1); ray.setFromCamera(ndc, camera); if (!ray.ray.intersectPlane(groundPlane, hitP)) return null; const c = cellOf(hitP.x, hitP.z); return inG(...c) ? c : null; }
+const dom = renderer.domElement;
+dom.addEventListener('contextmenu', (e) => e.preventDefault());
+dom.addEventListener('mousedown', (e) => { if (!ui.playing) return; if (e.button === 2 || e.button === 1) { pan = { x: e.clientX, y: e.clientY }; return; } const c = cellUnder(e.clientX, e.clientY); if (c) drag = { a: c, b: c }; });
+dom.addEventListener('mousemove', (e) => { mouse = { x: e.clientX, y: e.clientY };
+  if (pan) { const k = cam.dist / innerHeight * 1.3, dx = e.clientX - pan.x, dy = e.clientY - pan.y, c = Math.cos(cam.yaw), s = Math.sin(cam.yaw); cam.x -= (dx * c + dy * s) * k; cam.z -= (-dx * s + dy * c) * k; pan = { x: e.clientX, y: e.clientY }; }
+  if (drag) { const c = cellUnder(e.clientX, e.clientY); if (c) drag.b = c; } });
+addEventListener('mouseup', (e) => { if (e.button !== 0) { pan = null; return; } if (drag && ui.playing) { const n = apply(tool, cellsFor(tool, drag.a, drag.b)); if (n && tool.id === 'road') reach = null; } drag = null; });
+dom.addEventListener('wheel', (e) => { cam.tdist = Math.max(28, Math.min(150, cam.tdist * (1 + Math.sign(e.deltaY) * 0.1))); }, { passive: true });
+addEventListener('keydown', (e) => {
+  keys.add(e.code); if (!ui.playing) return;
+  if ((e.ctrlKey || e.metaKey) && e.code === 'KeyS') { e.preventDefault(); saveCity(); return; }
+  const t = TOOLS.find((k) => k.key === e.key); if (t) tool = t;
+  if (e.code === 'KeyQ') cam.tyaw -= Math.PI / 4; if (e.code === 'KeyE') cam.tyaw += Math.PI / 4;
+  if (e.code === 'Space') { e.preventDefault(); speed = speed ? 0 : 1; } if (e.code === 'KeyF') speed = { 0: 1, 1: 3, 3: 8, 8: 1 }[speed];
+});
+addEventListener('keyup', (e) => keys.delete(e.code)); addEventListener('blur', () => keys.clear());
+
+// ---------------------------------------------------------------------------------------------------- 12. demo town (?t=N, ?auto=1): roads in blocks, zones, a few parks, then N seconds of growth
+function demoTown() {
+  const R = (a, b) => apply(TOOLS[0], cellsFor(TOOLS[0], a, b), true), Z = (k, a, b) => apply(TOOLS[k], cellsFor(TOOLS[k], a, b), true);
+  money = 1e6; R([0, 12], [20, 12]); R([4, 4], [4, 20]); R([10, 3], [10, 21]); R([16, 4], [16, 20]); R([4, 4], [16, 4]); R([4, 20], [16, 20]); R([4, 7], [16, 7]); R([4, 17], [16, 17]); R([20, 6], [20, 18]); R([16, 9], [22, 9]);
+  Z(1, [5, 13], [9, 16]); Z(1, [11, 13], [15, 16]); Z(1, [5, 18], [9, 19]); Z(1, [11, 18], [15, 19]); Z(2, [5, 8], [9, 11]); Z(2, [11, 10], [15, 11]); Z(3, [17, 10], [19, 16]); Z(3, [11, 5], [15, 6]); Z(1, [5, 5], [9, 6]); Z(2, [11, 8], [15, 9]);
+  for (const p of [[7, 15], [13, 14], [8, 9], [14, 18]]) { map[idx(...p)] = T.EMPTY; bld[idx(...p)] = null; apply(TOOLS[4], [p], true); }
+  money = 9000; reach = null; rebuildRoads(); rebuildZoneTint();
+}
+
+// ---------------------------------------------------------------------------------------------------- 13. start, the frame
+newCity(null);
+titleDemo = !SIM && !q.has('auto') && ui.state === 'title';
+if (SIM || q.has('auto') || titleDemo) { fast = true; demoTown(); for (let t = 0; t < (SIM || (titleDemo ? 200 : 0)); t++) { simulate(); for (let i = 0; i < G * G; i++) if (bld[i]?.kind === 'bld' && bld[i].built < 1) { bld[i].built = 1; ZONES[bld[i].zone].pools[bld[i].variant].set(bld[i].h, place(bld[i].x, H0, bld[i].z, bld[i].rot)); } sky.setTime(+q.get('hour') || (10.5 + t * 0.002) % 24); } fast = false; rebuildZoneTint(); cam.x = 0; cam.z = 2; cam.tdist = cam.dist = titleDemo ? 92 : 78; }
+replantCity(); foliageDirty = 0;
+const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic', dof: false, godRays: 0.4, bloom: { strength: 0.4, radius: 0.45, threshold: 1.5 } });
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+const hook = exposeGame({ seed, debug: { renderer, scene, camera, THREE, sky, post }, step: (n, dt) => tickGame(dt), fixedStep: 1 / 30,
+  state: () => ({ scene: ui.state, money: Math.round(money), population: pop, jobs, happiness: happy, demand, day, hour: +sky.time.toFixed(2), speed, roads: stats.roads, parks: stats.parks,
+    buildings: bld.filter((b) => b?.kind === 'bld').length, cars: cars.length, walkers: walkers.length, tool: tool.id }),
+  actions: { restart: () => newCity(null), start: () => ui.play(), demo: () => demoTown(), save: () => saveCity(false), load: () => newCity(save.get('city')),
+    road: (x0, z0, x1, z1) => { const n = apply(TOOLS[0], cellsFor(TOOLS[0], [x0, z0], [x1, z1]), true); reach = null; return n; },
+    zone: (type, x0, z0, x1, z1) => apply(TOOLS.find((t) => t.id === type), cellsFor(TOOLS[1], [x0, z0], [x1, z1]), true), park: (x, z) => apply(TOOLS[4], [[x, z]], true),
+    bulldoze: (x0, z0, x1, z1) => { const n = apply(TOOLS[5], cellsFor(TOOLS[5], [x0, z0], [x1, z1]), true); reach = null; return n; }, setSpeed: (s) => (speed = s), setHour: (h) => sky.setTime(h) } });
+
+function tickGame(dt) {
+  const gdt = dt * speed;
+  simT += gdt; while (simT >= 1) { simT -= 1; simulate(); }
+  sky.setTime((sky.time + gdt / 15) % 24); if (sky.time < gdt / 15) { day++; saveCity(false); } // an hour every 15 s; the city saves at midnight
+  for (let i = 0; i < G * G; i++) { const b = bld[i]; if (b?.kind === 'bld' && b.built < 1) { b.built = Math.min(1, b.built + gdt / 3); const k = 1 - (1 - b.built) ** 3; ZONES[b.zone].pools[b.variant].set(b.h, place(b.x, H0, b.z, b.rot, Math.max(0.02, k), 0.92 + 0.08 * k, 0.92 + 0.08 * k)); if (b.built >= 1 && !fast) { dust.moveTo(_p.set(b.x, H0 + 0.5, b.z)); dust.burst(8); } } }
+  // traffic follows the town: more people, more cars and walkers
+  const wantCars = Math.min(36, Math.floor(pop / 14) + (stats.roads > 6 ? 3 : 0)), wantWalk = Math.min(14, Math.floor(pop / 30));
+  if (cars.length < wantCars && rng.chance(0.08)) spawnMover(cars, () => { const o = rng.pick(carProtos).clone(); o.scale.setScalar(BS); o.traverse((m) => { if (m.isMesh) m.castShadow = true; }); scene.add(o); return o; }, 0.62, rng.float(2.6, 4));
+  if (walkers.length < wantWalk && rng.chance(0.05)) spawnMover(walkers, () => { const f = walkerPool.pop() || createFigure({ scene, heightAt, detail: 'low', ...rng.pick(WALK_FIG) }); f.object.visible = true; f.object.scale.setScalar(BS + 0.05); return f; }, 1.68, 0.7);
+  for (const m of cars) stepMover(m, gdt); for (const w of walkers) stepMover(w, gdt);
+  for (let i = cars.length - 1; i >= 0; i--) if (cars[i].dead) { cars[i].obj.removeFromParent(); cars.splice(i, 1); }
+  for (let i = walkers.length - 1; i >= 0; i--) if (walkers[i].dead) { walkers[i].obj.object.visible = false; walkerPool.push(walkers[i].obj); walkers.splice(i, 1); }
+}
+const $ = (id) => document.getElementById(id);
+await renderer.compileAsync(scene, camera); // compile the shaders off the main thread before the first frame (the title stays live meanwhile)
+let last = performance.now(), saveT = 0; window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  quality.update();
+  const now = performance.now(), dt = Math.min((now - last) / 1000, 0.1); last = now;
+  if (ui.playing && !hook.paused) { tickGame(dt); if ((saveT += dt) > 30) { saveT = 0; saveCity(false); } }
+  updateCamera(dt);
+  for (const p of protos) p.update(dt);   // building.js: window glow follows dusk (shared by every pooled copy)
+  for (const w of walkers) w.obj.update(dt * Math.max(1, speed));
+  if (foliageDirty > 0 && (foliageDirty -= dt) <= 0) replantCity();
+  // the drag preview: cells the tool would change, green when affordable
+  ghost.count = 0;
+  const cells = drag ? cellsFor(tool, drag.a, drag.b) : (() => { const c = ui.playing && cellUnder(mouse.x, mouse.y); return c ? [c] : []; })();
+  const ok = cells.filter(([x, z]) => applies(tool, x, z)), cost = ok.length * tool.cost;
+  ghost.material.color.set(tool.id === 'doze' ? '#ff5a40' : cost > money ? '#ff3030' : tool.color);
+  for (const [x, z] of cells) { const [px, pz] = cellCenter(x, z); ghost.setMatrixAt(ghost.count++, place(px, H0 + 0.25, pz, 0, 1, applies(tool, x, z) ? 1 : 0.4, applies(tool, x, z) ? 1 : 0.4)); }
+  ghost.instanceMatrix.needsUpdate = true;
+  tip.style.display = drag && ok.length ? 'block' : 'none'; if (drag) { tip.style.left = mouse.x + 'px'; tip.style.top = mouse.y + 'px'; tip.textContent = `${tool.name} · ${ok.length} cell${ok.length === 1 ? '' : 's'} · $${cost}`; }
+  for (const b of bld) b?.smoke?.update(dt, camera);
+  dust.update(dt, camera);
+  terrain.update(dt, camera); foliage.update(dt, camera); cityFoliage?.update(dt, camera); sky.update(dt, camera); kit.update(dt); audio.update(dt, camera);
+  post.render(dt);
+  // HUD
+  $('money').textContent = `$${Math.floor(money).toLocaleString()}`; $('money').style.color = money < 0 ? 'var(--u-bad)' : '';
+  $('pop').textContent = pop.toLocaleString(); $('jobs').textContent = jobs.toLocaleString(); $('happy').textContent = `${happy}%`; $('happy').style.color = happy < 45 ? 'var(--u-bad)' : happy > 75 ? 'var(--u-good)' : '';
+  for (const k of ['R', 'C', 'I']) { const v = demand[k], e = $('d' + k); e.style.height = `${Math.abs(v) * 17}px`; e.style.bottom = v >= 0 ? '17px' : `${17 - Math.abs(v) * 17}px`; e.style.opacity = v >= 0 ? 1 : 0.4; }
+  const h = sky.time; $('clock').textContent = `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor(h % 1 * 60)).padStart(2, '0')}`; $('day').textContent = `Day ${day}`;
+  timeEl.querySelectorAll('button').forEach((b) => b.classList.toggle('on', +b.dataset.s === speed));
+  toolsEl.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.t === tool.id));
+  window.__frames++;
+});
+</script>
+</body>
+</html>

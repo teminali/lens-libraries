@@ -5,9 +5,9 @@ globalThis.localStorage = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), se
 const root = new URL('../src/', import.meta.url);
 const G = await import(new URL('gameplay.js', root));
 const { createSave, createRng } = await import(new URL('game.js', root));
-const { createQuality, createSettings } = await import(new URL('settings.js', root));
+const { createQuality, createSettings, registerKnob } = await import(new URL('settings.js', root));
 const J = await import(new URL('juice.js', root));
-const { clean } = await import(new URL('testhook.js', root));
+const { clean, exposeGame } = await import(new URL('testhook.js', root));
 
 let fails = 0, n = 0; const ok = (c, msg) => { n++; console.log((c ? 'ok   ' : 'FAIL ') + msg); if (!c) fails++; };
 
@@ -88,6 +88,14 @@ sc.update(0.5); ok(Math.abs(sc.meter - 0.5) < 1e-9, 'meter drains with time');
 sc.update(0.6); ok(sc.combo === 0 && sc.multiplier === 1, 'meter empty: combo broken');
 const st = G.createScore({ window: 1, decay: 'step' }); for (let i = 0; i < 16; i++) st.hit(); st.update(1.01);
 ok(st.combo === 5 && st.multiplier === 2, `decay 'step' drops one tier (combo ${st.combo}, x${st.multiplier})`);
+// a hit can hold the combo longer than the window (rules.js: a required gate holds it until the next miss; alpine leg 9, 2026-12-07: gates 5.5 s apart, window 2.5 s, x1.0 to the end)
+const hd = G.createScore({ window: 1 }); hd.add(10, { hold: Infinity }); hd.update(30);
+ok(hd.combo === 1 && hd.meter === 1, `add(points, { hold: Infinity }): the combo lives on after 30 s, the meter full (combo ${hd.combo}, meter ${hd.meter})`);
+hd.add(10); hd.update(30); ok(hd.combo === 2, `a later plain hit does not shorten the hold (combo ${hd.combo})`);
+hd.break(); ok(hd.combo === 0 && hd.meter === 0, 'break() still ends a held combo');
+const h5 = G.createScore({ window: 1 }); h5.add(10, { hold: 5 }); h5.update(4); ok(h5.combo === 1 && Math.abs(h5.meter) <= 1, `hold: 5 keeps it 5 s (combo ${h5.combo} after 4 s), the meter never above 1 (${h5.meter})`);
+h5.update(1.5); ok(h5.combo === 0, 'and ends it after');
+const ev = G.createScore({ window: 1 }); ev.hit({ id: 'coin' }); ev.update(1.1); ok(ev.combo === 0, 'hit() handed an event payload (emitter.on(..., score.hit)) still uses the window');
 
 // ---- quests, achievements, power-ups, pickups, checkpoints
 const qs = G.createQuests({ quests: { coins: { title: 'Rich', steps: [{ text: 'Collect coins', key: 'coin', need: 3 }, { text: 'Reach the gate', key: 'gate' }], next: 'boss' }, boss: { steps: [{ text: 'Beat {n}/{need} bosses', key: 'boss', need: 2 }] } } });
@@ -138,6 +146,15 @@ ok(at(5) - 41 >= 24 && at(5) - 41 < 26.5, `high failed twice: ${(at(5) - 41).toF
 ok(at(6) - at(5) >= 8 && at(6) - at(5) < 8.5, `ultra never failed: ${(at(6) - at(5)).toFixed(2)} s (warm-up 2 + 6)`);
 const slowQ = createQuality({ target: 60 }); for (let i = 0; i < 30; i++) slowQ.update(1 / 3);   // a 3 fps machine (frames of 333 ms)
 ok(slowQ.tier === 'low', `a 3 fps machine still steps down: high -> ${slowQ.tier} after 10 s`);
+// the pace follows the shortfall (alpine leg 15, 2026-12-08: a page at 20 fps of 60 took one knob step every 2.5 s and was still at 20 fps 15 s into the run, with
+// shadows and post untouched): far below the target, several knobs go at once and sooner; just under it, one at a time as before
+{ const made = []; for (const [name, order, n] of [['rain', 10, 5], ['foliage', 20, 4], ['terrain', 25, 3], ['shadows', 30, 5], ['ao', 40, 3], ['post', 45, 3], ['resolution', 60, 5]])
+    made.push(registerKnob({ name: 'pace-' + name, order, levels: Array.from({ length: n }, (_, i) => i), apply() {} }));
+  const steps = (fps, secs) => { const g = createQuality({ target: 60 }); for (let t = 0; t < secs; t += 1 / fps) g.update(1 / fps); const n = g.history.filter((h) => h.why === 'slow').length; g.dispose(); return n; };
+  const far = steps(20, 8), near = steps(51, 8);
+  ok(far >= 6, `a page at a third of its target sheds ${far} knob steps in its first 8 s (at least 6)`);
+  ok(near >= 1 && near <= 3, `a page just under its target (51 of 60 fps) still steps one at a time: ${near} steps in 8 s`);
+  for (const k of made) k.off(); }
 q.set('ultra'); ok(q.tier === 'ultra' && !q.auto && q.params.shadowMapSize === 4096, 'set fixes the tier, auto off');
 ok(Math.abs(q.p50 - 16.667) < 0.2, `p50 ${q.p50.toFixed(2)} ms`);
 
@@ -164,6 +181,12 @@ const fake = { timeScale: 1 }; const sm = J.createSlowmo(fake); sm.trigger(0.25,
 const mid = fake.timeScale; for (let i = 0; i < 60; i++) sm.update(1 / 60); ok(mid === 0.25 && fake.timeScale === 1, 'slow-mo holds 0.25 then eases back to 1');
 const c = clean({ a: 1 / 3, b: NaN, c: Infinity, d: { x: 1.23456, isVector3: true, y: 2, z: 3 }, f: () => 1, s: 'play', arr: [1.00001, null] });
 ok(JSON.stringify(c) === '{"a":0.333,"b":null,"c":null,"d":{"x":1.235,"y":2,"z":3},"s":"play","arr":[1,null]}', `clean(): ${JSON.stringify(c)}`);
+
+// debug handles: kept live (not cleaned) on window.game.debug, {} when none were passed (bench island-world 2026-12-05: 5 TEMP window.__dbg edits, 18 reloads)
+const scene3 = { isScene: true, environment: null, children: [] }; const renderer3 = { render() {} };
+const hk = exposeGame({ global: '__checkGame', state: () => ({}), debug: { renderer: renderer3, scene: scene3, camera: { isObject3D: true, position: { x: 0, y: 0, z: 0 } } } });
+ok(hk.debug && hk.debug.scene === scene3 && hk.debug.renderer === renderer3 && globalThis.__checkGame.debug.scene === scene3, 'exposeGame keeps the debug handles as they are on window.game.debug');
+ok(JSON.stringify(exposeGame({ global: '__checkGame2' }).debug) === '{}', 'no debug handles: debug is {}');
 
 console.log(`\n${n - fails}/${n} passed`);
 process.exit(fails ? 1 : 0);

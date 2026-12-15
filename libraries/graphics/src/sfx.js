@@ -33,6 +33,13 @@
  *   reload, click, swoosh, sword-hit, sword-draw, whoosh, magic-cast|heal|fire|ice, zap, coin, gem, powerup, jump, land, hurt, death, ui-hover|click|confirm|back|error,
  *   door-wood|metal|sliding, splash, drip, glass-break, and wildlife calls: bird-robin|chickadee|cuckoo|dove, woodpecker, cricket, frog, tree-frog, owl, gull, crow,
  *   wolf, dog-distant, cow.
+ *
+ * API: createSfx({ mixer, context, volume: 1 }) -> sfx (shell.sfx is one): play(nameOrRecipe, { at (Object3D | {x,y,z}: 3D), volume, pitch, seed }) -> { stop(fade) } | null,
+ *   define(name, recipe), render(nameOrRecipe, seed) -> AudioBuffer, preload(names) -> Promise, presets, names, volume, update(dt, camera), dispose()
+ *   renderSfx(recipe, { seed, sampleRate }) -> { left, right, sampleRate, duration, peak } (pure JS)
+ *   presets: impact-wood|metal|flesh|stone, step-grass|dirt|sand|rock|gravel|snow|mud|metal|wood|water, explosion-small|large|distant, gun-pistol|rifle|shotgun|laser,
+ *   reload, click, swoosh, sword-hit, sword-draw, whoosh, magic-cast|heal|fire|ice, zap, coin, gem, powerup, jump, land, hurt, death, ui-hover|click|confirm|back|error,
+ *   door-wood|metal|sliding, splash, drip, glass-break, bird-robin|chickadee|cuckoo|dove, woodpecker, cricket, frog, tree-frog, owl, gull, crow, wolf, dog-distant, cow
  */
 
 const TAU = Math.PI * 2;

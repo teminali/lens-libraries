@@ -31,6 +31,13 @@
  * createDecals options: scene (required), max (48: oldest removed first).
  * Decal kinds: bullet, scorch, blood, paint, crack, poster. add(kind, { mesh, point, normal, size (metres, kind default), angle (random), color }) -> Mesh;
  *   addAt(intersection, kind, opts) takes a Raycaster hit. Returned: { add, addAt, clear(), dispose(), meshes }. DecalGeometry needs a plain Mesh, not InstancedMesh.
+ *
+ * API: createMaterials({ renderer (required), resolution: 'auto' | 256 | 512 | 1024 | 2048, pixel, palette }) -> mats (shell.mats is one)
+ *   mats.get(name, { color, color2, wear: 0..1, seed, mapping: 'world' }) -> MeshStandardMaterial (names: concrete asphalt brick plaster planks wood bark metal_brushed
+ *   metal_painted metal_rusted corrugated carbon rubber plastic glass fabric leather stone marble sand ice frost snow mud emissive_panel cobble roof_tiles),
+ *   enhance(material, opts), weather(material | null, { wet, snow, frost }), names, sizes, textures(name, opts) -> { map, normalMap, ormMap }, dispose()
+ *   createDecals({ scene, max: 48 }) -> { add(kind, { mesh, point, normal, size, color }) -> Mesh, addAt(hit, kind, opts), clear(), dispose(), meshes }
+ *   (kinds: bullet scorch blood paint crack poster); materialColor(name) -> the name's default hex colour | null
  */
 import * as THREE from 'three';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
@@ -120,10 +127,10 @@ void surf(vec2 uv, out vec3 A, out float H, out float R, out float M, out vec3 E
   R = mix(0.84 + 0.1 * n2, 0.95, mortar);
 #elif KIND == 3 // plaster: trowel swirls, damp patches, hairline cracks
   float b = fb(uv, 2., 5), t = fbm(uv, vec2(10., 4.), 4), f = fb(uv, 48., 3); vec4 k = cell(uv * 3., vec2(3.));
-  float crack = smoothstep(0.02, 0.0, k.y - k.x) * step(0.6, fb(uv + 0.7, 3., 3));
+  float crack = smoothstep(0.012, 0.0, k.y - k.x) * smoothstep(0.68, 0.78, fb(uv + 0.7, 3., 3));   // rare, faint hairlines (strong ones read as black Y marks on a clean wall)
   float damp = smoothstep(0.55, 0.8, b);
-  A = mix(uC1, uC2, damp * 0.7) * (0.9 + 0.12 * t + 0.06 * f) * (1. - crack * 0.5);
-  H = 0.5 + 0.2 * t + 0.08 * f - crack * 0.4; R = 0.88 - damp * 0.12 + 0.06 * f;
+  A = mix(uC1, uC2, damp * 0.7) * (0.9 + 0.12 * t + 0.06 * f) * (1. - crack * 0.18);
+  H = 0.5 + 0.2 * t + 0.08 * f - crack * 0.15; R = 0.88 - damp * 0.12 + 0.06 * f;
 #elif KIND == 4 || KIND == 5 // planks (6 boards a tile, staggered butt joints) and plain wood grain
   #if KIND == 4
   float rows = 6.; float r = floor(uv.y * rows); float off = h21(vec2(r, 1.3));

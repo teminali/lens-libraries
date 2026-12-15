@@ -27,10 +27,21 @@
  *   groundAt(x, z, feet, step = 0.35) -> y of the highest top under (x, z) no higher than a step above the feet (-Infinity: none), refresh(), stats() }.
  * resolveCircle pushes a standing body (a vertical capsule: feet at pos, radius, height) sideways out of everything, in place. opts: step (0.35 m: shapes
  *   whose top is within a step above the feet are stepped onto, not pushed against), velocity (Vector3: its part into a wall is removed), filter (shape =>
- *   bool), iterations (3). Result (reused): { hit, count, normal (Vector3, summed push direction, unit), depth (largest push, m), collider }.
+ *   bool), self (a thing added with { body: true }: its own shape is skipped), iterations (8: rounds until nothing moves). Result (reused): { hit, count,
+ *   normal (Vector3, summed push direction, unit), depth (largest push, m), collider }.
+ * move(pos, dx, dz, radius, height, opts) moves a standing body without passing into anything (a swept move: pieces no longer than half its radius, each
+ *   resolved; same opts and result as resolveCircle). Every mover given a world uses it: heroes, animals, agents.
+ * Bodies: add(thing, { body: true }) puts a mover in the world (re-read every query; thing.active === false leaves it out, e.g. a hero in a car). Bodies block
+ *   resolveCircle and move (other movers bump into them, both ways) but rays and groundAt skip them unless raycast opts.bodies is true.
  * raycast opts: radius (0: a sphere of this radius is cast, for cameras), ground (true when heightAt is given), filter (shape => bool). The hit (reused) has
  *   distance, point, normal, collider (the shape: type, tag, data = the item it came from) and ground (true when the terrain was hit). A shape the ray starts
  *   inside is not hit. Shapes: { type: 'cylinder' | 'box' | 'sphere' | 'capsule', tag, data, thickness (smallest width, m), top (highest y) }.
+ *
+ * API: createCollisionWorld({ heightAt, cellSize: 8 }) -> world (shell.world is one)
+ *   world.add(thing, { tag, dynamic: false }) -> handle (thing: a Mesh, Group, Sphere, Box3, { x, z, radius, height } (a trunk), a kit hint { type, size, radius, position },
+ *   { object, colliders } (a kit / prop result), anything with collidersNear(x, z, r) (foliage)); remove(handle), clear(), refresh(), stats()
+ *   near(x, z, r) -> shapes; resolveCircle(pos, radius, height, opts) -> { hit, count, normal, depth, collider };
+ *   raycast(origin, dir, max) -> { distance, point, normal, collider, ground } | null; groundAt(x, z, feet, step) -> y
  */
 import * as THREE from 'three';
 
@@ -143,7 +154,7 @@ export function createCollisionWorld(opts = {}) {
     if (thing && Array.isArray(thing.colliders) && thing.object && thing.object.isObject3D) {      // a kit generator result
       thing.object.updateWorldMatrix(true, false);
       for (const h of thing.colliders) { const s = fromHint(h, thing.object.matrixWorld, o.tag); if (s) handle.shapes.push(s); }
-    } else if (o.dynamic) { handle.dynamic = { thing, tag: o.tag, shapes: [] }; dynamic.push(handle.dynamic); return handle; }
+    } else if (o.dynamic || o.body) { handle.dynamic = { thing, tag: o.tag, shapes: [], body: !!o.body }; dynamic.push(handle.dynamic); return handle; }
     else shapesOf(thing, handle.shapes, o.tag);
     for (const s of handle.shapes) insert(s);
     count += handle.shapes.length;
@@ -170,7 +181,7 @@ export function createCollisionWorld(opts = {}) {
       for (const s of l) if (s.mark !== stamp) { s.mark = stamp; if (overlaps(s, x0, x1, z0, z1)) out.push(s); }
     }
     for (const s of big) if (overlaps(s, x0, x1, z0, z1)) out.push(s);
-    for (const d of dynamic) { d.shapes.length = 0; shapesOf(d.thing, d.shapes, d.tag); for (const s of d.shapes) if (overlaps(s, x0, x1, z0, z1)) out.push(s); }
+    for (const d of dynamic) { d.shapes.length = 0; if (d.thing.active === false) continue; shapesOf(d.thing, d.shapes, d.tag); for (const s of d.shapes) { s.body = d.body; if (overlaps(s, x0, x1, z0, z1)) out.push(s); } }
     if (sources.length) {
       const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, rq = Math.hypot(x1 - x0, z1 - z0) / 2;
       for (const src of sources) {
@@ -243,15 +254,15 @@ export function createCollisionWorld(opts = {}) {
 
   const list = [], res = { hit: false, count: 0, normal: new THREE.Vector3(), depth: 0, collider: null };
   function resolveCircle(pos, radius, height = 1.8, o = {}) {
-    const step = o.step ?? 0.35, iters = o.iterations ?? 3, vel = o.velocity, filter = o.filter;
+    const step = o.step ?? 0.35, iters = o.iterations ?? 8, vel = o.velocity, filter = o.filter, self = o.self;
     res.hit = false; res.count = 0; res.depth = 0; res.collider = null; res.normal.set(0, 0, 0);
     gather(pos.x - radius - 0.05, pos.x + radius + 0.05, pos.z - radius - 0.05, pos.z + radius + 0.05, list);
     if (!list.length) return res;
     for (let it = 0; it < iters; it++) {
       let moved = false;
       for (const s of list) {
-        if (filter && !filter(s)) continue;
-        const pen = penetration(s, pos.x, pos.z, pos.y, radius, height, step);
+        if ((self && s.data === self) || (filter && !filter(s))) continue;
+        const pen = penetration(s, pos.x, pos.z, pos.y, radius, height, s.body ? 0 : step); // a body is never stepped onto
         if (pen <= 1e-5) continue;
         pos.x += push.x * pen; pos.z += push.z * pen; moved = true;
         res.hit = true; res.count++; res.collider = s; res.normal.x += push.x; res.normal.z += push.z; if (pen > res.depth) res.depth = pen;
@@ -263,11 +274,25 @@ export function createCollisionWorld(opts = {}) {
     return res;
   }
 
+  // move a standing body by (dx, dz) without passing into anything: the move is cut into pieces no longer than half its radius, each one resolved
+  const mres = { hit: false, count: 0, normal: new THREE.Vector3(), depth: 0, collider: null };
+  function move(pos, dx, dz, radius, height = 1.8, o = {}) {
+    const n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / Math.max(0.02, radius * 0.5)));
+    mres.hit = false; mres.count = 0; mres.depth = 0; mres.collider = null; mres.normal.set(0, 0, 0);
+    for (let i = 0; i < n; i++) {
+      pos.x += dx / n; pos.z += dz / n;
+      const r = resolveCircle(pos, radius, height, o);
+      if (r.hit) { mres.hit = true; mres.count += r.count; mres.collider = r.collider; mres.normal.add(r.normal); if (r.depth > mres.depth) mres.depth = r.depth; }
+    }
+    if (mres.hit) { const l = Math.hypot(mres.normal.x, mres.normal.z); if (l > 1e-6) mres.normal.multiplyScalar(1 / l); }
+    return mres;
+  }
+
   function groundAt(x, z, feet, step = 0.35) {
     let g = -INF;
     gather(x, x, z, z, list);
     for (const s of list) {
-      if (!(s.top <= feet + step) || s.top <= g) continue;
+      if (s.body || !(s.top <= feet + step) || s.top <= g) continue;
       if (s.type === 'cylinder') { if (Math.hypot(x - s.x, z - s.z) < s.r) g = s.top; }
       else if (s.type === 'box') { const dx = x - s.x, dz = z - s.z, lx = dx * s.c - dz * s.s, lz = dx * s.s + dz * s.c; if (Math.abs(lx) < s.hx && Math.abs(lz) < s.hz) g = s.top; }
       else {
@@ -349,7 +374,7 @@ export function createCollisionWorld(opts = {}) {
     gather(Math.min(ox, ex) - rad, Math.max(ox, ex) + rad, Math.min(oz, ez) - rad, Math.max(oz, ez) + rad, list);
     let best = max, found = null; const n = _v2;
     for (const s of list) {
-      if (filter && !filter(s)) continue;
+      if ((s.body && !o.bodies) || (filter && !filter(s))) continue;
       const t = rayShape(s, ox, oy, oz, dx, dy, dz, best, rad);
       if (t !== INF && (t < best || !found)) { best = t; found = s; n.copy(rn); }
     }
@@ -373,5 +398,5 @@ export function createCollisionWorld(opts = {}) {
 
   function stats() { let c = 0; for (const s of sources) c += s.cache.reduce((a, e) => a + e.shapes.length, 0); return { shapes: count, cells: cells.size, big: big.length, dynamic: dynamic.length, sources: sources.length, cachedSourceShapes: c }; }
 
-  return { add, remove, clear, near, resolveCircle, raycast, groundAt, refresh, stats, heightAt };
+  return { add, remove, clear, near, resolveCircle, move, raycast, groundAt, refresh, stats, heightAt };
 }

@@ -1,0 +1,464 @@
+<!doctype html>
+<!-- A top-down twin-stick arena shooter in neon: a hover tank (physics.js 'twinstick' controller on Rapier: move, dash, aim at the pointer) in a walled grid arena with glowing pillars, a floor grid that ripples with shockwaves, swarms of drones (seek + separation steering), brutes that charge, shooters with ai.js keepDistanceAndShoot brains, waves from ai.js createWaveDirector with a boss every fifth wave (shield ring, bullet spirals, minions), four weapons (blaster, spread, laser, rockets) from pickups that also drop health and score gems (gameplay.js createPickups with a magnet, createPowerups timers), a score multiplier (createScore), screen shake, hit-stop, flashes, sparks and explosions (juice.js, particles.js), heavy bloom and chromatic aberration (post.js 'stylised'), title / pause / settings / game-over screens with a saved best score.
+     Keys: WASD move, mouse aims (or arrow keys aim and fire), hold left mouse to fire, Space dashes (brief invulnerability), Esc / P pause, Enter restarts after game over.
+     How to adapt: ART (colours of the arena, player and each enemy: swap for a gritty look by lowering bloom and using warm colours), WEAPONS (rate, damage, speed, pellets, spread; kind 'bullet' | 'beam' | 'rocket'), ENEMIES (speed, hp, contact damage, score, size, brain 'swarm' | 'charge' | 'shoot' | 'boss'), WAVES (counts per type, spawn rate, max alive), ARENA (size, pillars). Everything runs on a game.js fixed step with physics.step(1/60) inside, so ?seed=N replays exactly; ?play=1 starts playing, ?demo=1 lets a bot play, ?t=N fast-forwards N seconds, ?wave=N starts at wave N (wave 5 = the boss). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neon Swarm</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #020308; font-family: system-ui, -apple-system, Segoe UI, sans-serif; color: #fff; cursor: crosshair; }
+  canvas { display: block; }
+  #hud { position: fixed; inset: 0; pointer-events: none; z-index: 20; transition: opacity .3s; text-shadow: 0 0 12px #00e5ff80, 0 2px 4px #000; }
+  #hud.off { opacity: 0; }
+  #score { position: absolute; right: 24px; top: 16px; text-align: right; font: 900 40px system-ui; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+  #score small { display: block; font: 800 13px system-ui; letter-spacing: .25em; opacity: .7; }
+  #mult { position: absolute; right: 24px; top: 86px; font: italic 900 30px system-ui; color: #ff3df0; text-shadow: 0 0 16px #ff3df0; text-align: right; }
+  #mult i { display: block; height: 4px; width: 140px; margin: 4px 0 0 auto; background: #ffffff22; } #mult i b { display: block; height: 100%; background: #ff3df0; box-shadow: 0 0 8px #ff3df0; }
+  #wave { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); font: 800 14px system-ui; letter-spacing: .3em; opacity: .85; }
+  #hp { position: absolute; left: 24px; top: 18px; width: 260px; } #hp small, #wpn small { font: 800 12px system-ui; letter-spacing: .25em; opacity: .75; }
+  .bar { height: 10px; margin-top: 6px; background: #ffffff18; border: 1px solid #00e5ff60; transform: skewX(-20deg); overflow: hidden; }
+  .bar b { display: block; height: 100%; background: linear-gradient(90deg, #00e5ff, #7dffcf); box-shadow: 0 0 10px #00e5ff; }
+  #hp.low .bar b { background: linear-gradient(90deg, #ff2d55, #ff8a3d); }
+  #wpn { position: absolute; left: 24px; bottom: 22px; font: italic 900 26px system-ui; letter-spacing: .06em; }
+  #wpn .bar { width: 200px; }
+  #dash { position: absolute; left: 24px; bottom: 96px; font: 800 12px system-ui; letter-spacing: .25em; opacity: .75; }
+  #boss { position: absolute; left: 50%; top: 44px; transform: translateX(-50%); width: min(560px, 70vw); text-align: center; display: none; font: 900 13px system-ui; letter-spacing: .4em; color: #ff3d6a; text-shadow: 0 0 12px #ff3d6a; }
+  #boss .bar { border-color: #ff3d6a90; height: 12px; } #boss .bar b { background: linear-gradient(90deg, #ff2d55, #ff3df0); box-shadow: 0 0 12px #ff2d55; }
+  #banner { position: fixed; left: 0; right: 0; top: 32%; text-align: center; font: italic 900 92px system-ui; letter-spacing: .08em; color: #fff; text-shadow: 0 0 30px #00e5ff, 0 0 60px #ff3df0; opacity: 0; transform: scale(1.4); transition: opacity .25s, transform .3s cubic-bezier(.2,1.6,.4,1); z-index: 25; pointer-events: none; }
+  #banner.on { opacity: 1; transform: scale(1); } #banner small { display: block; font-size: 20px; letter-spacing: .5em; }
+  #over { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(#0006, #000e); z-index: 60; }
+  #over[hidden] { display: none; }
+  #over .card { text-align: center; } #over h1 { font: italic 900 80px system-ui; margin: 0; color: #ff2d55; text-shadow: 0 0 40px #ff2d55; }
+  #over .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 20px 0; min-width: min(480px, 90vw); }
+  #over .grid div { background: #ffffff10; border: 1px solid #00e5ff40; padding: 10px; } #over .grid span { display: block; font-size: 11px; letter-spacing: .14em; opacity: .7; } #over .grid b { font-size: 24px; }
+  #over button { font: 900 17px system-ui; letter-spacing: .12em; padding: 14px 34px; border: 0; margin: 0 6px; cursor: pointer; background: #00e5ff; color: #001318; }
+  #over button.alt { background: #ffffff20; color: #fff; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+  "lens-graphics/": "../src/",
+  "@dimforge/rapier3d-compat": "https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js"
+} }
+</script>
+</head>
+<body>
+<div id="hud" class="off">
+  <div id="hp"><small>HULL</small><div class="bar"><b></b></div></div>
+  <div id="wave">WAVE 1</div>
+  <div id="boss">CORE OVERMIND<div class="bar"><b></b></div></div>
+  <div id="score">0<small>BEST 0</small></div><div id="mult">x1<i><b></b></i></div>
+  <div id="dash">DASH READY</div>
+  <div id="wpn"><small>WEAPON</small><div id="wpnName">BLASTER</div><div class="bar"><b></b></div></div>
+</div>
+<div id="banner"></div>
+<div id="over" hidden><div class="card"><h1>DESTROYED</h1>
+  <div class="grid"><div><span>SCORE</span><b id="oScore">0</b></div><div><span>WAVE</span><b id="oWave">1</b></div><div><span>BEST</span><b id="oBest">0</b></div></div>
+  <button id="btnAgain">AGAIN</button><button id="btnTitle" class="alt">TITLE</button></div></div>
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { createPhysics } from 'lens-graphics/physics.js';
+import { createMaterials } from 'lens-graphics/materials.js';
+import { createKit } from 'lens-graphics/kit.js';
+import { createParticles } from 'lens-graphics/particles.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createJuice } from 'lens-graphics/juice.js';
+import { createSfx } from 'lens-graphics/sfx.js';
+import { keepDistanceAndShoot, createWaveDirector } from 'lens-graphics/ai.js';
+import { createScore, createPickups, createPowerups } from 'lens-graphics/gameplay.js';
+import { createGame, createInput, createRng, createSave } from 'lens-graphics/game.js';
+import { createGameUI } from 'lens-graphics/ui.js';
+import { createQuality } from 'lens-graphics/settings.js';
+import { exposeGame, testSeed } from 'lens-graphics/testhook.js';
+
+// ---- tuning --------------------------------------------------------------------------------------------------------------------------------------
+const ART = { floor: 0x0b0d14, grid: [0.0, 0.9, 1.6], wall: 0x14161e, neonA: [0, 3.2, 4.2], neonB: [4.5, 0.4, 3.8], player: 0x4a5670, playerGlow: [0.2, 3, 4], bullet: [1.2, 5, 7], enemyBullet: [7, 0.8, 2.4] };
+const ARENA = { half: 24, pillars: [[-10, -9], [10, -9], [-10, 9], [10, 9], [0, 0]], blocks: [[-17, 0, 0], [17, 0, 0], [0, -17, Math.PI / 2], [0, 17, Math.PI / 2]] };
+const WEAPONS = {
+  blaster: { name: 'BLASTER', kind: 'bullet', rate: 11, dmg: 1, speed: 38, pellets: 1, spread: 0.03, sfx: 'gun-laser', pitch: 1.5 },
+  spread: { name: 'SPREAD', kind: 'bullet', rate: 4.5, dmg: 1, speed: 32, pellets: 7, spread: 0.42, sfx: 'gun-shotgun', pitch: 1.3, time: 14 },
+  laser: { name: 'LASER', kind: 'beam', rate: 30, dmg: 0.32, range: 30, sfx: 'zap', pitch: 0.8, time: 12 },
+  rockets: { name: 'ROCKETS', kind: 'rocket', rate: 3.2, dmg: 4, speed: 16, pellets: 2, spread: 0.25, radius: 3.8, sfx: 'whoosh', pitch: 0.7, time: 14 },
+};
+const ENEMIES = {
+  drone: { hp: 2, speed: 6.5, size: 0.45, dmg: 8, score: 10, color: [4.5, 0.3, 3.6], brain: 'swarm' },
+  brute: { hp: 14, speed: 3.4, size: 1.0, dmg: 22, score: 60, color: [5, 1.6, 0.2], brain: 'charge' },
+  shooter: { hp: 5, speed: 4.0, size: 0.6, dmg: 10, score: 35, color: [0.3, 4.5, 1.2], brain: 'shoot' },
+  boss: { hp: 420, speed: 1.6, size: 2.6, dmg: 35, score: 2000, color: [6, 0.4, 1.4], brain: 'boss' },
+};
+const WAVES = [
+  { enemies: { drone: 14 }, spawnEvery: 0.45, maxAlive: 14 },
+  { enemies: { drone: 18, shooter: 4 }, spawnEvery: 0.4, maxAlive: 18 },
+  { enemies: { drone: 22, shooter: 5, brute: 2 }, spawnEvery: 0.35, maxAlive: 22 },
+  { enemies: { drone: 26, shooter: 7, brute: 4 }, spawnEvery: 0.3, maxAlive: 26 },
+  { enemies: { boss: 1, drone: 18 }, spawnEvery: 0.6, maxAlive: 14 },
+];
+const MAX_HP = 100;
+
+// ---- renderer, scene ------------------------------------------------------------------------------------------------------------------------------
+const q = new URLSearchParams(location.search);
+const seed = testSeed(23), rng = createRng(seed), random = () => rng.next();
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; // three r186 removed PCFSoftShadowMap (it falls back with a warning)
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x020308); scene.fog = new THREE.Fog(0x020308, 30, 60);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.25;
+const camera = new THREE.PerspectiveCamera(46, innerWidth / innerHeight, 0.1, 200);
+const quality = createQuality({ renderer, target: 60, setPixelRatio: false });
+const mats = createMaterials({ renderer });
+const kit = createKit({ renderer, scene, materials: mats });
+const physics = await createPhysics({ scene });
+scene.add(new THREE.HemisphereLight(0x3a4a8a, 0x05060a, 0.5));
+const key = new THREE.DirectionalLight(0x9bb4ff, 1.2); key.position.set(-14, 30, 10); key.castShadow = true; key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -30, right: 30, top: 30, bottom: -30, near: 1, far: 80 }); key.shadow.bias = -0.0004; scene.add(key);
+const neon = (rgb) => new THREE.MeshBasicMaterial({ color: new THREE.Color(...rgb) });
+
+// ---- arena: panelled floor + ripple grid, walls with neon trim, pillars, cover blocks ----------------------------------------------------------------
+const H = ARENA.half;
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(2 * H + 8, 2 * H + 8).rotateX(-Math.PI / 2), mats.get('metal_painted', { mapping: 'world', color: ART.floor, panels: 2, wear: 0.5, scale: 1.5 }));
+floor.receiveShadow = true; scene.add(floor);
+const floorCol = new THREE.Mesh(new THREE.BoxGeometry(2 * H + 8, 1, 2 * H + 8), new THREE.MeshBasicMaterial({ visible: false })); floorCol.position.y = -0.5; scene.add(floorCol); physics.add(floorCol);
+const ripples = Array.from({ length: 6 }, () => new THREE.Vector4(0, 0, -99, 0)); let rippleI = 0;
+const gridMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: { uColor: { value: new THREE.Color(...ART.grid) }, uTime: { value: 0 }, uPlayer: { value: new THREE.Vector2() }, uR: { value: ripples } },
+  vertexShader: 'varying vec2 vW; void main(){ vec4 w = modelMatrix * vec4(position,1.); vW = w.xz; gl_Position = projectionMatrix * viewMatrix * w; }',
+  fragmentShader: `uniform vec3 uColor; uniform float uTime; uniform vec2 uPlayer; uniform vec4 uR[6]; varying vec2 vW;
+    float line(float x, float w){ float f = abs(fract(x) - .5); return smoothstep(.5 - w - fwidth(x), .5 - w, f); }
+    void main(){ vec2 g = vW / 2.; float l = max(line(g.x, .015), line(g.y, .015)) * .55 + max(line(vW.x / 8., .004), line(vW.y / 8., .004)) * .6;
+      float wave = 0.; for (int i = 0; i < 6; i++) { float age = uTime - uR[i].z; float d = length(vW - uR[i].xy); float r = age * 22.; wave += uR[i].w * exp(-age * 2.2) * smoothstep(2.2, 0., abs(d - r)) * step(0., age); }
+      float near = exp(-length(vW - uPlayer) * .12) * .7 + .25;
+      gl_FragColor = vec4(uColor * (l * near + wave * (0.4 + l * 2.)), 1.); }` });
+const grid = new THREE.Mesh(new THREE.PlaneGeometry(2 * H, 2 * H).rotateX(-Math.PI / 2), gridMat); grid.position.y = 0.012; scene.add(grid);
+function ripple(x, z, k = 1) { ripples[rippleI].set(x, z, gridMat.uniforms.uTime.value, k); rippleI = (rippleI + 1) % ripples.length; }
+const solids = []; // circles and boxes the enemies and bullets collide with
+const wallMat = mats.get('metal_painted', { mapping: 'world', color: ART.wall, panels: 1.5, wear: 0.4 });
+function solidBox(x, z, w, d, h, rot, trim) {
+  const m = new THREE.Mesh(kit.roundedBox(w, h, d, 0.06), wallMat); m.position.set(x, h / 2, z); m.rotation.y = rot; m.castShadow = m.receiveShadow = true; scene.add(m); physics.add(m, { shape: 'box' });
+  const strip = new THREE.Mesh(new THREE.BoxGeometry(w + 0.02, 0.07, d + 0.02), neon(trim)); strip.position.set(0, h / 2 - 0.12, 0); m.add(strip);
+  const base = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.05, d + 0.04), neon(trim.map((c) => c * 0.4))); base.position.y = -h / 2 + 0.06; m.add(base);
+  const c = Math.cos(rot), s = Math.sin(rot); solids.push({ box: true, x, z, hx: Math.abs(c) * w / 2 + Math.abs(s) * d / 2, hz: Math.abs(s) * w / 2 + Math.abs(c) * d / 2 });
+}
+for (const [x, z, w, d] of [[0, -H - 0.5, 2 * H + 2, 1], [0, H + 0.5, 2 * H + 2, 1], [-H - 0.5, 0, 1, 2 * H], [H + 0.5, 0, 1, 2 * H]]) solidBox(x, z, w, d, 2.2, 0, ART.neonA);
+for (const [x, z, r] of ARENA.blocks) solidBox(x, z, 5, 1.2, 1.1, r, ART.neonB);
+const pillarGeo = new THREE.CylinderGeometry(1.25, 1.4, 3.4, 6), ringGeo = new THREE.TorusGeometry(1.32, 0.05, 6, 6).rotateX(Math.PI / 2);
+for (const [x, z] of ARENA.pillars) {
+  const p = new THREE.Mesh(pillarGeo, wallMat); p.position.set(x, 1.7, z); p.castShadow = p.receiveShadow = true; scene.add(p); physics.add(p, { shape: 'cylinder' });
+  for (let i = 0; i < 3; i++) { const r = new THREE.Mesh(ringGeo, neon(i === 1 ? ART.neonB : ART.neonA)); r.position.y = -1.2 + i * 1.1; r.rotation.y = Math.PI / 6; p.add(r); }
+  const l = new THREE.PointLight(new THREE.Color(...ART.neonA).getHex(), 18, 9, 2); l.position.set(x, 2.4, z); scene.add(l);
+  solids.push({ x, z, r: 1.4 });
+}
+// corner light towers outside the walls give the floor coloured pools
+for (const [x, z, c] of [[-H, -H, ART.neonB], [H, H, ART.neonB], [H, -H, ART.neonA], [-H, H, ART.neonA]]) { const l = new THREE.PointLight(new THREE.Color(...c).getHex(), 120, 26, 1.8); l.position.set(x * 0.92, 4, z * 0.92); scene.add(l); }
+function pushOut(o, rad) { // circle vs the arena's solids and walls
+  for (const s of solids) {
+    if (s.box) { const cx = THREE.MathUtils.clamp(o.x, s.x - s.hx, s.x + s.hx), cz = THREE.MathUtils.clamp(o.z, s.z - s.hz, s.z + s.hz), dx = o.x - cx, dz = o.z - cz, d = Math.hypot(dx, dz); if (d < rad && d > 1e-5) { o.x = cx + dx / d * rad; o.z = cz + dz / d * rad; } }
+    else { const dx = o.x - s.x, dz = o.z - s.z, d = Math.hypot(dx, dz), m = rad + s.r; if (d < m && d > 1e-5) { o.x = s.x + dx / d * m; o.z = s.z + dz / d * m; } }
+  }
+  o.x = THREE.MathUtils.clamp(o.x, -H + rad, H - rad); o.z = THREE.MathUtils.clamp(o.z, -H + rad, H - rad);
+}
+const hitsSolid = (x, z) => Math.abs(x) > H || Math.abs(z) > H || solids.some((s) => (s.box ? Math.abs(x - s.x) < s.hx && Math.abs(z - s.z) < s.hz : Math.hypot(x - s.x, z - s.z) < s.r));
+
+// ---- the player: a hover tank on the twinstick controller -----------------------------------------------------------------------------------------
+const input = createInput({ bindings: { mvL: ['KeyA', 'PadLeft'], mvR: ['KeyD', 'PadRight'], mvU: ['KeyW', 'PadUp'], mvD: ['KeyS', 'PadDown'], leap: ['Space', 'PadA'], fire: ['Mouse0', 'PadR'],
+  aimL: ['ArrowLeft'], aimR: ['ArrowRight'], aimU: ['ArrowUp'], aimD: ['ArrowDown'], restart: ['Enter', 'PadStart'] } });
+const game = createGame({ canvas: renderer.domElement, context: null, input, update: (dt) => tick(dt), render: () => draw() });
+const tank = new THREE.Group(); scene.add(tank);
+const hullMat = mats.get('metal_painted', { mapping: 'object', color: ART.player, wear: 0.35, panels: 0.35 }), glowMat = neon(ART.playerGlow);
+const hull = new THREE.Mesh(kit.extrude([[-0.7, -0.9], [0.7, -0.9], [0.85, 0.2], [0.45, 1.0], [-0.45, 1.0], [-0.85, 0.2]], { depth: 0.42, bevel: 0.06 }).rotateX(-Math.PI / 2), hullMat);
+hull.position.y = 0.45; hull.castShadow = true; tank.add(hull);
+const skirt = new THREE.Mesh(new THREE.TorusGeometry(0.98, 0.07, 6, 28).rotateX(Math.PI / 2), glowMat); skirt.position.y = 0.3; tank.add(skirt);
+const turret = new THREE.Group(); turret.position.y = 0.95; tank.add(turret);
+const dome = new THREE.Mesh(new THREE.SphereGeometry(0.42, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), hullMat); dome.castShadow = true; turret.add(dome);
+for (const sx of [-0.18, 0.18]) { const b = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 0.95, 10).rotateX(Math.PI / 2), mats.get('metal_brushed', { mapping: 'object' })); b.position.set(sx, 0.08, 0.6); b.castShadow = true; turret.add(b); }
+const visor = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.07, 0.1), glowMat); visor.position.set(0, 0.2, 0.36); turret.add(visor);
+const muzzle = new THREE.Object3D(); muzzle.position.set(0, 0.08, 1.1); turret.add(muzzle);
+const tankLight = new THREE.PointLight(new THREE.Color(...ART.playerGlow).getHex(), 14, 7, 2); scene.add(tankLight);   // both lights live in the scene and follow the tank in draw(): inside the tank they left the render with it (death, the dash blink), and every change in the light count recompiles all lit shaders
+const muzzleLight = new THREE.PointLight(0x9ff6ff, 0, 9, 2); scene.add(muzzleLight);
+const player = physics.character({ preset: 'twinstick', position: [0, 0, 6], camera, dom: renderer.domElement, input, object: tank, follow: false, reticle: true,
+  actions: { left: 'mvL', right: 'mvR', up: 'mvU', down: 'mvD', jump: 'leap' }, walkSpeed: 8.5, dashSpeed: 26, dashCooldown: 0.9 });
+const P = { hp: MAX_HP, inv: 0, fireCd: 0, weapon: 'blaster', dead: false, kills: 0, dashCd: 0 };
+player.on('jump', () => { P.inv = 0.3; P.dashCd = 0.9; sfx.play('whoosh', { volume: 0.5, pitch: 1.6 }); thrust.burst(30); ripple(player.position.x, player.position.z, 0.5); });
+
+// ---- bullets: instanced HDR streaks (ours) and orbs (theirs) ---------------------------------------------------------------------------------------
+// Brutes and the boss throw a coloured pool on the floor: an additive radial decal, not a PointLight. Every light is unrolled into every lit shader, so a light
+// added or removed with each spawn / death recompiled all of them mid-fight (a hitch of seconds). Keep the scene's light count fixed.
+const poolGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), poolTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.4, 'rgba(255,255,255,0.35)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })();
+const poolMats = new Map(), poolMat = (rgb, k) => { const key = rgb + '/' + k; if (!poolMats.has(key)) poolMats.set(key, new THREE.MeshBasicMaterial({ map: poolTex, color: new THREE.Color(...rgb).multiplyScalar(k), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })); return poolMats.get(key); };
+const tankPool = new THREE.Mesh(poolGeo, poolMat(ART.playerGlow, 0.22)); tankPool.scale.setScalar(4.5); tankPool.position.y = 0.03; tank.add(tankPool);   // the player's own cyan pool: the tank reads at a glance on the busy grid
+function bulletPool(n, geo, rgb) { const m = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({ color: new THREE.Color(...rgb), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }), n); m.frustumCulled = false; m.count = 0; scene.add(m); return { mesh: m, list: [] }; }
+const mine = bulletPool(500, new THREE.CapsuleGeometry(0.07, 0.75, 2, 6).rotateX(Math.PI / 2), ART.bullet);
+const theirs = bulletPool(500, new THREE.SphereGeometry(0.2, 10, 8), ART.enemyBullet);
+const rocketsPool = bulletPool(40, new THREE.ConeGeometry(0.12, 0.6, 8).rotateX(Math.PI / 2), [5, 2.4, 0.6]);
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(1, 1, 1), _v = new THREE.Vector3(), _w = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+function drawPool(pool) { const { mesh, list } = pool; for (let i = 0; i < list.length; i++) { const b = list[i]; _q.setFromAxisAngle(UP, Math.atan2(b.vx, b.vz)); _s.setScalar(b.scale || 1); mesh.setMatrixAt(i, _m.compose(_v.set(b.x, b.y ?? 0.95, b.z), _q, _s)); } mesh.count = list.length; mesh.instanceMatrix.needsUpdate = true; }
+const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 1, 8, 1, true).translate(0, 0.5, 0).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 6, 8), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+beam.visible = false; scene.add(beam);
+
+// ---- effects and sound --------------------------------------------------------------------------------------------------------------------------
+const juice = createJuice({ game, camera });
+const sfx = createSfx();
+const sparks = createParticles({ scene, preset: 'sparks', scale: 0.6, emitting: false, color: [0.6, 1.2, 1.6] });
+const pinkSparks = createParticles({ scene, preset: 'sparks', scale: 0.8, emitting: false, color: [1.6, 0.4, 1.4] });
+const booms = Array.from({ length: 4 }, () => createParticles({ scene, preset: 'explosion', scale: 0.7, emitting: false }));
+let boomI = 0; const boom = (x, z, s = 1) => { const b = booms[boomI++ % booms.length]; b.moveTo(_v.set(x, 0.6, z)); b.burst(); juice.shake.add(0.18 * s); ripple(x, z, s); };
+const thrust = createParticles({ scene, preset: 'sparks', scale: 0.35, rate: 0.6, color: [0.4, 1.4, 2.0], direction: [0, -1, 0] });
+const spawnFx = createParticles({ scene, preset: 'magic', scale: 0.6, emitting: false });
+
+// ---- enemies ---------------------------------------------------------------------------------------------------------------------------------------
+const GEO = { drone: new THREE.OctahedronGeometry(0.45, 0), brute: kit.roundedBox(1.7, 1.2, 1.7, 0.15), shooter: new THREE.TorusGeometry(0.5, 0.18, 8, 16).rotateX(Math.PI / 2), boss: new THREE.IcosahedronGeometry(2.0, 1) };
+const coreGeo = new THREE.SphereGeometry(1, 12, 8);
+const shellMat = mats.get('metal_painted', { mapping: 'object', color: 0x1a1c24, wear: 0.4, edgeWear: 0.6 });
+const enemies = [];
+const target = { x: 0, y: 0, vx: 0, vy: 0, noise: 1, dead: false };
+function spawnEnemy(type, pt, wave) {
+  const T = ENEMIES[type], g = new THREE.Group(); g.position.set(pt.x, 0, pt.y); scene.add(g);
+  const body = new THREE.Mesh(GEO[type], type === 'drone' ? neon(T.color.map((c) => c * 0.35)) : shellMat); body.castShadow = true; body.position.y = type === 'boss' ? 2.6 : T.size + 0.35; g.add(body);
+  const core = new THREE.Mesh(coreGeo, neon(T.color)); core.scale.setScalar(T.size * (type === 'drone' ? 0.45 : type === 'boss' ? 0.75 : 0.42)); body.add(core);
+  if (type === 'brute') for (const sx of [-1, 1]) { const horn = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.7, 6).rotateX(Math.PI / 2), neon(T.color)); horn.position.set(sx * 0.6, 0.2, 0.9); body.add(horn); }
+  let shield = null;
+  if (type === 'boss') { shield = new THREE.Group(); body.add(shield); for (let i = 0; i < 6; i++) { const seg = new THREE.Mesh(new THREE.TorusGeometry(3.2, 0.18, 6, 10, Math.PI / 4.5), neon([1, 3, 6])); seg.rotation.set(Math.PI / 2, 0, i * Math.PI / 3); shield.add(seg); } bossEl.style.display = 'block'; banner('BOSS', 'CORE OVERMIND', 2); sfx.play('explosion-distant', { volume: 0.8 }); }
+  if (type === 'boss' || type === 'brute') { const pool = new THREE.Mesh(poolGeo, poolMat(T.color, type === 'boss' ? 0.22 : 0.3)); pool.scale.setScalar(type === 'boss' ? 16 : 6); pool.position.y = 0.04; g.add(pool); }   // a coloured pool on the floor, no PointLight (see poolMat)
+  const e = { type, T, x: pt.x, z: pt.y, vx: 0, vz: 0, hp: T.hp * (1 + 0.15 * Math.max(0, wave - 1)), maxHp: 0, g, body, core, shield, born: 0, t: rng.float(0, 9), charge: 0, fireCd: rng.float(0.5, 1.5) };
+  e.maxHp = e.hp;
+  if (T.brain === 'shoot') { e.brain = keepDistanceAndShoot({ min: 7, max: 12, fireRange: 16, fireInterval: 1.3, random }); Object.assign(e.brain.perception, { alert: 1, level: 'alert', lastSeen: { x: target.x, y: target.y, vx: 0, vy: 0, time: 0 } }); }
+  g.scale.setScalar(0.01); spawnFx.moveTo(_v.set(pt.x, 0.3, pt.y)); spawnFx.burst(18);
+  enemies.push(e);
+}
+function damageEnemy(e, dmg, x, z) {
+  if (e.dead) return;
+  e.hp -= dmg; juice.flash.hit(e.body, { time: 0.06 }); score.add(1, { hit: true });
+  if (e.hp <= 0) killEnemy(e);
+  else if (rng.chance(0.3)) { sparks.moveTo(_v.set(x, 0.95, z)); sparks.burst(4); }
+}
+function killEnemy(e) {
+  e.dead = true; waves.killed(); P.kills++;
+  score.add(e.T.score);
+  const big = e.type !== 'drone';
+  if (big) boom(e.x, e.z, e.type === 'boss' ? 3 : 1.2); else { pinkSparks.moveTo(_v.set(e.x, 0.8, e.z)); pinkSparks.burst(22); juice.shake.add(0.05); }
+  game.hitStop(e.type === 'boss' ? 0.25 : big ? 0.05 : 0.012);
+  sfx.play(big ? 'explosion-small' : 'impact-metal', { at: e.g.position, volume: big ? 0.9 : 0.35, pitch: big ? 1 : 1.6 });
+  if (e.type === 'boss') { juice.slowmo.trigger(0.25, 1.5); juice.screen.flash('#ffffff', 0.3, 0.6); bossEl.style.display = 'none'; banner('CORE DESTROYED', `+${e.T.score * score.multiplier}`, 2.2); for (let i = 0; i < 6; i++) setTimeout(() => boom(e.x + rng.float(-3, 3), e.z + rng.float(-3, 3), 1.5), i * 120); }
+  // drops: score gems always, sometimes health or a weapon crate
+  const n = e.type === 'boss' ? 30 : big ? 4 : 1; for (let i = 0; i < n; i++) pickups.add({ x: e.x + rng.float(-0.8, 0.8), y: e.z + rng.float(-0.8, 0.8), z: 0, kind: 'gem', value: 5, ttl: 9 });
+  if (rng.chance(big ? 0.35 : 0.04)) pickups.add({ x: e.x, y: e.z, z: 0, kind: rng.chance(0.4) ? 'heal' : rng.pick(['spread', 'laser', 'rockets']), ttl: 12 });
+  scene.remove(e.g); enemies.splice(enemies.indexOf(e), 1);
+}
+function stepEnemy(e, dt) {
+  e.t += dt; e.born = Math.min(1, e.born + dt * 2); e.g.scale.setScalar(e.born < 1 ? 0.01 + e.born : 1);
+  if (e.born < 1) return;
+  const dx = player.position.x - e.x, dz = player.position.z - e.z, d = Math.hypot(dx, dz) || 1, T = e.T;
+  let wx = 0, wz = 0, sp = T.speed;
+  if (T.brain === 'swarm') { wx = dx / d; wz = dz / d; const s = Math.sin(e.t * 3 + e.x) * 0.5; wx += -dz / d * s; wz += dx / d * s; } // seek with a weave
+  else if (T.brain === 'charge') { // stalk, wind up, then charge in a straight line
+    if (e.charge > 0) { e.charge -= dt; wx = e.cx; wz = e.cz; sp = 15; if (e.charge <= 0) e.rest = 1.2; }
+    else if ((e.rest = (e.rest || 0) - dt) > 0) { sp = 0.5; wx = dx / d; wz = dz / d; }
+    else if (d < 11 && (e.wind = (e.wind || 0) + dt) > 0.7) { e.wind = 0; e.charge = 0.7; e.cx = dx / d; e.cz = dz / d; sfx.play('magic-fire', { at: e.g.position, volume: 0.5, pitch: 0.6 }); }
+    else { wx = dx / d; wz = dz / d; if (d < 11) sp = 0.4; }
+  } else if (T.brain === 'shoot') {
+    const it = e.brain.update(dt, { x: e.x, y: e.z, facing: Math.atan2(dz, dx), hp: e.hp, maxHp: e.maxHp }, { target, lineOfSight: () => true });
+    if (it.moveTo) { const mx = it.moveTo.x - e.x, mz = it.moveTo.y - e.z, l = Math.hypot(mx, mz) || 1; wx = mx / l * it.speed; wz = mz / l * it.speed; }
+    if (it.fire) enemyShot(e.x, e.z, dx / d, dz / d, 13);
+  } else if (T.brain === 'boss') {
+    wx = dx / d * 0.6; wz = dz / d * 0.6; e.shield.rotation.z += dt * 1.4; e.body.rotation.y += dt * 0.3;
+    if ((e.fireCd -= dt) <= 0) { const phase = e.hp / e.maxHp < 0.5 ? 2 : 1; e.fireCd = phase === 2 ? 0.09 : 0.14; const a = e.t * (phase === 2 ? 3.1 : 2.2); for (let k = 0; k < phase * 2 + 1; k++) { const aa = a + k * Math.PI * 2 / (phase * 2 + 1); enemyShot(e.x, e.z, Math.cos(aa), Math.sin(aa), 9); } }
+    if ((e.summon = (e.summon ?? 6) - dt) <= 0) { e.summon = 7; for (let k = 0; k < 4; k++) spawnEnemy('drone', { x: e.x + Math.cos(k * 1.57) * 4, y: e.z + Math.sin(k * 1.57) * 4 }, waves.wave); waves.alive += 0; }
+  }
+  // separation from the others, then steer
+  for (const o of enemies) { if (o === e) continue; const ox = e.x - o.x, oz = e.z - o.z, od = Math.hypot(ox, oz), m = (T.size + o.T.size) * 1.1; if (od < m && od > 1e-4) { wx += ox / od * (m - od) * 2.5; wz += oz / od * (m - od) * 2.5; } }
+  const k = 1 - Math.exp(-dt * (T.brain === 'charge' && e.charge > 0 ? 12 : 5));
+  e.vx += (wx * sp - e.vx) * k; e.vz += (wz * sp - e.vz) * k;
+  e.x += e.vx * dt; e.z += e.vz * dt; pushOut(e, T.size * 0.9);
+  e.g.position.set(e.x, 0, e.z);
+  e.body.rotation.y = e.type === 'drone' ? e.t * 4 : Math.atan2(e.vx, e.vz); if (e.type === 'drone') e.body.position.y = 0.8 + Math.sin(e.t * 5) * 0.15;
+  if (e.type === 'shooter') e.body.rotation.x = Math.sin(e.t * 2) * 0.2;
+  // contact damage
+  if (d < T.size + 0.7 && P.inv <= 0 && !P.dead) hurt(T.dmg, e.x, e.z);
+}
+function enemyShot(x, z, dx, dz, speed) { if (theirs.list.length < 480) theirs.list.push({ x, z, vx: dx * speed, vz: dz * speed, life: 4, y: 1 }); }
+function hurt(dmg, fx, fz) {
+  P.hp -= dmg; P.inv = 0.6; score.break(); juice.screen.vignette('#ff1040', 0.5, 0.8); juice.shake.add(0.35); game.hitStop(0.06); sfx.play('hurt', { volume: 0.8 }); ui.hurt(0.6);
+  const dx = player.position.x - fx, dz = player.position.z - fz, d = Math.hypot(dx, dz) || 1; player.push(_v.set(dx / d * 9, 0, dz / d * 9));
+  if (P.hp <= 0) die();
+}
+
+// ---- weapons ---------------------------------------------------------------------------------------------------------------------------------------
+function fire(dt) {
+  const W = WEAPONS[P.weapon]; P.fireCd -= dt; beam.visible = false;
+  const aim = player.aimDir, mx = muzzle.getWorldPosition(_w);
+  if (W.kind === 'beam') {
+    let len = W.range; const hitList = [];
+    for (let s = 0.5; s < W.range; s += 0.4) { const x = mx.x + aim.x * s, z = mx.z + aim.z * s; if (hitsSolid(x, z)) { len = s; break; } for (const e of enemies) if (!hitList.includes(e) && Math.hypot(e.x - x, e.z - z) < e.T.size + 0.25) hitList.push(e); }
+    for (const e of hitList) damageEnemy(e, W.dmg * dt * 60 * 0.5, e.x, e.z);
+    beam.visible = true; beam.position.copy(mx); beam.scale.set(1 + Math.sin(game.time * 60) * 0.3, 1, len); beam.rotation.y = Math.atan2(aim.x, aim.z);
+    muzzleLight.intensity = 30; if (P.fireCd <= 0) { P.fireCd = 0.12; sfx.play('zap', { volume: 0.18, pitch: 0.7 + rng.float(0, 0.2) }); if (len < W.range) { sparks.moveTo(_v.set(mx.x + aim.x * len, 0.95, mx.z + aim.z * len)); sparks.burst(3); } }
+    return;
+  }
+  if (P.fireCd > 0) return;
+  P.fireCd = 1 / W.rate;
+  for (let i = 0; i < W.pellets; i++) {
+    const a = Math.atan2(aim.x, aim.z) + (W.pellets > 1 ? (i / (W.pellets - 1) - 0.5) * W.spread : 0) + rng.float(-1, 1) * (W.pellets > 1 ? 0.02 : W.spread);
+    const b = { x: mx.x, z: mx.z, vx: Math.sin(a) * W.speed, vz: Math.cos(a) * W.speed, life: 1.4, dmg: W.dmg };
+    (W.kind === 'rocket' ? rocketsPool : mine).list.push(b);
+  }
+  muzzleLight.intensity = 40; juice.shake.add(W.kind === 'bullet' && W.pellets === 1 ? 0.012 : 0.08);
+  sfx.play(W.sfx, { volume: W.pellets > 1 ? 0.45 : 0.22, pitch: W.pitch + rng.float(-0.05, 0.05) });
+}
+function stepBullets(dt) {
+  for (const pool of [mine, rocketsPool]) {
+    const list = pool.list;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const b = list[i];
+      if (pool === rocketsPool) { // home on the nearest enemy ahead
+        let best = null, bd = 14; for (const e of enemies) { const d = Math.hypot(e.x - b.x, e.z - b.z); if (d < bd) { bd = d; best = e; } }
+        if (best) { const sp = Math.hypot(b.vx, b.vz), tx = (best.x - b.x) / bd, tz = (best.z - b.z) / bd; b.vx += (tx * sp - b.vx) * dt * 4; b.vz += (tz * sp - b.vz) * dt * 4; const n = Math.hypot(b.vx, b.vz); b.vx *= (sp + dt * 20) / n; b.vz *= (sp + dt * 20) / n; }
+        if (rng.chance(0.5)) { thrustTrail.moveTo(_v.set(b.x, 0.95, b.z)); thrustTrail.burst(1); }
+      }
+      b.x += b.vx * dt; b.z += b.vz * dt; b.life -= dt;
+      let hit = hitsSolid(b.x, b.z) ? 'wall' : null;
+      if (!hit) for (const e of enemies) if (e.born >= 1 && Math.hypot(e.x - b.x, e.z - b.z) < e.T.size + 0.2) { hit = e; break; }
+      if (hit || b.life <= 0) {
+        if (pool === rocketsPool && hit) { boom(b.x, b.z, 0.8); sfx.play('explosion-small', { volume: 0.5 }); for (const e of [...enemies]) { const d = Math.hypot(e.x - b.x, e.z - b.z); if (d < WEAPONS.rockets.radius) damageEnemy(e, b.dmg * (1 - d / WEAPONS.rockets.radius * 0.6), e.x, e.z); } }
+        else if (hit && hit !== 'wall') damageEnemy(hit, b.dmg, b.x, b.z);
+        else if (hit === 'wall') { sparks.moveTo(_v.set(b.x, 0.95, b.z)); sparks.burst(2); }
+        list.splice(i, 1);
+      }
+    }
+  }
+  const tl = theirs.list;
+  for (let i = tl.length - 1; i >= 0; i--) {
+    const b = tl[i]; b.x += b.vx * dt; b.z += b.vz * dt; b.life -= dt; b.scale = 1 + Math.sin(game.time * 20 + i) * 0.15;
+    if (Math.hypot(player.position.x - b.x, player.position.z - b.z) < 0.6 && P.inv <= 0 && !P.dead) { hurt(8, b.x, b.z); tl.splice(i, 1); continue; }
+    if (b.life <= 0 || hitsSolid(b.x, b.z)) tl.splice(i, 1);
+  }
+}
+const thrustTrail = createParticles({ scene, preset: 'embers', scale: 0.5, emitting: false });
+
+// ---- game systems: score, pickups, power-ups, waves -------------------------------------------------------------------------------------------------
+const save = createSave('neon-swarm', { defaults: { best: 0 } });
+const score = createScore({ window: 2.2, tiers: [0, 10, 30, 70, 140, 260], multipliers: [1, 2, 3, 4, 6, 8] });
+const pickups = createPickups({ radius: 0.9, magnet: 4.5, magnetSpeed: 16 });
+const powerups = createPowerups({ defs: { spread: { time: WEAPONS.spread.time }, laser: { time: WEAPONS.laser.time }, rockets: { time: WEAPONS.rockets.time } } });
+powerups.on('end', (id) => { if (P.weapon === id) P.weapon = 'blaster'; });
+const pickMeshes = new Map();
+const PICK = { gem: { geo: new THREE.OctahedronGeometry(0.18, 0), mat: neon([4, 0.4, 3.6]) }, heal: { geo: new THREE.BoxGeometry(0.5, 0.5, 0.5), mat: neon([0.4, 5, 1.4]) },
+  spread: { geo: kit.roundedBox(0.7, 0.5, 0.7, 0.08), mat: neon([5, 3, 0.3]) }, laser: { geo: kit.roundedBox(0.7, 0.5, 0.7, 0.08), mat: neon([0.4, 3.5, 6]) }, rockets: { geo: kit.roundedBox(0.7, 0.5, 0.7, 0.08), mat: neon([6, 1.2, 0.3]) } };
+pickups.on('pick', (p) => {
+  if (p.kind === 'gem') { score.add(p.value * 2, { hit: false }); sfx.play('gem', { volume: 0.3, pitch: 1 + score.multiplier * 0.05 }); }
+  else if (p.kind === 'heal') { P.hp = Math.min(MAX_HP, P.hp + 30); sfx.play('magic-heal', { volume: 0.6 }); ui.toast('+30 HULL', { kind: 'good', time: 1.2 }); }
+  else { P.weapon = p.kind; powerups.give(p.kind); sfx.play('powerup', { volume: 0.7 }); banner(WEAPONS[p.kind].name, '', 0.9); }
+});
+const SPAWNS = []; for (let i = 0; i < 16; i++) { const a = i / 16 * Math.PI * 2; SPAWNS.push({ x: Math.cos(a) * (H - 2.5), y: Math.sin(a) * (H - 2.5) }); }
+const makeWaves = () => createWaveDirector({ waves: WAVES, spawnPoints: SPAWNS, player: () => target, minDistance: 10, spawn: spawnEnemy, restTime: 2.5, random });
+let waves = makeWaves();
+
+// ---- run: title (attract) -> play -> over ---------------------------------------------------------------------------------------------------------
+const demo = q.has('demo');
+let mode = q.has('play') ? 'play' : 'attract', shownWave = 0;
+const bot = () => demo || mode === 'attract';
+function resetRun() {
+  for (const e of [...enemies]) scene.remove(e.g); enemies.length = 0; mine.list.length = theirs.list.length = rocketsPool.list.length = 0; pickups.clear(); powerups.clear();
+  Object.assign(P, { hp: MAX_HP, inv: 1, weapon: 'blaster', dead: false, kills: 0 }); player.teleport(new THREE.Vector3(0, 0, 6)); tank.visible = true;
+  waves = makeWaves(); if (q.has('wave')) waves.start(+q.get('wave') - 1); score.reset(); shownWave = 0; bossEl.style.display = 'none'; overEl.hidden = true; cam.snap = true;
+}
+function die() {
+  P.dead = true; P.hp = 0; tank.visible = false; boom(player.position.x, player.position.z, 2.5); juice.slowmo.trigger(0.2, 1.4); juice.screen.flash('#ff2050', 0.3, 0.6); sfx.play('explosion-large', { volume: 1 });
+  if (mode === 'play' && !demo) { const best = save.best('best', score.score); setTimeout(() => { overEl.hidden = false; document.getElementById('oScore').textContent = score.score; document.getElementById('oWave').textContent = waves.wave; document.getElementById('oBest').textContent = save.get('best'); if (best) ui.toast('New best!', { kind: 'good' }); }, 1200); }
+  else setTimeout(resetRun, 2500);
+}
+function botDrive() { // the attract-mode pilot: kite away from the nearest threats, circle, aim at the closest enemy, fire
+  let ax = 0, az = 0, near = null, nd = 1e9;
+  for (const e of enemies) { const dx = player.position.x - e.x, dz = player.position.z - e.z, d = Math.hypot(dx, dz); if (d < nd) { nd = d; near = e; } if (d < 7) { ax += dx / d / d; az += dz / d / d; } }
+  for (const b of theirs.list) { const dx = player.position.x - b.x, dz = player.position.z - b.z, d = Math.hypot(dx, dz); if (d < 3) { ax += dx / d * 0.5; az += dz / d * 0.5; } }
+  ax += -player.position.z * 0.02 - player.position.x * 0.015; az += player.position.x * 0.02 - player.position.z * 0.015; // orbit the centre
+  const l = Math.hypot(ax, az); input.hold('mvR', ax / (l || 1) > 0.3); input.hold('mvL', ax / (l || 1) < -0.3); input.hold('mvD', az / (l || 1) > 0.3); input.hold('mvU', az / (l || 1) < -0.3);
+  if (near) player.set({ aim: new THREE.Vector3(near.x + near.vx * 0.15, 1, near.z + near.vz * 0.15) });
+  input.hold('leap', nd < 2.2 && P.dashCd <= 0);
+  return !!near && nd < 22;
+}
+function tick(dt) {   // createGame already ran input.update() for this step: a second call here cleared every pressed() edge (keys lost)
+  if (mode === 'play' && P.dead && input.pressed('restart') && !overEl.hidden) resetRun();
+  const firing = P.dead ? false : bot() ? botDrive() : (input.down('fire') || keyAim());
+  physics.step(dt);
+  Object.assign(target, { x: player.position.x, y: player.position.z, vx: player.velocity.x, vy: player.velocity.z, dead: P.dead });
+  P.inv -= dt; P.dashCd -= dt;
+  if (!P.dead) { if (firing) fire(dt); else beam.visible = false; } else beam.visible = false;
+  waves.update(dt); for (const e of [...enemies]) stepEnemy(e, dt);
+  stepBullets(dt);
+  for (const p of pickups.update(dt, { x: player.position.x, y: player.position.z, z: 0 })) void p;
+  powerups.update(dt); score.update(dt);
+  if (waves.wave !== shownWave && waves.state === 'build') { shownWave = waves.wave; if (waves.wave % 5) banner(`WAVE ${shownWave}`, '', 1.4); sfx.play('powerup', { volume: 0.4, pitch: 0.6 }); }
+  updateCamera(dt);
+}
+function keyAim() { // arrow keys aim and fire when there is no mouse
+  const x = (input.down('aimR') ? 1 : 0) - (input.down('aimL') ? 1 : 0), z = (input.down('aimD') ? 1 : 0) - (input.down('aimU') ? 1 : 0);
+  if (!x && !z) return false; player.set({ aim: new THREE.Vector3(player.position.x + x * 6, 1, player.position.z + z * 6) }); return true;
+}
+const cam = { pos: new THREE.Vector3(), look: new THREE.Vector3(), snap: true };
+function updateCamera(dt) {
+  const p = player.position, a = player.aimDir, k = cam.snap ? 1 : 1 - Math.exp(-dt * 6); cam.snap = false;
+  cam.look.lerp(_w.set(p.x + a.x * 2.5, 0, p.z + a.z * 2.5), k); cam.pos.copy(cam.look).add(_v.set(0, 21, 11));
+  camera.position.copy(cam.pos); camera.lookAt(cam.look);
+}
+
+// ---- UI ---------------------------------------------------------------------------------------------------------------------------------------------
+const bossEl = document.getElementById('boss'), overEl = document.getElementById('over'), bannerEl = document.getElementById('banner');
+function banner(text, small = '', time = 1.4) { bannerEl.innerHTML = `${text}${small ? `<small>${small}</small>` : ''}`; bannerEl.classList.add('on'); clearTimeout(banner.t); banner.t = setTimeout(() => bannerEl.classList.remove('on'), time * 1000); }
+const ui = createGameUI({ theme: 'glass', tokens: { accent: '#00e5ff', onAccent: '#001318', displayWeight: 900 }, title: 'NEON SWARM', subtitle: 'Survive the waves. Break the Core.', camera, game, quality, sfx,
+  start: mode === 'play' ? 'play' : 'title',
+  controls: [{ action: 'move', label: 'Move', keys: 'WASD', pad: 'LS', touch: 'stick' }, { action: 'fire', label: 'Aim + fire', keys: 'Mouse0', pad: 'RT', touch: 'drag' },
+    { action: 'leap', label: 'Dash', keys: 'Space', pad: 'A', touch: 'button' }, { action: 'aim', label: 'Aim + fire (keys)', keys: ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'], hint: false }] });
+let skipPlay = mode === 'play';
+ui.on('play', () => { if (skipPlay) { skipPlay = false; if (demo) ui.hints.hide(); return; } mode = 'play'; for (const a of ['mvL', 'mvR', 'mvU', 'mvD', 'leap']) input.hold(a, false); player.set({ aim: null }); resetRun(); });
+ui.on('quit', () => { mode = 'attract'; resetRun(); });
+document.getElementById('btnAgain').onclick = resetRun;
+document.getElementById('btnTitle').onclick = () => { overEl.hidden = true; ui.quit(); };
+const hudEl = document.getElementById('hud'), scoreEl = document.getElementById('score'), multEl = document.getElementById('mult'), waveEl = document.getElementById('wave'), hpEl = document.getElementById('hp');
+const wpnName = document.getElementById('wpnName'), wpnBar = document.querySelector('#wpn .bar b'), dashEl = document.getElementById('dash');
+
+// ---- frame ------------------------------------------------------------------------------------------------------------------------------------------
+const post = createPost({ renderer, scene, camera, preset: 'stylised', sunDirection: new THREE.Vector3(-0.4, 1, 0.3), godRays: 0, bloom: { strength: 0.9, radius: 0.55, threshold: 1.2 }, chromaticAberration: 0.0025, vignette: 0.4, grain: 0.03, autoExposure: false });
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+let lastReal = performance.now();
+function draw() {
+  const now = performance.now(), rdt = Math.min(0.05, (now - lastReal) / 1000); lastReal = now;
+  quality.update(); juice.update();
+  gridMat.uniforms.uTime.value = game.time; gridMat.uniforms.uPlayer.value.set(player.position.x, player.position.z);
+  turret.rotation.y = player.heading - tank.rotation.y; tank.position.y = 0.05 + Math.sin(now / 300) * 0.04; tank.rotation.z = -player.velocity.x * 0.012; tank.rotation.x = player.velocity.z * 0.012;
+  tank.traverse((o) => { if (o.isMesh && o.material === glowMat) o.visible = true; }); hull.material.opacity = 1; tank.children.forEach((c) => (c.visible = P.inv <= 0 || P.dead || Math.floor(now / 60) % 2 === 0));
+  muzzleLight.intensity *= 0.7; tankLight.intensity = P.dead ? 0 : 14; tankLight.position.set(tank.position.x, 0.65, tank.position.z); tank.updateMatrixWorld(); muzzle.getWorldPosition(muzzleLight.position);
+  thrust.moveTo(_v.set(player.position.x, 0.3, player.position.z)); thrust.setEmitting(!P.dead);
+  drawPool(mine); drawPool(theirs); drawPool(rocketsPool);
+  // pickups: one mesh each, bobbing and spinning
+  for (const [p, m] of pickMeshes) if (!pickups.items.includes(p)) { scene.remove(m); pickMeshes.delete(p); }
+  for (const p of pickups.items) { let m = pickMeshes.get(p); if (!m) { m = new THREE.Mesh(PICK[p.kind].geo, PICK[p.kind].mat); scene.add(m); pickMeshes.set(p, m); } m.position.set(p.x, 0.6 + Math.sin(p.age * 4) * 0.15, p.y); m.rotation.y = p.age * 3; m.visible = p.ttl - p.age > 2 || Math.floor(p.age * 8) % 2 === 0; }
+  for (const e of enemies) e.core.scale.setScalar(e.T.size * (e.type === 'drone' ? 0.45 : e.type === 'boss' ? 0.75 : 0.42) * (1 + Math.sin(now / 120 + e.t) * 0.12));
+  for (const fx of [sparks, pinkSparks, thrust, spawnFx, thrustTrail, ...booms]) fx.update(rdt, camera);
+  sfx.update(rdt, camera);
+  hudEl.classList.toggle('off', mode !== 'play' || !ui.playing);
+  scoreEl.innerHTML = `${score.score.toLocaleString()}<small>BEST ${Math.max(save.get('best'), score.score).toLocaleString()}</small>`;
+  multEl.innerHTML = `x${score.multiplier}<i><b style="width:${score.meter * 100}%"></b></i>`;
+  waveEl.textContent = `WAVE ${Math.max(1, waves.wave)}  ·  ${enemies.length + waves.remaining} HOSTILES`;
+  hpEl.querySelector('b').style.width = `${Math.max(0, P.hp)}%`; hpEl.classList.toggle('low', P.hp < 30);
+  wpnName.textContent = WEAPONS[P.weapon].name; wpnBar.style.width = `${P.weapon === 'blaster' ? 100 : powerups.fraction(P.weapon) * 100}%`;
+  dashEl.textContent = P.dashCd <= 0 ? 'DASH READY' : 'DASH ...';
+  const boss = enemies.find((e) => e.type === 'boss'); if (boss) bossEl.querySelector('b').style.width = `${boss.hp / boss.maxHp * 100}%`;
+  post.render(rdt);
+  if (ui.state !== 'loading') window.__frames = (window.__frames || 0) + 1;
+}
+
+resetRun();
+exposeGame({ game, seed, debug: { renderer, scene, camera, post, THREE }, input,
+  state: () => ({ scene: mode === 'play' ? (P.dead ? 'gameover' : ui.state === 'pause' ? 'pause' : 'play') : 'title', player: player.position, health: Math.max(0, P.hp), maxHealth: MAX_HP, score: score.score,
+    multiplier: score.multiplier, combo: score.combo, wave: waves.wave, enemies: enemies.length, weapon: P.weapon, boss: !!enemies.find((e) => e.type === 'boss'), kills: P.kills, over: P.dead && mode === 'play', time: game.time }),
+  actions: { restart: resetRun, start: () => ui.play(), weapon: (w) => { if (WEAPONS[w]) { P.weapon = w; if (w !== 'blaster') powerups.give(w); } } } });
+if (q.has('t')) game.advance(+q.get('t'));
+</script>
+</body>
+</html>

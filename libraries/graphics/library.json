@@ -1,0 +1,5 @@
+{
+  "name": "Graphics library",
+  "summary": "The parts Lens builds games and 3D scenes from (lens-graphics: sky, terrain, people, animals, physics, camera, post), with their recipes and bundled models.",
+  "license": "Lens graphics library code; CC0 1.0 (Quaternius characters, outfits, clips and animals: assets/people/LICENSE.txt, assets/animals/LICENSE.txt); MIT (three.js addons, vendor/three-addons/LICENSE)"
+}

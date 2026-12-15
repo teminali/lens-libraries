@@ -1,0 +1,4 @@
+People parts (heads, hair, outfit parts, textures) and clips.glb: models and animations by Quaternius (quaternius.com),
+released under CC0 1.0 Universal (public domain dedication). Packs: Universal Base Characters, Modular Character Outfits - Fantasy,
+Universal Animation Library 1 and 2 (free editions). Converted for the web by lens-libraries/tools/3d/packs/quaternius_web.py
+(heads cut from the base bodies, WebP textures shared by name, the two animation libraries merged on one skeleton).

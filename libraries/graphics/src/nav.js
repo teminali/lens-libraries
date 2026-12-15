@@ -29,7 +29,8 @@
  *   wander(a, dt, { distance: 2, radius: 1, jitter: 3, random }), separation(a, neighbours, radius), alignment(a, ns), cohesion(a, ns), avoid(a, circles, lookAhead: 2),
  *   avoidGrid(a, grid, lookAhead: 1.5), followPath(a, path, { radius, slow }) (keeps a.pathIndex, sets a.arrived), followField(a, field, slowRadius: 1).
  *   An agent is any { x, y, vx, vy, maxSpeed, maxForce }; add up weighted forces, cap at maxForce, v += f * dt.
- * createAgents({ grid, field, radius: 0.3, maxSpeed: 3, maxForce: 14, neighbourRadius: 1.2, collide: true (slide along blocked cells),
+ * createAgents({ grid, field, radius: 0.3, maxSpeed: 3, maxForce: 14, neighbourRadius: 1.2, collide: true (slide along blocked cells), world (a collide.js world,
+ *   e.g. shell.world: each agent is a body in it, height 1.8, and moves through it swept; agent.solid = false leaves one out),
  *   weights: { goal: 1, separation: 1.8, alignment: 0, cohesion: 0, avoid: 1, wander: 0 }, steer(agent, force, crowd) (add your own force) })
  *   -> crowd { agents, add({ x, y, field?, path?, target?, ...yours }) -> agent, remove(agent), step(dt), neighbors(p, r, out = []), clear() }
  *   Each agent goes after its field (or crowd.field), else its path (re-planned when its next corner falls out of sight), else its target;
@@ -464,15 +465,20 @@ export function createSpatialHash(cellSize = 2) {
 
 // --------------------------------------------------------------------------------------------------------------------------------------------- crowd
 export function createAgents(opts = {}) {
-  const o = { radius: 0.3, maxSpeed: 3, maxForce: 14, neighbourRadius: 1.2, collide: true, ...opts };
+  const o = { radius: 0.3, maxSpeed: 3, maxForce: 14, neighbourRadius: 1.2, collide: true, height: 1.8, ...opts };
+  const W = o.world && o.world.move ? o.world : null, wp = { x: 0, y: 0, z: 0 }, wv = { x: 0, y: 0, z: 0 }, wo = { self: null, velocity: wv };
   const w = { goal: 1, separation: 1.8, alignment: 0, cohesion: 0, avoid: 1, wander: 0, ...opts.weights };
   const hash = createSpatialHash(o.neighbourRadius), ns = [], f = { x: 0, y: 0 }, t = { x: 0, y: 0 }, q = { x: 0, y: 0 };
   let nextId = 1;
   const acc = (v, s) => { f.x += v.x * s; f.y += v.y * s; };
   const crowd = {
     agents: [], field: o.field || null, grid: o.grid || null,
-    add(props = {}) { const a = { id: nextId++, x: 0, y: 0, vx: 0, vy: 0, heading: 0, radius: o.radius, maxSpeed: o.maxSpeed, maxForce: o.maxForce, arrived: false, ...props }; crowd.agents.push(a); return a; },
-    remove(a) { const i = crowd.agents.indexOf(a); if (i >= 0) crowd.agents.splice(i, 1); },
+    add(props = {}) {
+      const a = { id: nextId++, x: 0, y: 0, vx: 0, vy: 0, heading: 0, radius: o.radius, maxSpeed: o.maxSpeed, maxForce: o.maxForce, arrived: false, ...props }; crowd.agents.push(a);
+      if (W) { a.body = { get x() { return a.x; }, get z() { return a.y; }, get radius() { return a.radius; }, height: o.height, get active() { return a.solid !== false; } }; a.bodyHandle = W.add(a.body, { body: true, tag: 'agent' }); }
+      return a;
+    },
+    remove(a) { const i = crowd.agents.indexOf(a); if (i >= 0) crowd.agents.splice(i, 1); if (a.bodyHandle) { W.remove(a.bodyHandle); a.bodyHandle = null; } },
     clear() { crowd.agents.length = 0; },
     neighbors: (p, r, out = []) => hash.query(px(p), py(p), r, out),
     step(dt) {
@@ -510,6 +516,10 @@ export function createAgents(opts = {}) {
           if (blockedAt(grid, nx + Math.sign(a.vx) * r, a.y, q)) { nx = a.x; a.vx = 0; }
           if (blockedAt(grid, nx, ny + Math.sign(a.vy) * r, q)) { ny = a.y; a.vy = 0; }
           if (blockedAt(grid, nx, ny, q)) { nx = a.x; ny = a.y; }
+        }
+        if (W) { // the collision world: walls, trunks, heroes, animals and other agents are never passed into (a swept move)
+          wp.x = a.x; wp.z = a.y; wp.y = W.heightAt ? W.heightAt(a.x, a.y) : 0; wv.x = a.vx; wv.z = a.vy; wo.self = a.body;
+          W.move(wp, nx - a.x, ny - a.y, a.radius, o.height, wo); nx = wp.x; ny = wp.z; a.vx = wv.x; a.vy = wv.z;
         }
         a.x = nx; a.y = ny;
         if (s > 0.05) a.heading = Math.atan2(a.vy, a.vx);

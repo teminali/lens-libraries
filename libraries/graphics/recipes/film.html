@@ -1,0 +1,242 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Film</title>
+<!-- film: a short 3D film told in scenes on an island world (mountain, real cave, forest, stream, beach, sea, dawn light), a figure walking its story between those places, camera shots per scene, narration with subtitles (lens-voice), world sound, footsteps, music, play / pause / replay -->
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:system-ui,sans-serif}canvas{display:block}
+#bar{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);display:flex;gap:10px;z-index:5;opacity:.85}
+#bar button{font:600 14px system-ui;padding:9px 16px;border-radius:999px;border:1px solid #fff4;background:#0008;color:#fff;cursor:pointer}
+#title{position:fixed;inset:0;display:grid;place-items:center;color:#fff;font:300 44px Georgia,serif;letter-spacing:.06em;background:#000;z-index:4;transition:opacity 1.2s}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","lens-graphics/":"../src/"}}</script>
+<!-- the narration rendered by lens-voice (voice.mjs lines.json --out assets/voice): load both before the module; the film runs silent without them -->
+<script src="assets/voice/lines.js" onerror="void 0"></script><script src="assets/voice/voice.js" onerror="void 0"></script>
+</head><body>
+<div id="title">Film</div><div id="bar"><button id="play">Play</button><button id="replay">Replay</button></div>
+<script type="module">
+import * as THREE from 'three';
+import { createSky } from 'lens-graphics/sky.js';
+import { createTerrain } from 'lens-graphics/terrain.js';
+import { createOcean } from 'lens-graphics/ocean.js';
+import { createFoliage } from 'lens-graphics/foliage.js';
+import { createRiver } from 'lens-graphics/river.js';
+import { createCave, findCaveSite } from 'lens-graphics/cave.js';
+import { createFlock } from 'lens-graphics/flock.js';
+import { createSequence } from 'lens-graphics/sequence.js';
+import { createPost } from 'lens-graphics/post.js';
+import { createMixer } from 'lens-graphics/mixer.js';
+import { createAudio } from 'lens-graphics/audio.js';
+import { createMusic, renderMusic } from 'lens-graphics/music.js';
+import { createPeople } from 'lens-graphics/people.js';
+
+// ---- 1. the film: the world, the figure, and the story as scenes. A scene: where it starts and ends (places the world finds: cave, forest, stream, peak,
+// beach; or [x, z]), what the figure does (walk, run, stand, wake, fight, leap), the hour of the light, the mood of the music, its shots (close, follow, wide,
+// low, inside, orbit, top), and the narration lines it speaks (ids of assets/voice): a scene lasts as long as its lines need, and at least `seconds`.
+const FILM = {
+  title: 'The Keeper of the Mountain',
+  world: { preset: 'temperate', size: 900, seed: 7 },       // terrain.js presets: island, temperate, volcanic, mountains, alpine, ...
+  figure: { url: 'assets/hero/hero.glb', height: 1.9 },     // a make3d character (its prop.js beside it); without it, a person stands in
+  music: 'eastern',                                         // music.js styles
+  scenes: [
+    { from: 'cave', to: 'cave', act: 'wake', hour: 6.3, mood: 'calm', shots: ['inside', 'close'], say: ['s1a', 's1b'], seconds: 10 },
+    { from: 'cave', to: 'forest', act: 'walk', hour: 6.7, mood: 'calm', shots: ['wide', 'follow', 'low'], say: ['s2a', 's2b'], seconds: 14 },
+    { from: 'forest', to: 'stream', act: 'walk', hour: 7.1, mood: 'calm', shots: ['follow', 'close'], say: ['s3a'], seconds: 10 },
+    { from: 'stream', to: 'stream', act: 'fight', hour: 7.5, mood: 'combat', shots: ['orbit', 'close', 'low'], say: ['s3b', 's4a', 's4b'], seconds: 12 },
+    { from: 'stream', to: 'peak', act: 'leap', hour: 7.9, mood: 'calm', shots: ['top', 'wide', 'close'], say: ['s5a', 's5b'], seconds: 14 },
+  ],
+};
+const q = new URLSearchParams(location.search);
+
+// ---- 2. the world
+const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.15, 12000);
+const sky = createSky({ renderer, scene, time: FILM.scenes[0].hour, clouds: 0.35 });
+const terrain = createTerrain({ renderer, scene, camera, sky, ...FILM.world, water: false });
+const heightAt = (x, z) => terrain.heightAt(x, z);
+const ocean = createOcean({ renderer, scene, sky, terrain, preset: 'calm' });
+// the places the story needs, found on this world (each a ground point)
+const peakAt = (() => { const S = FILM.world.size * 0.45; let b = new THREE.Vector3(0, -1e9, 0); for (let i = -60; i <= 60; i++) for (let j = -60; j <= 60; j++) { const x = (i / 60) * S, z = (j / 60) * S, h = heightAt(x, z); if (h > b.y) b.set(x, h, z); } return b; })();   // the summit
+const caveSite = findCaveSite(terrain, { near: [peakAt.x, peakAt.z], minHeight: peakAt.y * 0.45 });
+const cave = caveSite ? createCave({ scene, terrain, at: caveSite }) : null;
+const bats = cave ? createFlock({ scene, kind: 'bats', home: cave.inside, sky, heightAt }) : null;
+// the places sit close together (a short film cuts between them, it never walks a kilometre): the forest nearest the cave, a stream from above the cave
+// through it to the sea, the beach where it ends
+const home = cave ? cave.mouth : peakAt;
+// a place is at least `gap` m from the cave mouth (a scene somewhere else), the nearest such
+const GAP = 30, away = (p, from, g = GAP) => p && Math.hypot(p.x - from.x, p.z - from.z) >= g;
+const nearest = (q) => { let b = null, d = Infinity; for (let k = 0; k < 80; k++) { const p = terrain.randomPoint({ ...q, near: [home.x, home.z], radius: 260 }); if (away(p, home) && p.distanceTo(home) < d) { d = p.distanceTo(home); b = p; } } return b; };
+const forestAt = nearest({ biome: 'forest', maxSlope: 0.3 }) || nearest({ biome: 'grass', maxSlope: 0.25 }) || home.clone().add(new THREE.Vector3(GAP, 0, GAP));
+// the stream comes down from the summit, past the forest, to the sea; its scene is on its bank, away from the cave
+const stream = createRiver({ scene, from: peakAt.clone(), to: forestAt, heightAt, width: 4 });
+const streamAt = (() => { let b = null, d = Infinity; for (let k = 0; k <= 300; k++) { const p = stream.curve.getPointAt(k / 300); const e = Math.hypot(p.x - forestAt.x, p.z - forestAt.z); if (e < d && p.y > 1 && away(p, home) && !(cave && cave.contains(p.x, p.z))) { d = e; b = p; } } b = (b || forestAt).clone();
+  const t = stream.curve.getTangentAt(0.5), side = new THREE.Vector3(-t.z, 0, t.x).normalize(); return b.addScaledVector(side, 3.5); })();   // on its bank
+const beachAt = nearest({ biome: 'beach', maxSlope: 0.1 }) || streamAt.clone();
+const PLACES = { cave: cave ? cave.inside.clone() : peakAt.clone(), mouth: cave ? cave.mouth.clone() : peakAt.clone(), forest: forestAt, stream: streamAt, peak: peakAt, beach: beachAt };
+const ground = (x, z) => (cave ? cave.heightAt(x, z) : heightAt(x, z));
+const foliage = createFoliage({ renderer, scene, heightAt, biomeAt: (x, z) => terrain.biomeAt(x, z), seed: FILM.world.seed, waterLevel: 0,
+  exclude: [cave && { x: cave.mouth.x, z: cave.mouth.z, radius: cave.depth + 6 }, { x: streamAt.x, z: streamAt.z, radius: 6 }, { x: peakAt.x, z: peakAt.z, radius: 8 }].filter(Boolean) });
+const birds = createFlock({ scene, kind: 'birds', heightAt, bounds: { center: new THREE.Vector3(forestAt.x, forestAt.y + 40, forestAt.z), size: new THREE.Vector3(260, 30, 260) } });
+scene.fog = new THREE.FogExp2(0xc9d4dc, 0.0016);                        // dawn mist over the island
+const post = createPost({ renderer, scene, camera, sky, preset: 'cinematic' });
+
+// ---- 3. the figure: a make3d character when the project has one, else a person stands in
+let actor = null, body = null;   // actor.object is what moves; body walks, plays clips and talks (model.js)
+try { const { createProp } = await import(new URL(FILM.figure.url.replace(/[^/]+$/, 'prop.js'), location.href).href); actor = await createProp({ scene, url: FILM.figure.url, heightAt: ground, fur: ['head'] }); body = actor.body; }
+catch (_) { body = await createPeople({ scene, heightAt: ground }).spawn({ seed: 3, sex: 'male', outfit: 'ranger', height: FILM.figure.height, position: [PLACES.cave.x, PLACES.cave.z] }); actor = body; }
+const clip = (re) => (body.clips || []).find((c) => re.test(c)) || null;
+const CLIPS = { fight: clip(/attack|slash|swing|staff|punch/i), leap: clip(/jump/i), wake: clip(/stretch|idle|wake|get_?up/i) };
+
+// ---- 4. sound: one mixer (voice ducks music and world), world beds, footsteps by ground, music, the narration with subtitles
+const mixer = createMixer();
+const audio = createAudio({ mixer, wind: 0.25, forest: 0.5, coast: 0.2, sky });
+const sfx = audio.sfx;
+const music = createMusic({ mixer, style: FILM.music, seed: FILM.world.seed, autoPlay: false });
+if (cave) mixer.reverbZone({ type: 'cave', position: cave.inside, radius: cave.depth });
+const voice = window.createVoice && window.LENS_VOICE_DATA ? await window.createVoice({ context: mixer.context, output: mixer.bus('voice'), subtitles: true }) : null;   // the voice bus ducks music and world under each line
+const lineSeconds = (id) => (voice && voice.lines[id] ? voice.lines[id].seconds : 0);
+
+// ---- 5. the timeline: each scene's length from its narration, the figure's path, the shots, the cues
+// a path walks like a body: it carries its height (over a cave's roof it stays on the rock; inside, on the floor), leaves a cave by its mouth, and of a few
+// bends round the straight line it takes the one with the gentlest climb, so it goes round a wall instead of through it
+const standAt = (x, z, y) => (cave ? cave.heightAt(x, z, y) : heightAt(x, z));
+const N_PROF = 160;
+const profileOf = (curve) => { const ys = new Float32Array(N_PROF + 1); let y, steep = 0, prev = null;
+  for (let k = 0; k <= N_PROF; k++) { const p = curve.getPointAt(k / N_PROF); y = standAt(p.x, p.z, y); ys[k] = y;
+    if (prev) steep = Math.max(steep, (y - prev.y) / Math.max(0.05, Math.hypot(p.x - prev.x, p.z - prev.z))); prev = { x: p.x, z: p.z, y }; }
+  const run = new Float32Array(N_PROF + 1);                                                  // metres walked to each sample, slopes counted
+  for (let k = 1; k <= N_PROF; k++) { const a = curve.getPointAt((k - 1) / N_PROF), b = curve.getPointAt(k / N_PROF); run[k] = run[k - 1] + Math.hypot(b.x - a.x, ys[k] - ys[k - 1], b.z - a.z); }
+  return { ys, steep, run }; };
+const pathOf = (a, b) => { const A = PLACES[a] || new THREE.Vector3(a[0], 0, a[1]), B = PLACES[b] || new THREE.Vector3(b[0], 0, b[1]);
+  if (A.distanceTo(B) < 1) return null;
+  const doorOf = (P) => (cave && cave.contains(P.x, P.z) ? [cave.mouth.clone(), cave.mouth.clone().addScaledVector(cave.facing, 4)] : []);
+  const head = [A, ...doorOf(A)], tail = [...doorOf(B).reverse(), B], S = head[head.length - 1], E = tail[0];
+  let best = null;
+  for (const bend of [0.15, -0.15, 0.4, -0.4, 0.7, -0.7]) {
+    const mid = S.clone().lerp(E, 0.5); mid.x += (E.z - S.z) * bend; mid.z -= (E.x - S.x) * bend;
+    const curve = new THREE.CatmullRomCurve3([...head, mid, ...tail].map((p) => new THREE.Vector3(p.x, 0, p.z))), prof = profileOf(curve);
+    if (!best || prof.steep < best.prof.steep - 0.05) best = { curve, prof };
+  }
+  best.curve.ys = best.prof.ys; best.curve.run = best.prof.run; return best.curve; };
+const atRun = (curve, m) => { const r = curve.run; let lo = 0, hi = N_PROF; while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (r[mid] < m) lo = mid; else hi = mid; } return (lo + Math.min(1, Math.max(0, (m - r[lo]) / Math.max(1e-6, r[hi] - r[lo])))) / N_PROF; };
+const profAt = (curve, v) => { const f = Math.min(N_PROF, Math.max(0, v * N_PROF)), i = Math.min(N_PROF - 1, Math.floor(f)); return curve.ys[i] + (curve.ys[i + 1] - curve.ys[i]) * (f - i); };
+let t0 = 0; const timeline = FILM.scenes.map((sc) => {
+  const talk = sc.say.reduce((s, id) => s + lineSeconds(id) + 0.6, 0.8), dur = Math.max(sc.seconds, talk + 1.5);
+  const s = { ...sc, at: t0, dur, path: pathOf(sc.from, sc.to), still: PLACES[sc.from] || PLACES.cave }; t0 += dur; return s; });
+const sceneAt = (t) => timeline.find((s) => t < s.at + s.dur) || timeline[timeline.length - 1];
+// a walk at a real pace, measured along the ground it walks (up a slope too): the scene shows its last stretch (the cut before it skipped the rest), so the figure arrives where the scene ends
+const PACE = { walk: 1.3, run: 3.4, leap: 2.6, fight: 1.2, wake: 1, stand: 1 };
+const posAt = (t) => { const s = sceneAt(t), k = Math.min(1, Math.max(0, (t - s.at) / s.dur)); if (!s.path) { const p = s.still.clone(); p.y = ground(p.x, p.z); return p; }
+  const L = s.path.run[N_PROF], shown = Math.min(L, (PACE[s.act] || 1.3) * s.dur), v = atRun(s.path, L - shown + shown * k), p = s.path.getPointAt(v); p.y = profAt(s.path, v); return p; };
+const hero = (t) => posAt(t).add(new THREE.Vector3(0, FILM.figure.height * 0.85, 0));
+// a camera never looks through ground or the cave's rock: each shot's place is tested along its line to the subject, and swung round the subject (and
+// raised) until the line is clear
+const solidAt = (p) => p.y < heightAt(p.x, p.z) + 0.3 || Boolean(cave && cave.solid(p.x, p.y, p.z));
+const blocked = (a, b) => { for (let i = 1; i < 24; i++) if (solidAt(a.clone().lerp(b, i / 24))) return true; return false; };
+const clearPlace = (pos, look) => { if (!blocked(pos, look)) return pos; const off = pos.clone().sub(look);
+  for (const lift of [0, 4, 10]) for (let k = 1; k < 12; k++) { const p = look.clone().add(off.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), k * Math.PI / 6)); p.y += lift; if (!blocked(p, look)) return p; }
+  return pos.clone().setY(Math.max(pos.y, heightAt(pos.x, pos.z) + 12)); };
+const shots = [];
+for (const s of timeline) s.shots.forEach((kind, i) => {
+  const at = s.at + (s.dur * i) / s.shots.length, mid = posAt(at + s.dur / s.shots.length / 2), out = cave ? cave.facing : new THREE.Vector3(0, 0, 1);
+  const aim = mid.clone().setY(mid.y + FILM.figure.height * 0.6);                  // shots aim at the body, not at the feet on the ground
+  const shot = {
+    close: { type: 'track', position: mid.clone().add(new THREE.Vector3(2.6, 1.7, 2.6)), target: hero, focal: 85, lag: 0.25 },
+    follow: { type: 'track', offset: new THREE.Vector3(-4, 2.2, -6), target: hero, focal: 35, lag: 0.5 },
+    low: { type: 'track', position: mid.clone().add(new THREE.Vector3(-3, 0.4, 3)), target: hero, focal: 24 },
+    wide: { type: 'static', position: mid.clone().add(new THREE.Vector3(60, 35, 60)), target: aim, focal: 28, to: { focal: 40 } },
+    orbit: { type: 'orbit', target: aim, radius: 7, height: 2, sweep: Math.PI * 0.6 },
+    top: { type: 'static', position: mid.clone().add(new THREE.Vector3(0, 90, 40)), target: aim, focal: 24, to: { position: mid.clone().add(new THREE.Vector3(6, 8, 14)), focal: 35 } },   // from the sky down to the figure
+    inside: { type: 'static', position: (cave ? cave.inside : mid).clone().addScaledVector(out, -2.5).setY((cave ? cave.floorY : mid.y) + 1.6), target: hero, focal: 30 },
+  }[kind] || { type: 'track', target: hero };
+  const look = mid.clone().setY(mid.y + 1.5);
+  if (shot.position && kind !== 'inside') shot.position = clearPlace(shot.position, look);
+  if (shot.to && shot.to.position) shot.to.position = clearPlace(shot.to.position, look);
+  shots.push({ at, blend: i ? 0.8 : 0, ...shot });
+});
+const cues = [], spoken = [];   // spoken: each narration line and when it starts (the video's soundtrack and lip-sync are made from it)
+let rendering = false;
+for (const s of timeline) {
+  let at = s.at + 0.8; for (const id of s.say) { cues.push({ at, do: () => voice && !rendering && voice.play(id) }); spoken.push({ id, at, seconds: lineSeconds(id) }); at += lineSeconds(id) + 0.6; }
+  cues.push({ at: s.at, do: () => music.setState(s.mood) });
+  if (s.act === 'fight') for (let k = 0; k < 4; k++) { cues.push({ at: s.at + 2 + k * 1.6, do: () => sfx.play('whoosh', { at: hero(s.at) }) }, { at: s.at + 2.35 + k * 1.6, do: () => sfx.play('impact-wood', { at: hero(s.at) }) }); }
+}
+const seq = createSequence({ duration: t0, fadeIn: 2, fadeOut: 3, letterbox: 2.39, autoplay: false, shots, cues, blocked: solidAt, onEnd: () => { music.setState('calm'); playBtn.textContent = 'Play'; } });
+
+// ---- 6. every frame: the light follows the story's hour, the figure its path and act, footsteps by the ground under it
+let lastStep = 0, lastT = 0;
+function pose(t, dt) {
+  const s = sceneAt(t), k = (t - s.at) / s.dur, next = timeline[timeline.indexOf(s) + 1];
+  sky.setTime(s.hour + ((next ? next.hour : s.hour + 0.3) - s.hour) * k);
+  const p = posAt(t), ahead = posAt(Math.min(t0, t + 0.2)), moving = s.path && ahead.distanceTo(p) > 0.01;
+  actor.object.position.copy(p);
+  if (moving) actor.object.rotation.y = Math.atan2(ahead.x - p.x, ahead.z - p.z);
+  const speed = moving ? ahead.distanceTo(p) / 0.2 : 0;
+  if (s.act === 'fight' && CLIPS.fight && Math.floor((t - s.at - 2) / 1.6) !== Math.floor((lastT - s.at - 2) / 1.6) && t > s.at + 2) body.play(CLIPS.fight);
+  else if (s.act === 'leap' && CLIPS.leap && k > 0.45 && (lastT - s.at) / s.dur <= 0.45) body.play(CLIPS.leap);
+  else if (s.act === 'wake' && CLIPS.wake && t - s.at < 0.1 && lastT > t) body.play(CLIPS.wake);
+  body.update(dt, { speed });
+  if (seq.playing && speed > 0.3 && t - lastStep > 0.95 / Math.max(1, speed)) {
+    lastStep = t; const b = cave && cave.contains(p.x, p.z) ? 'rock' : terrain.biomeAt(p.x, p.z);
+    audio.footstep(b === 'beach' ? 'sand' : b === 'rock' || b === 'snow' ? 'rock' : stream && b === 'forest' ? 'dirt' : 'grass', p, 0.6);
+  }
+  if (body.mouth && voice) { const c = rendering ? spoken.find((l) => t >= l.at && t < l.at + l.seconds) : null; body.mouth(rendering ? (c ? voice.mouthAt(c.id, t - c.at) : 0) : voice.mouth()); }
+  audio.set('coast', Math.max(0.1, 1 - p.y / 40)); audio.set('forest', terrain.biomeAt(p.x, p.z) === 'forest' ? 0.7 : 0.35);
+  lastT = t;
+}
+
+// ---- 7. play, pause, replay (the first click also starts the sound: browsers require it)
+const playBtn = document.getElementById('play'), title = document.getElementById('title'); title.textContent = FILM.title;
+let musicOn = false; const start = () => { audio.start(); if (!musicOn) { musicOn = true; music.play(); } };
+playBtn.onclick = () => { start(); if (seq.playing) { seq.pause(); voice && voice.stop(); playBtn.textContent = 'Play'; } else { seq.play(); title.style.opacity = 0; playBtn.textContent = 'Pause'; } };
+document.getElementById('replay').onclick = () => { start(); voice && voice.stop(); seq.seek(0); seq.play(); title.style.opacity = 0; playBtn.textContent = 'Pause'; };
+if (q.has('t')) { seq.seek(Number(q.get('t'))); title.style.opacity = 0; }      // ?t=<seconds>: a still of that moment (checks, thumbnails)
+const fastest = Math.max(0, ...timeline.map((s) => { let m = 0; for (let k = 0; k < 40; k++) { const a = s.at + (s.dur * k) / 40, b2 = a + s.dur / 40; m = Math.max(m, posAt(Math.min(b2, s.at + s.dur - 1e-3)).distanceTo(posAt(a)) / (s.dur / 40)); } return m; }));
+// the camera as the film shows it, every half second, every kind of shot: does it see its subject?
+const probe = new THREE.PerspectiveCamera(), shownAt = seq.time; let blockedFrames = 0; const blockedAt = [];   // the moment the page shows comes back after
+for (let tt = 0.25; tt < t0; tt += 0.5) { seq.seek(tt); seq.update(0, probe); if (blocked(probe.position, hero(tt))) { blockedFrames++; blockedAt.push(tt); } }
+seq.seek(shownAt);
+window.film = { fastest: +fastest.toFixed(2), blockedFrames, blockedAt, blockedShots: shots.filter((sh) => sh.position && sh.type !== 'track' && sh.position.isVector3 && blocked(sh.position, (sh.target && sh.target.isVector3 ? sh.target : sh.position).clone().setY(((sh.target && sh.target.isVector3) ? sh.target.y : sh.position.y) + 1.5))).length, streamInCave: Boolean(cave && cave.contains(streamAt.x, streamAt.z)), duration: t0, scenes: timeline.map((s) => ({ at: +s.at.toFixed(1), dur: +s.dur.toFixed(1), from: s.from, to: s.to, act: s.act })), places: Object.fromEntries(Object.entries(PLACES).map(([k, v]) => [k, v.toArray().map((n) => +n.toFixed(1))])), cave: Boolean(cave) };
+
+let last = performance.now(); window.__frames = 0;
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = Math.min(0.05, (now - last) / 1000); last = now;
+  seq.update(dt, camera); pose(seq.time, dt);
+  sky.update(dt, camera); terrain.update(dt, camera); ocean.update(dt, camera); foliage.update(dt, camera); stream.update(dt); birds.update(dt, camera); bats && bats.update(dt, camera); mixer.update(dt, camera);
+  post.render(dt); window.__frames++;
+});
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); post.setSize && post.setSize(innerWidth, innerHeight); });
+
+// ---- 8. the film as a video file: ?render (or ?render=1280x720) renders every frame and the whole soundtrack offline with recorder.js (frame-exact on any
+// computer, just slower on a slow one) and saves film.mp4 (film.webm where the browser cannot encode H.264). Only the canvas is filmed, so the letterbox, the fades and the narration's subtitles are drawn on a
+// canvas laid over it; the narration, the music (its moods on the story's cues, lower under each line), the island's sound beds and the fight are mixed offline.
+async function soundtrack(seconds) {
+  const sr = 48000, off = new OfflineAudioContext(2, Math.ceil(sr * seconds), sr);
+  const tune = await renderMusic({ style: FILM.music, seed: FILM.world.seed, seconds, sampleRate: sr, events: timeline.map((s) => ({ at: s.at, state: s.mood })) });
+  const mg = off.createGain(); mg.gain.value = 0.75; mg.connect(off.destination);
+  const ms = off.createBufferSource(); ms.buffer = tune.buffer; ms.connect(mg); ms.start(0);
+  for (const l of spoken) { const b = voice && voice.buffer(l.id); if (!b) continue; const src = off.createBufferSource(); src.buffer = b; src.connect(off.destination); src.start(l.at);
+    mg.gain.setTargetAtTime(0.3, Math.max(0, l.at - 0.15), 0.08); mg.gain.setTargetAtTime(0.75, l.at + b.duration, 0.35); }
+  const world = createAudio({ context: off, wind: 0.25, forest: 0.5, coast: 0.2 }); const fx = world.sfx;
+  const hits = timeline.filter((s) => s.act === 'fight').flatMap((s) => Array.from({ length: 4 }, (_, k) => [{ at: s.at + 2 + k * 1.6, kind: 'whoosh' }, { at: s.at + 2.35 + k * 1.6, kind: 'impact-wood' }]).flat());
+  return world.render(seconds, (t) => { while (hits.length && hits[0].at <= t) fx.play(hits.shift().kind); });
+}
+if (q.has('render')) {
+  rendering = true; renderer.setAnimationLoop(null); playBtn.parentElement.style.display = 'none'; title.style.opacity = 0;   // the live loop stops: the recorder draws every frame itself (two loops drew each frame twice)
+  const [W, H] = (q.get('render') || '').split('x').map(Number), width = W > 0 ? W : 1920, height = H > 0 ? H : 1080;
+  const layer = document.createElement('canvas'); layer.width = width; layer.height = height; const g = layer.getContext('2d');
+  const bars = Math.max(0, (height - width / 2.39) / 2), upTo = Math.min(t0, Number(q.get('to')) || t0);   // &to=4: only the first 4 s (a quick check)
+  const drawLayer = (t) => { g.clearRect(0, 0, width, height); g.fillStyle = '#000'; g.fillRect(0, 0, width, bars); g.fillRect(0, height - bars, width, bars);
+    const fade = Math.max(t < 2 ? 1 - t / 2 : 0, t > t0 - 3 ? (t - (t0 - 3)) / 3 : 0); if (fade > 0) { g.globalAlpha = Math.min(1, fade); g.fillRect(0, 0, width, height); g.globalAlpha = 1; }
+    const line = spoken.find((l) => t >= l.at && t < l.at + l.seconds), words = line && voice && voice.lines[line.id] ? voice.lines[line.id].text : '';
+    if (words) { g.font = `400 ${Math.round(height * 0.032)}px Georgia, serif`; g.textAlign = 'center'; g.fillStyle = '#fff'; g.shadowColor = '#000'; g.shadowBlur = height * 0.006;
+      g.fillText(words, width / 2, height - bars - height * 0.04); g.shadowBlur = 0; } };
+  const { createRecorder } = await import('lens-graphics/recorder.js');
+  const rec = createRecorder({ renderer, camera, post, width, height, fps: 30, duration: upTo, format: 'auto', name: 'film', layers: [layer], warmup: 30, audio: { render: soundtrack },
+    render: (t, dt) => { seq.seek(t).update(0, camera); pose(t, dt); drawLayer(t);
+      sky.update(dt, camera); terrain.update(dt, camera); ocean.update(dt, camera); foliage.update(dt, camera); stream.update(dt); birds.update(dt, camera); bats && bats.update(dt, camera);
+      post.render(dt); } });
+  window.film.render = { state: 'recording', progress: 0 }; rec.onProgress = (p) => { window.film.render.progress = +p.toFixed(3); };
+  rec.start().then(async (blob) => { await rec.download('film'); window.film.render = { state: 'done', progress: 1, bytes: blob.size, seconds: upTo, info: rec.info, warnings: rec.warnings }; },
+    (e) => { window.film.render = { state: 'error', error: String(e && e.message || e) }; });
+}
+</script></body></html>

@@ -487,7 +487,7 @@ export function createKit(opts = {}) {
   // ---------- props by placement ----------
   function props(kind, placements = []) {
     const I = new Inst(); const colliders = [];
-    for (const pl of placements) { const [x, y, z] = pl.position || [0, 0, 0]; const s = pl.scale ?? 1; I.add(kind, place(x, y, z, pl.rotation ?? 0, s), pl.color != null ? new THREE.Color(pl.color) : undefined);
+    for (const pl of placements) { const P = pl.position || [0, 0, 0], [x, y, z] = P.length === 2 ? [P[0], 0, P[1]] : P; const s = pl.scale ?? 1; I.add(kind, place(x, y, z, pl.rotation ?? 0, s), pl.color != null ? new THREE.Color(pl.color) : undefined);
       const sz = { crate: [1, 1, 1], barrel: [0.6, 0.9, 0.6], container: [6.06, 2.59, 2.44], car: [4.3, 1.5, 1.8], lamp: [0.3, 5.8, 0.3], bollard: [0.25, 0.8, 0.25], ac: [1, 0.85, 0.7] }[kind] || [1, 1, 1];
       colliders.push({ type: kind === 'barrel' || kind === 'bollard' || kind === 'lamp' ? 'cylinder' : 'box', size: sz.map((v) => v * s), radius: sz[0] / 2 * s, height: sz[1] * s, position: [x, y + sz[1] * s / 2, z], rotation: pl.rotation ?? 0 }); }
     return { object: I.build(), colliders };
